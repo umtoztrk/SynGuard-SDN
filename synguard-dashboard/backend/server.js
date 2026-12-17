@@ -124,7 +124,9 @@ io.use(async (socket, next) => {
         socket.data.user = await userFromToken(socket.handshake.auth?.token);
         next(socket.data.user ? undefined : new Error('unauthorized'));
     } catch (err) {
-        next(err);
+        // For example a locked database. The message is sent to the client, so keep it general.
+        console.error("[-] Socket login failed:", err);
+        next(new Error('unavailable'));
     }
 });
 

@@ -26,9 +26,12 @@ export default function Dashboard() {
     const newSocket = io(API_URL, { auth: { token } });
     setSocket(newSocket);
 
-    // Only an explicit rejection ends the session; a network error keeps retrying.
+    // Only a rejected token ends the session. Socket.IO retries network errors by itself
+    // ("active"), but not when the server had a temporary problem, so do that here.
+    let retryTimer;
     newSocket.on('connect_error', (err) => {
       if (err.message === 'unauthorized') endSession(token);
+      else if (!newSocket.active) retryTimer = setTimeout(() => newSocket.connect(), 3000);
     });
     // The server closes the socket itself when the token expires or the account is deleted.
     newSocket.on('disconnect', (reason) => {
@@ -56,7 +59,10 @@ export default function Dashboard() {
       setTerminalEvents(prev => [...prev, { id: Date.now() + Math.random(), text: event }]);
     });
 
-    return () => newSocket.close();
+    return () => {
+      clearTimeout(retryTimer);
+      newSocket.close();
+    };
   }, []);
 
   const handleLogout = () => {
