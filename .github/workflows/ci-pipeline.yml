@@ -29,6 +29,9 @@ jobs:
     - name: Check Syntax (Dry Run)
       run: python -m py_compile *.py
 
+    - name: Test the Controller and the AI Service
+      run: python -m unittest discover -s tests
+
   test-node-backend:
     runs-on: ubuntu-latest
     defaults:

@@ -178,15 +178,18 @@ class DDoSDetectionController(app_manager.OSKenApp):
     def _monitor(self):
         # Start infinite loop
         while True:
-            # For each active switch in the network...
-            # (a copy, because switches connect and disconnect in another thread meanwhile)
-            for dp in list(self.datapaths.values()):
-                # Nothing new is requested while the last answer is still being evaluated, so the
-                # queue cannot grow. A busy system measures less often instead of falling behind.
-                if time.monotonic() - self.stats_requested.get(dp.id, -EVALUATING) > STATS_TIMEOUT_SECONDS:
-                    self.stats_requested[dp.id] = time.monotonic()
-                    self._request_stats(dp)  # Request counter data.
+            self._request_all_stats()
             hub.sleep(1)  # Sleep for 1 second and ask again (Provides 1-second interval data flow).
+
+    def _request_all_stats(self):
+        # For each active switch in the network...
+        # (a copy, because switches connect and disconnect in another thread meanwhile)
+        for dp in list(self.datapaths.values()):
+            # Nothing new is requested while the last answer is still being evaluated, so the
+            # queue cannot grow. A busy system measures less often instead of falling behind.
+            if time.monotonic() - self.stats_requested.get(dp.id, -EVALUATING) > STATS_TIMEOUT_SECONDS:
+                self.stats_requested[dp.id] = time.monotonic()
+                self._request_stats(dp)  # Request counter data.
 
     # Function requesting Flow statistics from the switch.
     def _request_stats(self, datapath):
@@ -233,17 +236,20 @@ class DDoSDetectionController(app_manager.OSKenApp):
 
     def _evaluate_loop(self):
         while True:
-            datapath, stats, is_last_part = self.stats_queue.get()
-            if self.datapaths.get(datapath.id) is not datapath:
-                continue  # The switch has reconnected since
-            try:
-                self._evaluate_stats(datapath, stats)
-            except Exception as e:  # One bad answer must not end the detection
-                print(f"[!] Evaluation Error: {e}")
-            if is_last_part:
-                # Only flows that still exist are kept, so forged addresses cannot fill the memory
-                self.flow_stats[datapath.id] = self.new_flow_stats.pop(datapath.id, {})
-                self.stats_requested.pop(datapath.id, None)
+            self._evaluate_next()
+
+    def _evaluate_next(self):
+        datapath, stats, is_last_part = self.stats_queue.get()
+        if self.datapaths.get(datapath.id) is not datapath:
+            return  # The switch has reconnected since
+        try:
+            self._evaluate_stats(datapath, stats)
+        except Exception as e:  # One bad answer must not end the detection
+            print(f"[!] Evaluation Error: {e}")
+        if is_last_part:
+            # Only flows that still exist are kept, so forged addresses cannot fill the memory
+            self.flow_stats[datapath.id] = self.new_flow_stats.pop(datapath.id, {})
+            self.stats_requested.pop(datapath.id, None)
 
     def _evaluate_stats(self, datapath, stats):
         previous = self.flow_stats.get(datapath.id, {})
