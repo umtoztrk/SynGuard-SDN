@@ -1,17 +1,16 @@
-FROM node:20-slim
+# Debian 13: the prebuilt sqlite3 binary needs glibc 2.38 or newer, so no compiler is required
+FROM node:24-trixie-slim
 WORKDIR /app
 
-# Copy the backend sources
+# Install exactly what package-lock.json lists, without development tools
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+
 COPY . .
 
-# Remove any host-installed dependencies so native modules are rebuilt for the container
-RUN rm -rf node_modules package-lock.json
-
-# Build tools needed to compile native modules (e.g. sqlite3)
-RUN apt-get update && apt-get install -y python3 make g++ && rm -rf /var/lib/apt/lists/*
-
-# Install dependencies inside the container
-RUN npm install --build-from-source
-
+ENV NODE_ENV=production
 EXPOSE 3001
-CMD ["npm", "start"]
+
+# ./db_data is a bind mount that is often owned by root on the host. Take ownership
+# of it first, then run the server itself as the unprivileged "node" user.
+CMD ["sh", "-c", "mkdir -p db_data && chown -R node:node db_data && exec setpriv --reuid=node --regid=node --init-groups node server.js"]
