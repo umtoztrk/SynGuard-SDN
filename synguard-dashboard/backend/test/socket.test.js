@@ -72,6 +72,20 @@ test('a logged-in user receives live alerts', async () => {
     assert.equal(alert.attacker_ip, DETECTION.src_ip);
 });
 
+test('normal traffic right after an attack does not remove the alert', async () => {
+    const { socket } = await connect(adminToken);
+    const alerts = [];
+    socket.on('xai-alert', (alert) => alerts.push(alert));
+    await detect();
+    const normal = { ...DETECTION, src_ip: '10.0.0.1', status: 'Normal (ALLOW)', probability: 0.01 };
+    const seen = next(socket, 'traffic-update');
+    await server.request('POST', '/api/traffic-log', { body: normal, headers: { 'X-Service-Key': server.serviceKey } });
+    await seen;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(alerts.length, 1);
+    assert.equal(alerts[0].attacker_ip, DETECTION.src_ip);
+});
+
 test('incidents are assigned to the admin in the token, whatever the client sends', async () => {
     const { socket } = await connect(adminToken);
     socket.emit('admin-active', 999999);

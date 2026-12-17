@@ -231,6 +231,11 @@ app.get('/api/incidents', requireAuth, async (req, res) => {
 // ==========================================
 const WHITE_LIST = ["10.0.0.2"]; 
 
+// Normal flows are reported all the time, also during an attack. Without a minimum time
+// the next one would remove the alert before anyone can see it.
+const ALERT_SECONDS = 10;
+let lastAttackAt = 0;
+
 app.post('/api/traffic-log', requireServiceKey(config.serviceApiKey), (req, res) => {
     const { src_ip, status, probability, detection_time, packets_per_second } = req.body ?? {};
     const problem = checkTrafficLog({ src_ip, status, probability, detection_time, packets_per_second });
@@ -263,6 +268,7 @@ app.post('/api/traffic-log', requireServiceKey(config.serviceApiKey), (req, res)
 
     // C. ATTACK STATUS -> PERSISTENT RECORD IN SQL DATABASE
     if (isAttack) {
+        lastAttackAt = Date.now();
         io.emit('xai-alert', {
             probability: dangerLevel.toFixed(0),
             reason: `High-frequency Anomaly / DDoS detected. IP: ${src_ip}`,
@@ -279,7 +285,7 @@ app.post('/api/traffic-log', requireServiceKey(config.serviceApiKey), (req, res)
         });
         stmt.finalize();
 
-    } else {
+    } else if (Date.now() - lastAttackAt > ALERT_SECONDS * 1000) {
         io.emit('xai-alert', null);
     }
 
