@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const express = require('express');
 const cors = require('cors');
 const http = require('http');
@@ -144,17 +145,20 @@ io.on('connection', (socket) => {
 // ==========================================
 // 2. SECURE LOGIN API
 // ==========================================
+// Compared when the username does not exist, so both cases take the same time.
+const UNKNOWN_USER_HASH = bcrypt.hashSync(crypto.randomBytes(32).toString('hex'), 10);
+
 const loginHandler = async (req, res) => {
     const { username, password } = req.body ?? {};
     const problem = checkCredentials({ username, password });
     if (problem) return fail(res, 400, problem);
 
     const user = await dbGet(`SELECT * FROM users WHERE username = ?`, [username]);
-    if (!user) return fail(res, 401, "User not found!");
 
     // Cryptographically Compare Password
-    const match = await bcrypt.compare(password, user.password);
-    if (!match) return fail(res, 401, "Incorrect password!");
+    const match = await bcrypt.compare(password, user ? user.password : UNKNOWN_USER_HASH);
+    // One message for both cases, so the answer does not reveal which usernames exist
+    if (!user || !match) return fail(res, 401, "Invalid username or password.");
 
     // Login Successful -> Generate JWT Token
     const token = jwt.sign({ id: user.id, role: user.role, username: user.username }, config.jwtSecret, { expiresIn: '8h' });
