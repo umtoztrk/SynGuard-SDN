@@ -25,7 +25,10 @@ services:
     restart: unless-stopped
 
   frontend-dashboard:
-    build: ./synguard-dashboard/frontend
+    build:
+      context: ./synguard-dashboard/frontend
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:3001}
     container_name: synguard_dashboard
     ports:
       - "5173:5173"
