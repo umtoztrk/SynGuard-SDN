@@ -24,15 +24,16 @@ export default function UserManagement() {
 
   const fetchUsers = useCallback(async () => {
     try {
-      const res = await apiFetch('/api/users');
+      // Only admins may list every account; other users get just their own record.
+      const res = await apiFetch(currentUserRole === 'admin' ? '/api/users' : '/api/users/me');
       if (res.ok) {
         const data = await res.json();
-        setUsers(data);
+        setUsers(Array.isArray(data) ? data : [data]);
       }
     } catch (err) {
       console.error('Failed to fetch users', err);
     }
-  }, []);
+  }, [currentUserRole]);
 
   useEffect(() => {
     fetchUsers();
@@ -134,11 +135,6 @@ export default function UserManagement() {
     }
   }, [feedback]);
 
-  // Users to display in the table: Normal user sees only themselves, Admin sees everyone.
-  const displayedUsers = currentUserRole === 'admin' 
-    ? users 
-    : users.filter(user => user.username === currentUsername);
-
   return (
     <div className="h-full flex flex-col gap-6 relative">
       
@@ -237,7 +233,7 @@ export default function UserManagement() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-800/50">
-                {displayedUsers.map(user => (
+                {users.map(user => (
                   <tr key={user.id} className="hover:bg-zinc-800/30 transition-colors group">
                     <td className="px-5 py-3.5 font-mono text-zinc-500">{user.id}</td>
                     <td className="px-5 py-3.5 font-medium text-slate-200">{user.username}</td>

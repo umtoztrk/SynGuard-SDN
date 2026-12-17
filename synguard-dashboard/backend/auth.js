@@ -1,0 +1,41 @@
+const jwt = require('jsonwebtoken');
+
+// Both keys are sent because the UI reads "error" on some screens and "message" on others.
+function fail(res, status, text) {
+    return res.status(status).json({ success: false, error: text, message: text });
+}
+
+function createAuth({ jwtSecret, findUserById }) {
+    // Returns the user behind a token, or null. The signature proves who the user is;
+    // the database decides whether the account still exists and which role it has now,
+    // so deleting a user takes effect immediately instead of when the token expires.
+    async function userFromToken(token) {
+        if (typeof token !== 'string' || !token) return null;
+        let payload;
+        try {
+            // Pinning the algorithm stops "alg: none" and algorithm-confusion tokens.
+            payload = jwt.verify(token, jwtSecret, { algorithms: ['HS256'] });
+        } catch {
+            return null;
+        }
+        const user = await findUserById(payload.id);
+        return user ? { ...user, tokenExpiresAt: payload.exp * 1000 } : null;
+    }
+
+    async function requireAuth(req, res, next) {
+        const [scheme, token] = (req.headers.authorization || '').split(' ');
+        const user = scheme === 'Bearer' ? await userFromToken(token) : null;
+        if (!user) return fail(res, 401, 'Please log in.');
+        req.user = user;
+        next();
+    }
+
+    function requireAdmin(req, res, next) {
+        if (req.user.role !== 'admin') return fail(res, 403, 'Admin role required.');
+        next();
+    }
+
+    return { userFromToken, requireAuth, requireAdmin };
+}
+
+module.exports = { createAuth, fail };

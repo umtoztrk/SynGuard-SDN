@@ -6,6 +6,7 @@ const sqlite3 = require('sqlite3').verbose();
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 const { loadConfig, initialAdmin, ConfigError } = require('./config');
+const { createAuth } = require('./auth');
 
 function exitOnConfigError(err) {
     if (!(err instanceof ConfigError)) throw err;
@@ -36,6 +37,17 @@ const io = new Server(server, {
 const db = new sqlite3.Database(config.dbPath, (err) => {
     if (err) console.error("[-] Database Error:", err.message);
     else console.log("[+] SQLite Database Connection Successful (synguard.db)");
+});
+
+// Promise versions of the sqlite3 calls. A failed query rejects, and Express 5 turns
+// that into an error response instead of crashing the process.
+const dbGet = (sql, params = []) => new Promise((resolve, reject) => {
+    db.get(sql, params, (err, row) => (err ? reject(err) : resolve(row)));
+});
+
+const { requireAuth, requireAdmin } = createAuth({
+    jwtSecret: config.jwtSecret,
+    findUserById: (id) => dbGet(`SELECT id, username, role, created_at FROM users WHERE id = ?`, [id]),
 });
 
 db.serialize(() => {
@@ -202,14 +214,20 @@ app.post('/api/traffic-log', (req, res) => {
 // ==========================================
 // 5. USER MANAGEMENT (Admins Only)
 // ==========================================
-app.get('/api/users', (req, res) => {
+// The logged-in user's own record (My Profile page)
+app.get('/api/users/me', requireAuth, (req, res) => {
+    const { id, username, role, created_at } = req.user;
+    res.json({ id, username, role, created_at });
+});
+
+app.get('/api/users', requireAuth, requireAdmin, (req, res) => {
     db.all(`SELECT id, username, role, created_at FROM users`, [], (err, rows) => {
         if (err) res.status(500).json({ error: err.message });
         else res.json(rows);
     });
 });
 
-app.post('/api/users', async (req, res) => {
+app.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
     const { username, password, role } = req.body;
     try {
         const hashedPw = await bcrypt.hash(password, 10);
@@ -223,7 +241,7 @@ app.post('/api/users', async (req, res) => {
 });
 
 // 🛡️ SECURE DELETE: The last admin in the system cannot be deleted!
-app.delete('/api/users/:id', (req, res) => {
+app.delete('/api/users/:id', requireAuth, requireAdmin, (req, res) => {
     const userId = req.params.id;
 
     // First check the role of the user to be deleted
