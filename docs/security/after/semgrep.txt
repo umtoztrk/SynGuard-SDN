@@ -12,7 +12,7 @@
           relevant data as JSON or a similar text-based serialization format.                                 
           Details: https://sg.run/OPwB                                                                        
                                                                                                               
-           27┆ scaler = pickle.load(f)
+           29┆ scaler = pickle.load(f)
                               
     /src/api_server_xgboost.py
      ❱ python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http
@@ -21,7 +21,7 @@
           into traffic on the network and be able to obtain sensitive information. Use 'https://' instead.
           Details: https://sg.run/W8J4                                                                    
                                                                                                           
-           51┆ response = requests.post(url, json=payload, headers={"X-Service-Key": SERVICE_API_KEY},
+           61┆ response = requests.post(url, json=payload, headers={"X-Service-Key": SERVICE_API_KEY},
                timeout=1)                                                                             
                                               
     /src/synguard-dashboard/backend/Dockerfile
@@ -56,4 +56,4 @@
           to man-in-the-middle attacks in which the attacker is able to read sensitive information.          
           Details: https://sg.run/x1zL                                                                       
                                                                                                              
-           34┆ const server = http.createServer(app);
+           35┆ const server = http.createServer(app);

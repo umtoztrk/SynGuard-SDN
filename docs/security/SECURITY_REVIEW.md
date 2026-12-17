@@ -1,7 +1,7 @@
 # Security review of the SynGuard dashboard
 
 **Date:** 17 December 2026 · **Compared:** `main` (098e967) and branch `security/hardening`
-**Scope:** Node.js backend, React dashboard, FastAPI inference service, Docker files, CI workflow
+**Scope:** Node.js backend, React dashboard, FastAPI inference services, SDN controller, Docker files, CI workflow
 
 Every test ran against a local copy on `localhost`. Nothing was run against a third party.
 
@@ -9,26 +9,30 @@ Every test ran against a local copy on `localhost`. Nothing was run against a th
 
 The dashboard issued a login token but no endpoint ever checked it. An anonymous visitor
 could create an admin account, post fake attacks, stop real incidents from being recorded,
-and crash the server with a single request. All of this was demonstrated on the original
-version and no longer works.
+and crash the server with a single request. A test with real Mininet traffic then showed that
+the defence itself could be turned against the network: eight small packets were enough to cut
+the web server off from everyone for good. All of this was demonstrated on the original version
+and no longer works.
 
 | Check | Before | After |
 | --- | ---: | ---: |
 | Anonymous attacks that succeed ([exploit-check.mjs](exploit-check.mjs)) | 16 of 16 | 0 of 16 |
-| Automated tests | none | 54 passing |
-| npm audit, backend (critical / high / moderate / low) | 2 / 7 / 6 / 0 | 0 / 1 / 3 / 0 |
+| Same Mininet scenario: can normal hosts use the server? ([before](before/mininet-basic.txt), [after](after/mininet-basic.txt)) | no, permanently | yes |
+| Automated tests | none | 71 backend, 26 controller and AI |
+| npm audit, backend (critical / high / moderate / low) | 2 / 7 / 6 / 0 | 0 / 0 / 0 / 0 |
 | npm audit, frontend (critical / high / moderate / low) | 2 / 11 / 5 / 1 | 0 / 0 / 0 / 0 |
 | pip-audit, packages installed in the AI image | 0 | 0 |
-| Semgrep findings (542 rules) | 12 | 5, all explained below |
+| Semgrep findings (more than 540 rules) | 12 | 5, all explained below |
 | ZAP baseline warning types (dashboard / backend / AI) | 7 / 5 / 9 | 5 / 3 / 9 |
 | Ports open to the network | 3 | 0 by default |
 
 **The scanners missed the worst problems.** Neither Semgrep nor the ZAP baseline reported the
 missing authentication, the fake incidents, the socket takeover or the crash. These were found
-by reading the code and proven with requests. A clean scan would not have meant a safe system.
+by reading the code and proven with requests. The controller problems were invisible even when
+reading; they appeared only with real traffic. A clean scan would not have meant a safe system.
 
-**A second review found mistakes in the first round of fixes.** They are listed under
-[Independent review](#independent-review) and are corrected.
+**Two independent reviews found mistakes in the fixes themselves.** They are listed under
+[Independent reviews](#independent-reviews) and are corrected.
 
 ## Findings
 
@@ -60,6 +64,14 @@ Severity reflects the effect on this application. "Manual" means found by readin
 | 22 | Low | Two simultaneous requests can delete the last admins | Manual | 566fa3c |
 | 23 | Low | CI actions can be changed by others, token not restricted | SAST | 1e2c7d6 |
 | 24 | Low | Dead code that would add `admin` / `admin` | Manual | c4fc381 |
+| 25 | High | The defence cuts off the attacked server and innocent hosts for good | Mininet | 419b171, 8b83b0d, e26edbc, 292937b, ff7cb2b, 27a510c |
+| 26 | High | One flood from forged addresses ends the detection on a switch | Mininet, review | a59c21d, 862abcb, b92584d, b06a316, 24d070b |
+| 27 | High | The controller does not start with current os-ken versions | Mininet | b52598f |
+| 28 | Medium | Floods with content and UDP floods are never detected | Review | ec1e1c4 |
+| 29 | Medium | A stolen session survives a password change | Manual | 14f1c31, 619fede |
+| 30 | Low | No record of who added or deleted users | Manual | d67ff57, 8e3f6c4 |
+| 31 | Low | The dashboard shows invented numbers and hides its alerts | Manual, Mininet | b8926de, dbfa01f, de9eac1, 9c7b7c8 |
+| 32 | Low | The LSTM service does not start and has no protections | Manual | ff6a954, b40c789 |
 
 "Check" numbers below refer to [before/exploit-check.txt](before/exploit-check.txt) and
 [after/exploit-check.txt](after/exploit-check.txt). Tests are in
@@ -161,7 +173,58 @@ Severity reflects the effect on this application. "Manual" means found by readin
 - **CI** runs the tests, has a read-only token, and pins actions to commits.
 - **`db.js` and `simulation.js`** were not used anywhere and were deleted.
 
-## Independent review
+### 25. The defence cuts off the attacked server and innocent hosts for good (High)
+- **Impact:** In the original version, eight small packets within 16 seconds made the web server
+  unreachable for every host, and it stayed that way. No attack was needed, and any host could do it.
+- **Causes**, each enough to block an innocent host:
+  - The server answers a flood, and its answers look like an attack. The controller then blocked
+    everything from the *server's* address.
+  - Blocks never ended.
+  - Every switch on the path counts the same flow. Their counters were subtracted from each other, which
+    produced rates that never existed: 204 packets per second for a host that sent about 15.
+  - The model rates single empty packets, less than one per second, as an attack with 75-100% probability.
+- **Fix:** Only the attacking conversation is blocked, for 60 seconds. Rules name the MAC address, so a host
+  that forges an address is told apart from its owner. Replies to a flood are recognised as its echo and
+  left alone. Counters are kept per switch and use the switch's own clock. Below 10 packets per second
+  nothing is a flood.
+- **Evidence:** [Before](before/mininet-basic.txt) and [after](after/mininet-basic.txt) with the same scenario, controller
+  tests. In two runs of the final version only the two attackers were blocked, and no other host lost the
+  server at any time.
+
+### 26. One flood from forged addresses ends the detection on a switch (High)
+- **Impact:** A 20 second flood from random addresses overloaded the controller. The switch lost its
+  connection, came back, and was then removed from monitoring by the late end of the old connection.
+  Every later attack on it went unnoticed until the controller was restarted.
+- **Fix:** The current connection is never removed. The AI is asked in a separate thread, so a flood no
+  longer holds up new connections. A host that uses more than 10 addresses within 10 seconds is
+  blocked by its MAC address, and rules of finished connections are removed.
+- **Evidence:** [Before](before/mininet-forged.txt) and [after](after/mininet-forged.txt), controller tests.
+
+### 27. The controller does not start with current os-ken versions (High)
+- **Impact:** os-ken 4 removed the `osken-manager` command that `start.sh` used. After a fresh install
+  there was no detection at all.
+- **Fix:** `python3 sdn_controller.py` starts the controller itself. Tested with os-ken 5.0.
+
+### 28. Floods with content and UDP floods are never detected (Medium)
+- **Impact:** The model only knows floods of empty packets. With 20 bytes of content, or as UDP, more than
+  100,000 packets per second were allowed.
+- **Fix:** More than 50,000 packets per second is always an attack. The fastest download in the lab reached
+  21,000. Slower floods of this kind are still missed, see remaining risks.
+
+### 29-32. Sessions, audit log, dashboard, LSTM service
+- **Sessions:** a password change ends all other sessions and live connections of the account. Two changes
+  at the same moment can no longer both succeed.
+- **Audit log:** logins and account changes are stored with time, user and address. Admins read them at
+  `GET /api/audit-log`; there is no page for it yet. Unknown usernames are not stored, because people
+  sometimes type their password there.
+- **Dashboard:** the chart drew random numbers, the gauge showed a random detection speed, and each normal
+  packet removed the alert within milliseconds. All values are measured now, and an alert stays for 10 seconds.
+- **LSTM service:** it loaded a model file that was never committed. It uses `production_model.keras` now, has
+  the same input checks as the XGBoost service, and was tested with TensorFlow 2.22.
+
+## Independent reviews
+
+### First review
 
 After the first round, a separate AI agent reviewed the branch without seeing this report first. It
 could not get past the authentication, roles, service key or socket checks, but found the problems
@@ -180,7 +243,24 @@ below. Each one was reproduced by the reviewer, by the author, or by both before
 | Low | The database file was readable by other users of the host. | `main` | 872e7a9 |
 | Low | Eight protections had no test, and one broken protection would have made the tests hang. | First round | 2d68a9f, 89e0375 |
 
-Afterwards 45 protections were removed one at a time in a temporary copy. The tests failed for all 45.
+### Second review
+
+Another AI agent reviewed everything added since then, again before reading this report. It found no way
+past the login, role, session or service key checks. Its findings about the controller, the model and the
+sessions are part of findings 25-29 above. These were mistakes in the second round:
+
+| Severity | Problem | Fixed in |
+| --- | --- | --- |
+| Medium | With many rules, a switch answers in several messages, and the controller asked again after the first one. It worked on counters up to 22 seconds old, although commit 862abcb claims it cannot fall behind. | b92584d, e6a3b65 |
+| Low | If the browser left during a password change, other live connections of the account stayed open. | 619fede |
+| Medium | A host whose address was forged was cut off for a minute, although commit 8b83b0d claims everyone else keeps their connection. The same wrong claim in b06a316 was found later, when the scenario was run again. | b06a316, ff7cb2b, 27a510c |
+| Low | After a block expired, the first measurement was averaged over the whole pause, so the attack ran longer each time. | c83f87d |
+
+### Do the tests notice a broken protection?
+
+In a temporary copy, 94 protections were removed one at a time: 64 in the backend, 30 in the controller and
+the XGBoost service. The tests failed for all 94. Both reviewers had found gaps with the same method, so
+this list may still be incomplete.
 
 ## False positives and accepted results
 
@@ -191,7 +271,6 @@ Afterwards 45 protections were removed one at a time in a temporary copy. The te
 | Semgrep | `http` server without TLS | Accepted for localhost. See remaining risks. |
 | Semgrep | Unencrypted request to the backend | Accepted. The request stays inside the Docker network. |
 | Semgrep | `pickle` in `api_server_lstm.py` | Accepted. The file is part of this repository and not in the image. Never load one from elsewhere. |
-| npm audit | `tar`, `glob`, `minimatch`, `nodemon` | Accepted for now. Used only to install packages or during development. Verified: the running server does not load them. |
 | ZAP | Private IP disclosure | False positive. These are the Mininet addresses drawn in the topology map. |
 | ZAP | Suspicious comments | False positive. The word "query" in minified library code. |
 | ZAP | Warnings on the AI service | Accepted. They concern the Swagger page, reachable only from this computer. |
@@ -200,37 +279,32 @@ Afterwards 45 protections were removed one at a time in a temporary copy. The te
 ## Remaining risks
 
 1. **Leaked passwords** (finding 4) stay valid wherever they were reused until someone changes them.
-2. **Changing a password does not end other sessions.** A stolen token works for up to 8 hours.
-   Changing `JWT_SECRET` and restarting logs everyone out.
-3. **The token is in `localStorage`**, where a cross-site scripting bug could read it. None was found
+2. **The model misses slower floods.** SYN floods of empty packets are detected from about 16,750 packets per
+   second, floods with content or UDP from 50,000. Below that the model sees normal traffic. This needs a
+   model trained on such attacks. The accuracy in the README is valid for its own dataset only.
+3. **Forged MAC addresses are not recognised.** The controller tells hosts apart by MAC address. An attacker
+   who forges it as well can still get another host blocked for 60 seconds, or flood from changing senders.
+4. **The controller expects one address per host.** A router behind a switch port would be blocked as a
+   forger. Raise `MAX_SOURCES_PER_HOST` if you add one. Such blocks appear only in the controller's terminal,
+   not in the dashboard.
+5. **The token is in `localStorage`**, where a cross-site scripting bug could read it. None was found
    and the CSP reduces the risk. An `HttpOnly` cookie would be stronger, but needs CSRF protection.
-4. **No TLS.** Before opening the dashboard to a network, put a reverse proxy with HTTPS on the same
-   machine and keep the ports on `127.0.0.1`.
-5. **Any program on the host can call port 8000** and create incidents.
-6. **Blocking by source IP can be abused.** An attacker who forges another host's address can make the
-   controller block that host, and the rule has no expiry. This is a design limit of the controller.
-7. **Login limits can still be used against others.** Ten wrong passwords block one account and fifty
-   block every login from that address for 15 minutes. Behind Docker or a reverse proxy all clients can
-   share one address (Express `trust proxy` is not configured). Open sessions keep working. The limits
-   are in memory, so a restart clears them.
-8. **No audit log** of who added or deleted users.
-
-Not a security issue, but relevant to trust in the data: the dashboard's packet flow value and the
-gauge's "Detection Speed" are random numbers (`server.js`, `AttackGaugeWidget.jsx`). The speed in the
-incident table is measured by the XGBoost service, but shows a fixed `11.4 ms` when none was sent.
+6. **No TLS.** Before opening the dashboard to a network, put a reverse proxy with HTTPS on the same
+   machine, keep the ports on `127.0.0.1`, and set `TRUST_PROXY=1`.
+7. **Any program on the host can call port 8000** and create incidents.
+8. **Login limits can still be used against others.** Ten wrong passwords block one account and fifty
+   block every login from that address for 15 minutes. Behind Docker, clients can share one address. Open
+   sessions keep working, and a restart clears the limits.
 
 ## What was not tested
 
-- **Mininet and the OS-Ken controller.** They need Linux. Detections were sent to `/predict` in the
-  controller's format instead. `sdn_controller.py` was not changed.
-- **`api_server_lstm.py`.** It sends the service key now, but the model it loads
-  (`gercek_model.keras`) is not in the repository. Only its syntax was checked.
-- **The GitHub Actions run.** The branch was not pushed. The test job was reproduced in a Linux container.
+- **The last changes to the controller** (24d070b, ff7cb2b, 27a510c) were tested, but not reviewed by anyone else.
+- **The GitHub Actions run.** The branch was not pushed. Its test jobs were reproduced in Linux containers.
+- **`start.sh` on a Linux desktop.** It opens terminal windows. The controller command and the topology it
+  uses were tested in the Mininet container instead.
+- **A real TLS proxy and remote clients.** `TRUST_PROXY` is covered by automated tests only.
 - **Attacks by a logged-in user with a scanner.** The ZAP baseline is passive and does not log in. Access
-  rules for logged-in users are covered by the automated tests and the manual attempts of the
-  independent review.
-- **Remote clients and a Linux host.** The stack ran on Docker Desktop for Windows. The file ownership of
-  `db_data` was tested with a Linux volume.
+  rules for logged-in users are covered by the automated tests and the attempts of both reviews.
 
 ## Upgrading an existing installation
 
@@ -238,11 +312,11 @@ The old secret and password are public, so both must be replaced.
 
 1. Create `.env` (see the README) with **new** values. The new `JWT_SECRET` ends all old sessions.
 2. Keep the dashboard on localhost and start it: `docker compose up -d --build`.
-3. Look for `[SECURITY]` in `docker compose logs node-backend`. If it appears, log in as `admin`, open **User Management**, and change the password
-   with the key icon on your own row. A database that already has users ignores `ADMIN_PASSWORD`.
+3. Look for `[SECURITY]` in `docker compose logs node-backend`. If it appears, log in as `admin`, open
+   **User Management**, and change the password with the key icon on your own row. This also ends every
+   session that someone else opened with `admin123`. A database that already has users ignores `ADMIN_PASSWORD`.
 4. Delete every account you do not recognise. Anyone could have added one.
-5. Generate a new `JWT_SECRET` once more and run `docker compose up -d`. This ends sessions that
-   someone may have opened with `admin123` in the meantime.
+5. Update the packages on the Mininet machine: `pip install -r requirements.txt`.
 6. Do not rely on old incidents as evidence. Anyone could have written them.
 
 If the old data is not needed, stop the stack and delete `db_data/` instead. The next start creates a
@@ -251,9 +325,11 @@ new database with the admin from `.env`. Steps 1-3 were tested with a database m
 ## Repeating the checks
 
 ```bash
-cd synguard-dashboard/backend && npm ci && npm test   # automated tests
+cd synguard-dashboard/backend && npm ci && npm test   # backend tests
+python -m unittest discover -s tests                  # controller and AI tests
 docs/security/scan.sh after HEAD all                  # scans, stack must be running
 node docs/security/exploit-check.mjs                  # attacks, writes test data
+docs/security/mininet/run.sh HEAD basic               # real traffic, about 4 minutes
 ```
 
 Screenshots from the running system: [live alert](after/ui-live-alert.jpg),

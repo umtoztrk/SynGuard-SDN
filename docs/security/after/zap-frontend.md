@@ -185,8 +185,8 @@ If possible, ensure that the end user uses a standards-compliant and modern web 
 
 A private IP (such as 10.x.x.x, 172.x.x.x, 192.168.x.x) or an Amazon EC2 private hostname (for example, ip-10-0-56-78) has been found in the HTTP response body. This information might be helpful for further attacks targeting internal systems.
 
-* URL: http://localhost:5173/assets/index-6xt_rmaY.js
-  * Node Name: `http://localhost:5173/assets/index-6xt_rmaY.js`
+* URL: http://localhost:5173/assets/index-5Ox3BSi8.js
+  * Node Name: `http://localhost:5173/assets/index-5Ox3BSi8.js`
   * Method: `GET`
   * Parameter: ``
   * Attack: ``
@@ -231,20 +231,20 @@ Remove the private IP address from the HTTP response body. For comments, use JSP
 
 The response appears to contain suspicious comments which may help an attacker.
 
-* URL: http://localhost:5173/assets/index-6xt_rmaY.js
-  * Node Name: `http://localhost:5173/assets/index-6xt_rmaY.js`
+* URL: http://localhost:5173/assets/index-5Ox3BSi8.js
+  * Node Name: `http://localhost:5173/assets/index-5Ox3BSi8.js`
+  * Method: `GET`
+  * Parameter: ``
+  * Attack: ``
+  * Evidence: `)&&r<t.y})}function db(e){var{allowEscapeV`
+  * Other Info: `The following pattern was used: \bDB\b and was detected in likely comment: "//bit.ly/3cXEKWf`)}var v4=Object.getPrototypeOf;function y4(e){return!!e&&!!e[g4]}function b4(e){return e?C4(e)||Array.isArray(e", see evidence field for the suspicious comment/snippet.`
+* URL: http://localhost:5173/assets/index-5Ox3BSi8.js
+  * Node Name: `http://localhost:5173/assets/index-5Ox3BSi8.js`
   * Method: `GET`
   * Parameter: ``
   * Attack: ``
   * Evidence: `e),this.opts=e,this.query=e.query,this.socket`
   * Other Info: `The following pattern was used: \bQUERY\b and was detected in likely comment: "//,``).split(`/`);p=`/`+f.replace(/^\//,``).split(`/`).slice(e.length).join(`/`)}let m=n&&n.state.matches.length?n.state.matches", see evidence field for the suspicious comment/snippet.`
-* URL: http://localhost:5173/assets/index-6xt_rmaY.js
-  * Node Name: `http://localhost:5173/assets/index-6xt_rmaY.js`
-  * Method: `GET`
-  * Parameter: ``
-  * Attack: ``
-  * Evidence: `h.max(d,f)}function db(e){var{allowEscapeV`
-  * Other Info: `The following pattern was used: \bDB\b and was detected in likely comment: "//bit.ly/3cXEKWf`)}var _4=Object.getPrototypeOf;function v4(e){return!!e&&!!e[h4]}function y4(e){return e?S4(e)||Array.isArray(e", see evidence field for the suspicious comment/snippet.`
 
 
 Instances: 2
@@ -279,21 +279,21 @@ The application appears to be a modern web application. If you need to explore i
   * Method: `GET`
   * Parameter: ``
   * Attack: ``
-  * Evidence: `<script type="module" crossorigin src="/assets/index-6xt_rmaY.js"></script>`
+  * Evidence: `<script type="module" crossorigin src="/assets/index-5Ox3BSi8.js"></script>`
   * Other Info: `No links have been found while there are scripts, which is an indication that this is a modern web application.`
 * URL: http://localhost:5173/robots.txt
   * Node Name: `http://localhost:5173/robots.txt`
   * Method: `GET`
   * Parameter: ``
   * Attack: ``
-  * Evidence: `<script type="module" crossorigin src="/assets/index-6xt_rmaY.js"></script>`
+  * Evidence: `<script type="module" crossorigin src="/assets/index-5Ox3BSi8.js"></script>`
   * Other Info: `No links have been found while there are scripts, which is an indication that this is a modern web application.`
 * URL: http://localhost:5173/sitemap.xml
   * Node Name: `http://localhost:5173/sitemap.xml`
   * Method: `GET`
   * Parameter: ``
   * Attack: ``
-  * Evidence: `<script type="module" crossorigin src="/assets/index-6xt_rmaY.js"></script>`
+  * Evidence: `<script type="module" crossorigin src="/assets/index-5Ox3BSi8.js"></script>`
   * Other Info: `No links have been found while there are scripts, which is an indication that this is a modern web application.`
 
 

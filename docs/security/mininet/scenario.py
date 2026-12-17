@@ -1,10 +1,14 @@
-"""Normal users, a slow client, an attacker and an attacker with a forged address.
+"""Two scenarios with normal users and attackers:
+
+basic   a slow client, a SYN flood, and a flood with the forged address of another host
+forged  a flood from random addresses, then a flood whose packets have content
 
 Uses the topology of start.sh (tree, depth 3, fanout 2) and the tools of the traffic scripts.
 Run it through run.sh.
 """
 import re
 import subprocess
+import sys
 import time
 from functools import partial
 
@@ -38,26 +42,25 @@ def blocked():
         subprocess.run(["ovs-ofctl", "-O", "OpenFlow13", "dump-flows", s.name], capture_output=True, text=True).stdout
         for s in net.switches
     )
-    rules = re.findall(r"priority=100,ip,nw_src=([\d.]+)(?:,nw_dst=([\d.]+))?", flows)
-    short = lambda ip: ip.replace("10.0.0.", "h")
-    return sorted({f"{short(src)}->{short(dst) if dst else 'everyone'}" for src, dst in rules})
+    names = set()
+    for rule in re.findall(r"priority=100,ip(\S*)", flows):
+        part = dict(re.findall(r"(dl_src|nw_src|nw_dst)=([\w.:]+)", rule))
+        # Mininet numbers the network cards like the hosts, so h4 has 00:00:00:00:00:04
+        sender = f"h{int(part['dl_src'][-2:], 16)}" if "dl_src" in part else None
+        address = part.get("nw_src", "").replace("10.0.0.", "h") or None
+        name = f"{sender} as {address}" if sender and address and sender != address else address or sender
+        names.add(f"{name}->{part['nw_dst'].replace('10.0.0.', 'h') if 'nw_dst' in part else 'everyone'}")
+    return sorted(names), max(flows.count("priority=1,"), 0) // len(net.switches)
 
 
 def report(hosts=("h1", "h3", "h5", "h8", "h4")):
     status = "  ".join(f"{h}:{reaches_server(h)}" for h in hosts)
-    print(f"{time.time() - start:5.0f}s  {status}  blocked: {', '.join(blocked()) or '-'}", flush=True)
+    names, rules = blocked()
+    shown = ", ".join(names[:6]) + (f" and {len(names) - 6} more" if len(names) > 6 else "")
+    print(f"{time.time() - start:5.0f}s  {status}  rules/switch:{rules:6}  blocked: {shown or '-'}", flush=True)
 
 
-try:
-    run("h2", "cd /tmp && python3 -m http.server 8080 >/dev/null 2>&1 &")
-    time.sleep(1)
-    for host in ("h1", "h3", "h7"):
-        run(host, f"while true; do curl -s -m 2 http://{SERVER}:8080 >/dev/null; sleep 0.5; done &")
-
-    print("h2 is the web server. ok = host reaches it, -- = it does not.\n\n== normal traffic", flush=True)
-    time.sleep(8)
-    report()
-
+def basic():
     print("== h5 sends 8 small packets, one every 2 seconds (no attack)", flush=True)
     run("h5", f"hping3 -A -p 8080 -i 2 -c 8 {SERVER} >/dev/null 2>&1")
     time.sleep(3)
@@ -75,6 +78,37 @@ try:
     for _ in range(9):
         time.sleep(12)
         report()
+
+
+def forged():
+    print("== h6 floods for 20 s from random forged addresses", flush=True)
+    run("h6", f"timeout 20 hping3 -S -p 8080 --flood --rand-source {SERVER} >/dev/null 2>&1 &")
+    for _ in range(6):
+        time.sleep(8)
+        report()
+
+    print("== h4 floods for 25 s with 20 bytes of content per packet", flush=True)
+    run("h4", f"timeout 25 hping3 -S -d 20 -p 8080 --flood {SERVER} >/dev/null 2>&1 &")
+    for _ in range(3):
+        time.sleep(8)
+        report()
+
+    print("== attacks are over", flush=True)
+    for _ in range(6):
+        time.sleep(12)
+        report()
+
+
+try:
+    run("h2", "cd /tmp && python3 -m http.server 8080 >/dev/null 2>&1 &")
+    time.sleep(1)
+    for host in ("h1", "h3", "h7"):
+        run(host, f"while true; do curl -s -m 2 http://{SERVER}:8080 >/dev/null; sleep 0.5; done &")
+
+    print("h2 is the web server. ok = host reaches it, -- = it does not.\n\n== normal traffic", flush=True)
+    time.sleep(8)
+    report()
+    {"basic": basic, "forged": forged}[sys.argv[1]]()
 finally:
     for host in net.hosts:
         host.cmd("kill %while; pkill -P $$")

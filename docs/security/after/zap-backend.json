@@ -1,8 +1,8 @@
 {
 	"@programName": "ZAP",
 	"@version": "2.17.1",
-	"@generated": "Thu, 17 Dec 2026 14:26:33",
-	"created": "2026-12-17T14:26:33.912171909Z",
+	"@generated": "Thu, 17 Dec 2026 17:58:42",
+	"created": "2026-12-17T17:58:42.927462918Z",
 	"insights":[
 		{
 			"level": "Low",
@@ -63,7 +63,7 @@
 					"desc": "<p>The Content Security Policy fails to define one of the directives that has no fallback. Missing/excluding them is the same as allowing anything.</p>",
 					"instances":[ 
 						{
-							"id": "11",
+							"id": "9",
 							"uri": "http://localhost:3001",
 							"nodeName": "http:\/\/localhost:3001",
 							"method": "GET",
@@ -73,7 +73,7 @@
 							"otherinfo": "The directive(s): frame-ancestors, form-action, base-uri is/are among the directives that do not fallback to default-src."
 						},
 						{
-							"id": "9",
+							"id": "11",
 							"uri": "http://localhost:3001/robots.txt",
 							"nodeName": "http:\/\/localhost:3001\/robots.txt",
 							"method": "GET",
@@ -83,7 +83,7 @@
 							"otherinfo": "The directive(s): frame-ancestors, form-action, base-uri is/are among the directives that do not fallback to default-src."
 						},
 						{
-							"id": "8",
+							"id": "10",
 							"uri": "http://localhost:3001/sitemap.xml",
 							"nodeName": "http:\/\/localhost:3001\/sitemap.xml",
 							"method": "GET",
@@ -100,7 +100,7 @@
 					"reference": "<p>https://www.w3.org/TR/CSP/</p><p>https://caniuse.com/#search=content+security+policy</p><p>https://content-security-policy.com/</p><p>https://github.com/HtmlUnit/htmlunit-csp</p><p>https://web.dev/articles/csp#resource-options</p>",
 					"cweid": "693",
 					"wascid": "15",
-					"sourceid": "1"
+					"sourceid": "7"
 				},
 				{
 					"pluginid": "10063",
@@ -113,7 +113,7 @@
 					"desc": "<p>Permissions Policy Header is an added layer of security that helps to restrict from unauthorized access or usage of browser/client features by web resources. This policy ensures the user privacy by limiting or specifying the features of the browsers can be used by the web resources. Permissions Policy provides a set of standard HTTP headers that allow website owners to limit which features of browsers can be used by the page such as camera, microphone, location, full screen etc.</p>",
 					"instances":[ 
 						{
-							"id": "3",
+							"id": "4",
 							"uri": "http://localhost:3001",
 							"nodeName": "http:\/\/localhost:3001",
 							"method": "GET",
@@ -123,7 +123,7 @@
 							"otherinfo": ""
 						},
 						{
-							"id": "4",
+							"id": "6",
 							"uri": "http://localhost:3001/robots.txt",
 							"nodeName": "http:\/\/localhost:3001\/robots.txt",
 							"method": "GET",
@@ -163,7 +163,7 @@
 					"desc": "<p>The response contents are storable by caching components such as proxy servers, and may be retrieved directly from the cache, rather than from the origin server by the caching servers, in response to similar requests from other users. If the response data is sensitive, personal or user-specific, this may result in sensitive information being leaked. In some cases, this may even result in a user gaining complete control of the session of another user, depending on the configuration of the caching components in use in their environment. This is primarily an issue where \"shared\" caching servers such as \"proxy\" caches are configured on the local network. This configuration is typically found in corporate or educational environments, for instance.</p>",
 					"instances":[ 
 						{
-							"id": "6",
+							"id": "0",
 							"uri": "http://localhost:3001",
 							"nodeName": "http:\/\/localhost:3001",
 							"method": "GET",
@@ -173,7 +173,7 @@
 							"otherinfo": "In the absence of an explicitly specified caching lifetime directive in the response, a liberal lifetime heuristic of 1 year was assumed. This is permitted by rfc7234."
 						},
 						{
-							"id": "2",
+							"id": "3",
 							"uri": "http://localhost:3001/robots.txt",
 							"nodeName": "http:\/\/localhost:3001\/robots.txt",
 							"method": "GET",
@@ -183,7 +183,7 @@
 							"otherinfo": "In the absence of an explicitly specified caching lifetime directive in the response, a liberal lifetime heuristic of 1 year was assumed. This is permitted by rfc7234."
 						},
 						{
-							"id": "1",
+							"id": "2",
 							"uri": "http://localhost:3001/sitemap.xml",
 							"nodeName": "http:\/\/localhost:3001\/sitemap.xml",
 							"method": "GET",

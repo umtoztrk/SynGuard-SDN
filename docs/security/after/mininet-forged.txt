@@ -1,0 +1,26 @@
+# controller: 27a510c, started with: python sdn_controller.py
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+== h6 floods for 20 s from random forged addresses
+   17s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:    13  blocked: h6->everyone
+   26s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:    13  blocked: h6->everyone
+   34s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:    13  blocked: h6->everyone
+   42s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: h6->everyone
+   50s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: h6->everyone
+   58s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: h6->everyone
+== h4 floods for 25 s with 20 bytes of content per packet
+   68s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     6  blocked: h4->h2, h6->everyone
+   78s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     6  blocked: h4->h2
+   88s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     6  blocked: h4->h2
+== attacks are over
+  102s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     5  blocked: h4->h2
+  117s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     5  blocked: h4->h2
+  129s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+  141s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+  153s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+  165s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+# rules installed by the controller
+      5 Attack from IP 10.0.0.4 (00:00:00:00:00:04) to 10.0.0.2 BLOCKED for 60 seconds!
+      1 Host 00:00:00:00:00:06 uses forged IP addresses and is BLOCKED for 60 seconds!

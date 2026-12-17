@@ -47,7 +47,7 @@ ZAP by [Checkmarx](https://checkmarx.com/).
 | Permissions Policy Header Not Set | Low | 1 |
 | X-Content-Type-Options Header Missing | Low | 1 |
 | Modern Web Application | Informational | 1 |
-| Storable and Cacheable Content | Informational | 4 |
+| Storable and Cacheable Content | Informational | Systemic |
 
 
 
@@ -472,13 +472,6 @@ The response contents are storable by caching components such as proxy servers, 
   * Attack: ``
   * Evidence: ``
   * Other Info: `In the absence of an explicitly specified caching lifetime directive in the response, a liberal lifetime heuristic of 1 year was assumed. This is permitted by rfc7234.`
-* URL: http://localhost:8000/docs
-  * Node Name: `http://localhost:8000/docs`
-  * Method: `GET`
-  * Parameter: ``
-  * Attack: ``
-  * Evidence: ``
-  * Other Info: `In the absence of an explicitly specified caching lifetime directive in the response, a liberal lifetime heuristic of 1 year was assumed. This is permitted by rfc7234.`
 * URL: http://localhost:8000/robots.txt
   * Node Name: `http://localhost:8000/robots.txt`
   * Method: `GET`
@@ -494,8 +487,8 @@ The response contents are storable by caching components such as proxy servers, 
   * Evidence: ``
   * Other Info: `In the absence of an explicitly specified caching lifetime directive in the response, a liberal lifetime heuristic of 1 year was assumed. This is permitted by rfc7234.`
 
+Instances: Systemic
 
-Instances: 4
 
 ### Solution
 

@@ -3,11 +3,11 @@
 # The network traffic, including the attacks, stays inside the lab container. The AI service
 # reports its results to the dashboard as usual, so the attacks are stored there as incidents.
 #
-# Usage: docs/security/mininet/run.sh <git-ref> [ai-container]   (default: synguard_ai)
-#   docker compose up -d --build && docs/security/mininet/run.sh HEAD
+# Usage: docs/security/mininet/run.sh <git-ref> <basic|forged> [ai-container]   (default: synguard_ai)
+#   docker compose up -d --build && docs/security/mininet/run.sh HEAD basic
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
-REF="${1:?git ref required}"; AI="${2:-synguard_ai}"
+REF="${1:?git ref required}"; SCENARIO="${2:?basic or forged}"; AI="${3:-synguard_ai}"
 ROOT="$(git rev-parse --show-toplevel)"
 SRC="$(mktemp -d)"; command -v cygpath >/dev/null && SRC="$(cygpath -m "$SRC")"
 git -C "$ROOT" archive "$REF" sdn_controller.py | tar -x -C "$SRC"
@@ -24,6 +24,6 @@ if grep -q '__main__' "$SRC/sdn_controller.py"; then START="python sdn_controlle
 docker exec -d "$LAB" sh -c "cd /lab && $START > /tmp/controller.log 2>&1"
 sleep 6
 echo "# controller: $(git -C "$ROOT" rev-parse --short "$REF"), started with: $START"
-docker exec "$LAB" /usr/bin/python3 scenario.py 2>&1 | grep -v 'Error setting resource limits'
+docker exec "$LAB" /usr/bin/python3 scenario.py "$SCENARIO" 2>&1 | grep -v 'Error setting resource limits'
 echo "# rules installed by the controller"
-docker exec "$LAB" sh -c "grep -a BLOCKED /tmp/controller.log | sed 's/.*Attack/Attack/' | sort | uniq -c; grep -aiE 'error|traceback' /tmp/controller.log | sort | uniq -c | head -5"
+docker exec "$LAB" sh -c "grep -a BLOCKED /tmp/controller.log | sed 's/.*DEFENSE\] //' | sort | uniq -c | sort -rn | head -12; grep -aiE 'error|traceback' /tmp/controller.log | sort | uniq -c | head -5"

@@ -67,9 +67,8 @@ WARN-NEW: X-Content-Type-Options Header Missing [10021] x 1
 	http://localhost:8000/docs (200 OK)
 WARN-NEW: Content Security Policy (CSP) Header Not Set [10038] x 1 
 	http://localhost:8000/docs (200 OK)
-WARN-NEW: Storable and Cacheable Content [10049] x 4 
+WARN-NEW: Storable and Cacheable Content [10049] x 3 
 	http://localhost:8000/ (404 Not Found)
-	http://localhost:8000/docs (200 OK)
 	http://localhost:8000/robots.txt (404 Not Found)
 	http://localhost:8000/sitemap.xml (404 Not Found)
 WARN-NEW: Permissions Policy Header Not Set [10063] x 1 
