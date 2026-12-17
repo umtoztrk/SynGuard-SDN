@@ -2,6 +2,10 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
+# Without this, messages such as a rejected service key stay in a buffer and never
+# reach "docker compose logs"
+ENV PYTHONUNBUFFERED=1
+
 # constraints.txt pins every package to the versions this image was tested with
 COPY requirements.txt constraints.txt ./
 RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt
