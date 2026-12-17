@@ -49,7 +49,7 @@ const dbRun = (sql, params = []) => new Promise((resolve, reject) => {
     db.run(sql, params, function (err) { return err ? reject(err) : resolve(this); });
 });
 
-const { requireAuth, requireAdmin } = createAuth({
+const { userFromToken, requireAuth, requireAdmin } = createAuth({
     jwtSecret: config.jwtSecret,
     findUserById: (id) => dbGet(`SELECT id, username, role, created_at FROM users WHERE id = ?`, [id]),
 });
@@ -98,19 +98,36 @@ db.serialize(() => {
     });
 });
 
-// Variable to hold the ID of the active admin currently viewing the screen
-let activeAdminId = null; 
+// ID of the admin who most recently opened the dashboard. New incidents are assigned to
+// them. Set only from a verified token, never from a value sent by the client.
+let activeAdminId = null;
+
+// Reject the connection before any event is exchanged if the token is not valid.
+io.use(async (socket, next) => {
+    try {
+        socket.data.user = await userFromToken(socket.handshake.auth?.token);
+        next(socket.data.user ? undefined : new Error('unauthorized'));
+    } catch (err) {
+        next(err);
+    }
+});
 
 io.on('connection', (socket) => {
+    const { user } = socket.data;
     console.log(`🟢 Frontend Connected! Socket ID: ${socket.id}`);
 
-    // When the "I logged in, I'm looking at the screen" signal comes from the UI:
-    socket.on('admin-active', (userId) => {
-        activeAdminId = userId;
+    if (user.role === 'admin') {
+        activeAdminId = user.id;
         console.log(`[+] On-duty Admin is online. Active User ID: ${activeAdminId}`);
-    });
+    }
+
+    // A socket outlives the request that opened it, so end it when the token expires
+    // or the account is deleted (see deleteUser).
+    socket.join(`user:${user.id}`);
+    const expiry = setTimeout(() => socket.disconnect(true), user.tokenExpiresAt - Date.now());
 
     socket.on('disconnect', () => {
+        clearTimeout(expiry);
         console.log(`🔴 A user disconnected from the UI.`);
         // Note: We don't immediately set activeAdminId to null here to prevent data loss on page refreshes.
     });
@@ -205,7 +222,9 @@ app.post('/api/traffic-log', requireServiceKey(config.serviceApiKey), (req, res)
 
         // 🚨 Writing directly to the SQL Database instead of RAM!
         const stmt = db.prepare(`INSERT INTO incidents (timestamp, source_ip, attack_type, severity, detection_time, probability, user_id) VALUES (?, ?, ?, ?, ?, ?, ?)`);
-        stmt.run(new Date().toISOString(), src_ip, "DDoS L4 Flood", "CRITICAL", detection_time, dangerLevel.toFixed(2), activeAdminId);
+        stmt.run([new Date().toISOString(), src_ip, "DDoS L4 Flood", "CRITICAL", detection_time, dangerLevel.toFixed(2), activeAdminId], (err) => {
+            if (err) console.error("[-] Incident could not be stored:", err.message);
+        });
         stmt.finalize();
 
     } else {
@@ -270,8 +289,11 @@ app.delete('/api/users/:id', requireAuth, requireAdmin, (req, res) => {
 
 function deleteUser(id, res) {
     db.run(`DELETE FROM users WHERE id = ?`, id, function(err) {
-        if (err) res.status(500).json({ error: err.message });
-        else res.json({ deleted: this.changes, message: "User successfully deleted." });
+        if (err) return res.status(500).json({ error: err.message });
+        // A deleted id would break the foreign key of every new incident.
+        if (activeAdminId === Number(id)) activeAdminId = null;
+        io.in(`user:${id}`).disconnectSockets(true);
+        res.json({ deleted: this.changes, message: "User successfully deleted." });
     });
 }
 
