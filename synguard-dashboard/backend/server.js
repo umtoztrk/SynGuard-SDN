@@ -68,6 +68,8 @@ const { userFromToken, requireAuth, requireAdmin } = createAuth({
     findUserById: (id) => dbGet(`SELECT id, username, role, created_at FROM users WHERE id = ?`, [id]),
 });
 
+const PUBLISHED_ADMIN_PASSWORD = 'admin123';
+
 async function prepareDatabase() {
     // VERY CRITICAL: Forcefully enabling Relational Database (Foreign Key) feature!
     await dbRun("PRAGMA foreign_keys = ON;");
@@ -101,6 +103,14 @@ async function prepareDatabase() {
         await dbRun(`INSERT INTO users (username, password, role) VALUES (?, ?, ?)`,
             [admin.username, await bcrypt.hash(admin.password, 10), "admin"]);
         console.log(`[+] First admin account created: ${admin.username}`);
+    }
+
+    // Databases from older versions keep their old default account. It is not blocked,
+    // because logging in is the only way to change its password.
+    for (const admin of await dbAll(`SELECT username, password FROM users WHERE role = 'admin'`)) {
+        if (await bcrypt.compare(PUBLISHED_ADMIN_PASSWORD, admin.password)) {
+            console.warn(`[SECURITY] Admin "${admin.username}" still uses the default password that is public in this repository. Change it now in the dashboard under User Management.`);
+        }
     }
 }
 
