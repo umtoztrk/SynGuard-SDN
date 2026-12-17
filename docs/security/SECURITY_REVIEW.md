@@ -18,7 +18,7 @@ and no longer works.
 | --- | ---: | ---: |
 | Anonymous attacks that succeed ([exploit-check.mjs](exploit-check.mjs)) | 16 of 16 | 0 of 16 |
 | Same Mininet scenario: can normal hosts use the server? ([before](before/mininet-basic.txt), [after](after/mininet-basic.txt)) | no, permanently | yes |
-| Automated tests | none | 71 backend, 26 controller and AI |
+| Automated tests | none | 71 backend, 34 controller and AI |
 | npm audit, backend (critical / high / moderate / low) | 2 / 7 / 6 / 0 | 0 / 0 / 0 / 0 |
 | npm audit, frontend (critical / high / moderate / low) | 2 / 11 / 5 / 1 | 0 / 0 / 0 / 0 |
 | pip-audit, packages installed in the AI image | 0 | 0 |
@@ -31,7 +31,7 @@ missing authentication, the fake incidents, the socket takeover or the crash. Th
 by reading the code and proven with requests. The controller problems were invisible even when
 reading; they appeared only with real traffic. A clean scan would not have meant a safe system.
 
-**Two independent reviews found mistakes in the fixes themselves.** They are listed under
+**Three independent reviews found mistakes in the fixes themselves.** They are listed under
 [Independent reviews](#independent-reviews) and are corrected.
 
 ## Findings
@@ -64,8 +64,8 @@ Severity reflects the effect on this application. "Manual" means found by readin
 | 22 | Low | Two simultaneous requests can delete the last admins | Manual | 566fa3c |
 | 23 | Low | CI actions can be changed by others, token not restricted | SAST | 1e2c7d6 |
 | 24 | Low | Dead code that would add `admin` / `admin` | Manual | c4fc381 |
-| 25 | High | The defence cuts off the attacked server and innocent hosts for good | Mininet | 419b171, 8b83b0d, e26edbc, 292937b, ff7cb2b, 27a510c |
-| 26 | High | One flood from forged addresses ends the detection on a switch | Mininet, review | a59c21d, 862abcb, b92584d, b06a316, 24d070b |
+| 25 | High | The defence cuts off the attacked server and innocent hosts for good | Mininet | 419b171, 8b83b0d, e26edbc, 292937b, ff7cb2b, 27a510c, 3c32c5c |
+| 26 | High | One flood from forged addresses ends the detection on a switch | Mininet, review | a59c21d, 862abcb, b92584d, b06a316, 24d070b, 63843f4 |
 | 27 | High | The controller does not start with current os-ken versions | Mininet | b52598f |
 | 28 | Medium | Floods with content and UDP floods are never detected | Review | ec1e1c4 |
 | 29 | Medium | A stolen session survives a password change | Manual | 14f1c31, 619fede |
@@ -184,12 +184,13 @@ Severity reflects the effect on this application. "Manual" means found by readin
     produced rates that never existed: 204 packets per second for a host that sent about 15.
   - The model rates single empty packets, less than one per second, as an attack with 75-100% probability.
 - **Fix:** Only the attacking conversation is blocked, for 60 seconds. Rules name the MAC address, so a host
-  that forges an address is told apart from its owner. Replies to a flood are recognised as its echo and
-  left alone. Counters are kept per switch and use the switch's own clock. Below 10 packets per second
+  that forges an address is told apart from its owner. If a flood with a forged address makes the server and
+  the real owner send traffic to each other, this echo gets 5 seconds to stop by itself. Counters are kept per switch and use the switch's own clock. Below 10 packets per second
   nothing is a flood.
 - **Evidence:** [Before](before/mininet-basic.txt) and [after](after/mininet-basic.txt) with the same scenario, controller
-  tests. In two runs of the final version only the two attackers were blocked, and no other host lost the
-  server at any time.
+  tests. In two runs of the final version only the attackers' conversations were blocked, and no other host
+  lost the server at any time. Ten ordinary floods were blocked within 2.7 seconds. Four downloads at full
+  speed, 160 parallel connections and 500 pings per second were not blocked.
 
 ### 26. One flood from forged addresses ends the detection on a switch (High)
 - **Impact:** A 20 second flood from random addresses overloaded the controller. The switch lost its
@@ -197,7 +198,8 @@ Severity reflects the effect on this application. "Manual" means found by readin
   Every later attack on it went unnoticed until the controller was restarted.
 - **Fix:** The current connection is never removed. The AI is asked in a separate thread, so a flood no
   longer holds up new connections. A host that uses more than 10 addresses within 10 seconds is
-  blocked by its MAC address, and rules of finished connections are removed.
+  blocked by its MAC address. A switch port may show 50 new MAC addresses in that time, further ones are
+  ignored. Rules of finished connections are removed.
 - **Evidence:** [Before](before/mininet-forged.txt) and [after](after/mininet-forged.txt), controller tests.
 
 ### 27. The controller does not start with current os-ken versions (High)
@@ -256,10 +258,24 @@ sessions are part of findings 25-29 above. These were mistakes in the second rou
 | Medium | A host whose address was forged was cut off for a minute, although commit 8b83b0d claims everyone else keeps their connection. The same wrong claim in b06a316 was found later, when the scenario was run again. | b06a316, ff7cb2b, 27a510c |
 | Low | After a block expired, the first measurement was averaged over the whole pause, so the attack ran longer each time. | c83f87d |
 
+### Third review
+
+Another AI agent reviewed the last changes to the controller, again before reading this report, and advised
+against pushing them as they were.
+
+| Severity | Problem | Fixed in |
+| --- | --- | --- |
+| High | The echo logic of ff7cb2b could take the real attack for an echo of the server's answers and ignore it, even in an ordinary flood. In one of ten test floods this took 12.9 seconds. | 3c32c5c |
+| Medium | Every forged MAC address was remembered for ever, and removing old notes made each packet about 20 times slower to handle. | 63843f4 |
+| Low | Notes about installed rules were kept when a switch reconnected, although it may have lost the rules. | 63843f4 |
+
+The reviewer tried to fix the first problem by comparing packet rates and found that rates cannot tell an
+attack from an innocent host's reaction. The fix compares the MAC addresses of both sides instead.
+
 ### Do the tests notice a broken protection?
 
-In a temporary copy, 94 protections were removed one at a time: 64 in the backend, 30 in the controller and
-the XGBoost service. The tests failed for all 94. Both reviewers had found gaps with the same method, so
+In a temporary copy, 103 protections were removed one at a time: 64 in the backend, 39 in the controller and
+the XGBoost service. The tests failed for all 103. The reviews had found gaps with the same method, so
 this list may still be incomplete.
 
 ## False positives and accepted results
@@ -282,8 +298,11 @@ this list may still be incomplete.
 2. **The model misses slower floods.** SYN floods of empty packets are detected from about 16,750 packets per
    second, floods with content or UDP from 50,000. Below that the model sees normal traffic. This needs a
    model trained on such attacks. The accuracy in the README is valid for its own dataset only.
-3. **Forged MAC addresses are not recognised.** The controller tells hosts apart by MAC address. An attacker
-   who forges it as well can still get another host blocked for 60 seconds, or flood from changing senders.
+   The limit works in both directions: the confirmations of a very fast download are empty packets as well. The
+   lab reached 12,000 per second; a faster network could reach the limit and have a download blocked.
+3. **A copied identity is not recognised.** An attacker who copies both the MAC and the IP address of another
+   host cannot be told apart from it. The switches then also send that host's traffic to the attacker. While
+   a port is flooded with random MAC addresses, real new hosts behind the same port are ignored too.
 4. **The controller expects one address per host.** A router behind a switch port would be blocked as a
    forger. Raise `MAX_SOURCES_PER_HOST` if you add one. Such blocks appear only in the controller's terminal,
    not in the dashboard.
@@ -298,7 +317,7 @@ this list may still be incomplete.
 
 ## What was not tested
 
-- **The last changes to the controller** (24d070b, ff7cb2b, 27a510c) were tested, but not reviewed by anyone else.
+- **The corrections after the third review** (3c32c5c, 63843f4) were tested, but not reviewed by anyone else.
 - **The GitHub Actions run.** The branch was not pushed. Its test jobs were reproduced in Linux containers.
 - **`start.sh` on a Linux desktop.** It opens terminal windows. The controller command and the topology it
   uses were tested in the Mininet container instead.
