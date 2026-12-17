@@ -12,9 +12,9 @@ const { createAuth, requireServiceKey, fail } = require('./auth');
 const { checkCredentials, checkNewPassword, checkNewUser, checkTrafficLog, isText } = require('./validation');
 const { loginLimits, passwordChangeLimit } = require('./rateLimits');
 
-function exitOnConfigError(err) {
-    if (!(err instanceof ConfigError)) throw err;
-    console.error(`[FATAL] ${err.message}`);
+// Configuration errors explain themselves; anything else is printed in full.
+function stopStartup(err) {
+    console.error('[FATAL]', err instanceof ConfigError ? err.message : err);
     process.exit(1);
 }
 
@@ -22,7 +22,7 @@ let config;
 try {
     config = loadConfig();
 } catch (err) {
-    exitOnConfigError(err);
+    stopStartup(err);
 }
 
 const app = express();
@@ -46,8 +46,8 @@ const io = new Server(server, {
 // 1. DATABASE (SQLite) SETUP AND TABLES
 // ==========================================
 const db = new sqlite3.Database(config.dbPath, (err) => {
-    if (err) console.error("[-] Database Error:", err.message);
-    else console.log("[+] SQLite Database Connection Successful (synguard.db)");
+    if (err) stopStartup(new ConfigError(`Cannot open the database ${config.dbPath}: ${err.message}`));
+    console.log("[+] SQLite Database Connection Successful (synguard.db)");
 });
 
 // Promise versions of the sqlite3 calls. A failed query rejects, and Express 5 turns
@@ -68,12 +68,12 @@ const { userFromToken, requireAuth, requireAdmin } = createAuth({
     findUserById: (id) => dbGet(`SELECT id, username, role, created_at FROM users WHERE id = ?`, [id]),
 });
 
-db.serialize(() => {
+async function prepareDatabase() {
     // VERY CRITICAL: Forcefully enabling Relational Database (Foreign Key) feature!
-    db.run("PRAGMA foreign_keys = ON;");
+    await dbRun("PRAGMA foreign_keys = ON;");
 
     // Users (Admins) Table
-    db.run(`CREATE TABLE IF NOT EXISTS users (
+    await dbRun(`CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         username TEXT UNIQUE,
         password TEXT,
@@ -82,7 +82,7 @@ db.serialize(() => {
     )`);
 
     // Incidents Table - 🔗 UPDATED WITH FOREIGN KEY
-    db.run(`CREATE TABLE IF NOT EXISTS incidents (
+    await dbRun(`CREATE TABLE IF NOT EXISTS incidents (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
         source_ip TEXT,
@@ -95,22 +95,14 @@ db.serialize(() => {
     )`);
 
     // Create the first admin from the environment (only if no users exist)
-    db.get(`SELECT count(*) as count FROM users`, (err, row) => {
-        if (err) throw err;
-        if (row.count === 0) {
-            let admin;
-            try {
-                admin = initialAdmin(process.env);
-            } catch (configErr) {
-                exitOnConfigError(configErr);
-            }
-            db.run(`INSERT INTO users (username, password, role) VALUES (?, ?, ?)`,
-                [admin.username, bcrypt.hashSync(admin.password, 10), "admin"]);
-            console.log(`[+] First admin account created: ${admin.username}`);
-        }
-        startServer();
-    });
-});
+    const { count } = await dbGet(`SELECT count(*) as count FROM users`);
+    if (count === 0) {
+        const admin = initialAdmin(process.env);
+        await dbRun(`INSERT INTO users (username, password, role) VALUES (?, ?, ?)`,
+            [admin.username, await bcrypt.hash(admin.password, 10), "admin"]);
+        console.log(`[+] First admin account created: ${admin.username}`);
+    }
+}
 
 // ID of the admin who most recently opened the dashboard. New incidents are assigned to
 // them. Set only from a verified token, never from a value sent by the client.
@@ -330,11 +322,11 @@ app.use((err, req, res, next) => {
     fail(res, status, status === 500 ? "Internal server error." : "Invalid request.");
 });
 
-function startServer() {
+prepareDatabase().then(() => {
     server.listen(config.port, () => {
         console.log(`=========================================`);
         console.log(`🚀 SYNGUARD Backend Started on Port ${config.port}`);
         console.log(`🔐 SQL Database and Encryption Active!`);
         console.log(`=========================================`);
     });
-}
+}).catch(stopStartup);
