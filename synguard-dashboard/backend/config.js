@@ -33,11 +33,15 @@ function loadConfig(env = process.env) {
     if ((env.CORS_ORIGIN || '').includes('*')) {
         throw new ConfigError('CORS_ORIGIN must list exact origins such as http://localhost:5173, not "*".');
     }
+    // With one shared value, the AI service could sign admin tokens.
+    const jwtSecret = requireSecret(env, 'JWT_SECRET');
+    const serviceApiKey = requireSecret(env, 'SERVICE_API_KEY');
+    if (jwtSecret === serviceApiKey) throw new ConfigError('JWT_SECRET and SERVICE_API_KEY must be different.');
     return {
         port: Number(env.PORT) || 3001,
         dbPath: env.DB_PATH || './db_data/synguard.db',
-        jwtSecret: requireSecret(env, 'JWT_SECRET'),
-        serviceApiKey: requireSecret(env, 'SERVICE_API_KEY'),
+        jwtSecret,
+        serviceApiKey,
         corsOrigins: (env.CORS_ORIGIN || 'http://localhost:5173').split(',').map((o) => o.trim()).filter(Boolean),
     };
 }
