@@ -1,0 +1,24 @@
+Unable to find image 'python:3.12-slim' locally
+3.12-slim: Pulling from library/python
+286d8c291daa: Pulling fs layer
+30cf67d7101c: Pulling fs layer
+e3e428093f5e: Pulling fs layer
+40748add9f4f: Pulling fs layer
+21a336b2ac9e: Download complete
+286d8c291daa: Download complete
+111e8faa2bc5: Download complete
+30cf67d7101c: Download complete
+e3e428093f5e: Download complete
+40748add9f4f: Download complete
+40748add9f4f: Pull complete
+30cf67d7101c: Pull complete
+286d8c291daa: Pull complete
+e3e428093f5e: Pull complete
+Digest: sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+Status: Downloaded newer image for python:3.12-slim
+
+[notice] A new release of pip is available: 25.0.1 -> 26.3.1
+[notice] To update, run: pip install --upgrade pip
+WARNING:pip_audit._cli:--no-deps is supported, but users are encouraged to fully hash their pinned dependencies
+WARNING:pip_audit._cli:Consider using a tool like `pip-compile`: https://pip-tools.readthedocs.io/en/latest/#using-hashes
+No known vulnerabilities found
