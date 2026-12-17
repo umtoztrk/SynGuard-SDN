@@ -37,6 +37,11 @@ print(f"[HAZIR] LSTM Yapay Zeka Canlı Savunma İçin Bekliyor! (Eşik: {THRESHO
 # empty packets (less than one per second) as an attack, which got normal hosts blocked.
 MIN_FLOOD_PKTS_PER_S = 10
 
+# Above this rate everything is a flood. The model only knows floods of empty packets: with
+# 20 bytes of content or with UDP, it allowed more than 100,000 packets per second. A download
+# at full speed reached 21,000 in the Mininet lab.
+MAX_NORMAL_PKTS_PER_S = 50000
+
 # The last 10 measurements of each flow. Attackers can forge any number of source
 # addresses, so the oldest flows are dropped instead of filling the memory.
 MAX_FLOWS = 10000
@@ -126,6 +131,8 @@ def predict_flow(data: FlowData):
     prediction = model.predict(X_predict, verbose=0)[0][0]
     if f.Flow_Pkts_per_s < MIN_FLOOD_PKTS_PER_S:
         prediction = 0.0
+    elif f.Flow_Pkts_per_s > MAX_NORMAL_PKTS_PER_S:
+        prediction = 1.0
     decision_ms = (time.time() - start_time) * 1000
 
     # 8. Yeni Eşik Değeriyle Karar (Notebook'taki 0.88 değeri)

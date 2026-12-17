@@ -20,6 +20,11 @@ if not SERVICE_API_KEY:
 # empty packets (less than one per second) as an attack, which got normal hosts blocked.
 MIN_FLOOD_PKTS_PER_S = 10
 
+# Above this rate everything is a flood. The model only knows floods of empty packets: with
+# 20 bytes of content or with UDP, it allowed more than 100,000 packets per second. A download
+# at full speed reached 21,000 in the Mininet lab.
+MAX_NORMAL_PKTS_PER_S = 50000
+
 print("\n" + "="*50)
 print("[*] Loading XGBoost AI Engine...")
 model = xgb.XGBClassifier()
@@ -92,6 +97,8 @@ async def predict(data: Payload):
 
     if f.Flow_Pkts_per_s < MIN_FLOOD_PKTS_PER_S:
         prediction, prob = 0, 0.0
+    elif f.Flow_Pkts_per_s > MAX_NORMAL_PKTS_PER_S:
+        prediction, prob = 1, 1.0
     
     # ⏱️ STOP THE TIMER
     end_time = time.time()
