@@ -1,6 +1,8 @@
 // All settings come from the environment. Missing or unsafe values stop the
 // server at startup instead of silently falling back to a known default.
 
+const { checkNewUser } = require('./validation');
+
 // Published in this repository's git history, so they can never be trusted again.
 const LEAKED_SECRETS = ['synguard-super-secret-key-123'];
 
@@ -22,7 +24,8 @@ function initialAdmin(env) {
     if (!username || !password) {
         throw new ConfigError('The database has no users. Set ADMIN_USERNAME and ADMIN_PASSWORD to create the first admin.');
     }
-    if (password.length < 12) throw new ConfigError('ADMIN_PASSWORD must be at least 12 characters long.');
+    const problem = checkNewUser({ username, password, role: 'admin' });
+    if (problem) throw new ConfigError(`ADMIN_USERNAME / ADMIN_PASSWORD: ${problem}`);
     return { username, password };
 }
 

@@ -7,6 +7,7 @@ const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 const { loadConfig, initialAdmin, ConfigError } = require('./config');
 const { createAuth, requireServiceKey, fail } = require('./auth');
+const { checkCredentials, checkNewPassword, checkNewUser, checkTrafficLog, isText } = require('./validation');
 const { loginLimits, passwordChangeLimit } = require('./rateLimits');
 
 function exitOnConfigError(err) {
@@ -143,28 +144,28 @@ io.on('connection', (socket) => {
 // ==========================================
 // 2. SECURE LOGIN API
 // ==========================================
-const loginHandler = (req, res) => {
-    const { username, password } = req.body;
+const loginHandler = async (req, res) => {
+    const { username, password } = req.body ?? {};
+    const problem = checkCredentials({ username, password });
+    if (problem) return fail(res, 400, problem);
 
-    db.get(`SELECT * FROM users WHERE username = ?`, [username], async (err, user) => {
-        if (err) return res.status(500).json({ success: false, message: "Database error!" });
-        if (!user) return res.status(401).json({ success: false, message: "User not found!" });
+    const user = await dbGet(`SELECT * FROM users WHERE username = ?`, [username]);
+    if (!user) return fail(res, 401, "User not found!");
 
-        // Cryptographically Compare Password
-        const match = await bcrypt.compare(password, user.password);
-        if (!match) return res.status(401).json({ success: false, message: "Incorrect password!" });
+    // Cryptographically Compare Password
+    const match = await bcrypt.compare(password, user.password);
+    if (!match) return fail(res, 401, "Incorrect password!");
 
-        // Login Successful -> Generate JWT Token
-        const token = jwt.sign({ id: user.id, role: user.role, username: user.username }, config.jwtSecret, { expiresIn: '8h' });
-        
-        res.status(200).json({ 
-            success: true, 
-            message: "Login Successful", 
-            token: token,
-            role: user.role,
-            username: user.username,
-            user_id: user.id
-        });
+    // Login Successful -> Generate JWT Token
+    const token = jwt.sign({ id: user.id, role: user.role, username: user.username }, config.jwtSecret, { expiresIn: '8h' });
+
+    res.status(200).json({
+        success: true,
+        message: "Login Successful",
+        token: token,
+        role: user.role,
+        username: user.username,
+        user_id: user.id
     });
 };
 
@@ -190,7 +191,10 @@ app.get('/api/incidents', requireAuth, (req, res) => {
 const WHITE_LIST = ["10.0.0.2"]; 
 
 app.post('/api/traffic-log', requireServiceKey(config.serviceApiKey), (req, res) => {
-    const { src_ip, status, probability, detection_time } = req.body; 
+    const { src_ip, status, probability, detection_time } = req.body ?? {};
+    const problem = checkTrafficLog({ src_ip, status, probability, detection_time });
+    if (problem) return fail(res, 400, problem);
+
     const logTime = new Date().toLocaleTimeString('en-US', { hour12: false });
     
     let dangerLevel = probability * 100;
@@ -258,15 +262,17 @@ app.get('/api/users', requireAuth, requireAdmin, (req, res) => {
 });
 
 app.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
-    const { username, password, role } = req.body;
+    const { username, password, role } = req.body ?? {};
+    const problem = checkNewUser({ username, password, role });
+    if (problem) return fail(res, 400, problem);
+
     try {
         const hashedPw = await bcrypt.hash(password, 10);
-        db.run(`INSERT INTO users (username, password, role) VALUES (?, ?, ?)`, [username, hashedPw, role], function(err) {
-            if (err) return res.status(400).json({ error: "Username already exists or an error occurred." });
-            res.json({ id: this.lastID, username, role });
-        });
-    } catch (error) {
-        res.status(500).json({ error: "Encryption error" });
+        const { lastID } = await dbRun(`INSERT INTO users (username, password, role) VALUES (?, ?, ?)`, [username, hashedPw, role]);
+        res.json({ id: lastID, username, role });
+    } catch (err) {
+        if (err.code !== 'SQLITE_CONSTRAINT') throw err;
+        fail(res, 400, "Username already exists.");
     }
 });
 
@@ -307,6 +313,9 @@ function deleteUser(id, res) {
 // 🔐 PASSWORD CHANGE: always for the logged-in user, never for a name sent by the client
 app.post('/api/users/change-password', requireAuth, passwordChangeLimit, async (req, res) => {
     const { oldPassword, newPassword } = req.body ?? {};
+    if (!isText(oldPassword, 1024)) return fail(res, 400, "Please enter your current password.");
+    const problem = checkNewPassword(newPassword);
+    if (problem) return fail(res, 400, problem);
 
     const { password: currentHash } = await dbGet(`SELECT password FROM users WHERE id = ?`, [req.user.id]);
     if (!(await bcrypt.compare(oldPassword, currentHash))) {
