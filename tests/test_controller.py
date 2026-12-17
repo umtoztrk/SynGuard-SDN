@@ -191,6 +191,18 @@ class Blocking(ControllerTest):
         self.answer(self.switch, *flows(2, 2)[:2])
         self.assertEqual([r.match["eth_src"] for r in self.switch.rules(BLOCK_PRIORITY)], [MAC[6], MAC[SERVER]])
 
+    def test_echoes_are_recognised_before_the_switch_counts_the_attack_itself(self):
+        self.decision = "drop"
+        self.packet_in(self.switch, src=SERVER, dst=6)  # the switch learns where the server is
+        for _ in range(MAX_WAITING_PACKETS + 5):
+            self.packet_in(self.switch, src=6, ip="10.0.0.1")
+        answers = flow(40000, 1, src=SERVER)
+        answers.match["ipv4_dst"] = "10.0.0.1"
+        self.answer(self.switch, answers, flow(39000, 1, src=1))
+        self.assertEqual(self.switch.rules(BLOCK_PRIORITY), [])
+        self.answer(self.switch, flow(80000, 2, src=1, mac=MAC[6]))
+        self.assertEqual([r.match["eth_src"] for r in self.switch.rules(BLOCK_PRIORITY)], [MAC[6]])
+
     def test_the_attack_is_blocked_on_every_switch(self):
         self.decision = "drop"
         other = self.connect(FakeSwitch(2))

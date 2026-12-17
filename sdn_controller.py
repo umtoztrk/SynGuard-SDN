@@ -54,6 +54,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
         self.mac_to_port = {}  # Maps MAC addresses to their respective switch ports.
         self.sources = {}  # Per switch and MAC address: when counting started and the IP addresses used since.
         self.attacks = {}  # Per pair of IP addresses: the flow that was blocked last, and when.
+        self.arriving_floods = {}  # Per pair of IP addresses: a new flow with a backlog, and since when.
         self.installed = {}  # Per switch and flow: when its rule was installed and the packets handled since.
         self.blocked_hosts = {}  # Per switch and MAC address: until when everything it sends is ignored.
         
@@ -172,7 +173,19 @@ class DDoSDetectionController(app_manager.OSKenApp):
                 self.installed = {f: v for f, v in self.installed.items() if now - v[0] <= WAITING_SECONDS}
             return False
         self.installed[flow] = (installed, handled + 1)
-        return handled >= MAX_WAITING_PACKETS
+        if handled < MAX_WAITING_PACKETS:
+            return False
+        if handled == MAX_WAITING_PACKETS:
+            # The switch does not count this flow yet, but already counts its echoes
+            self._remember(self.arriving_floods, flow[1:], now)
+        return True
+
+    # Notes a flow as the cause of the traffic in its conversation for the next ECHO_SECONDS.
+    @staticmethod
+    def _remember(causes, flow, now):
+        for pair in [pair for pair, (since, _) in list(causes.items()) if now - since >= ECHO_SECONDS]:
+            causes.pop(pair, None)
+        causes[frozenset(flow[1:])] = (now, flow)
 
     # Returns True if the packet comes from a host that forges addresses, and blocks that host.
     def _uses_forged_addresses(self, datapath, mac, ip):
@@ -343,10 +356,13 @@ class DDoSDetectionController(app_manager.OSKenApp):
             if not self._is_echo(flow):
                 self._ask_ai(datapath, flow_id, flow, features)
 
-    # Returns True if another flow of the same conversation has just been blocked as the attack.
+    # Returns True if another flow of the same conversation is the cause of this traffic.
     def _is_echo(self, flow):
-        blocked_at, attack = self.attacks.get(frozenset(flow[1:]), (0, flow))
-        return attack != flow and time.monotonic() - blocked_at < ECHO_SECONDS
+        for causes in (self.attacks, self.arriving_floods):
+            since, cause = causes.get(frozenset(flow[1:]), (0, flow))
+            if cause != flow and time.monotonic() - since < ECHO_SECONDS:
+                return True
+        return False
 
     def _ask_ai(self, datapath, flow_id, flow, features):
         src_mac, src_ip, dst_ip = flow
@@ -363,9 +379,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
                 if data.get("action") == "drop":
                     # Call the Executioner for that flow immediately!
                     self._block_flow(datapath, src_mac, src_ip, dst_ip)
-                    now = time.monotonic()
-                    self.attacks = {pair: a for pair, a in self.attacks.items() if now - a[0] < ECHO_SECONDS}
-                    self.attacks[frozenset((src_ip, dst_ip))] = (now, flow)
+                    self._remember(self.attacks, flow, time.monotonic())
         except Exception as e:
             print(f"[!] API Connection Error: {e}")
 
