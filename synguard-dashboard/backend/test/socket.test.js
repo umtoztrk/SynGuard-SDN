@@ -1,0 +1,93 @@
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const jwt = require('jsonwebtoken');
+const { io } = require('socket.io-client');
+const { ADMIN, secret, startServer } = require('./helpers');
+
+const DETECTION = { src_ip: '10.0.0.4', status: 'DDoS (DROP)', probability: 0.97, detection_time: '5.1 ms' };
+const USER = { username: 'operator', password: 'operator-password-1', role: 'user' };
+const open = [];
+
+let server, adminToken;
+
+before(async () => {
+    server = await startServer();
+    adminToken = await server.tokenFor(ADMIN);
+});
+after(async () => {
+    open.forEach((socket) => socket.close());
+    await server.stop();
+});
+
+function connect(token, options = {}) {
+    const socket = io(server.url, { auth: token ? { token } : {}, reconnection: false, forceNew: true, ...options });
+    open.push(socket);
+    return new Promise((resolve) => {
+        socket.on('connect', () => resolve({ socket }));
+        socket.on('connect_error', (err) => resolve({ error: err.message }));
+    });
+}
+const next = (socket, event) => new Promise((resolve) => socket.once(event, resolve));
+const detect = () => server.request('POST', '/api/traffic-log', { body: DETECTION, headers: { 'X-Service-Key': server.serviceKey } });
+const latestIncident = async () => (await server.request('GET', '/api/incidents', { token: adminToken })).json[0];
+
+test('connections without a valid token are refused on both transports', async () => {
+    const expired = jwt.sign({ id: 1 }, server.jwtSecret, { expiresIn: -1 });
+    const forged = jwt.sign({ id: 1, role: 'admin' }, secret(), { expiresIn: '1h' });
+    for (const token of [undefined, 'garbage', expired, forged]) {
+        for (const transports of [['polling'], ['websocket']]) {
+            assert.equal((await connect(token, { transports })).error, 'unauthorized');
+        }
+    }
+});
+
+test('other websites are refused even with a valid token', async () => {
+    for (const transports of [['polling'], ['websocket']]) {
+        const { socket } = await connect(adminToken, { transports, extraHeaders: { Origin: 'https://evil.example' } });
+        assert.equal(socket, undefined);
+    }
+});
+
+test('a logged-in user receives live alerts', async () => {
+    const { socket } = await connect(adminToken);
+    const events = Promise.all(['traffic-update', 'terminal-event', 'xai-alert'].map((name) => next(socket, name)));
+    assert.equal((await detect()).status, 200);
+    const [traffic, , alert] = await events;
+    assert.equal(traffic.status, 'DROP');
+    assert.equal(alert.attacker_ip, DETECTION.src_ip);
+});
+
+test('incidents are assigned to the admin in the token, whatever the client sends', async () => {
+    const { socket } = await connect(adminToken);
+    socket.emit('admin-active', 999999);
+    await detect();
+    assert.equal((await latestIncident()).user_id, 1);
+
+    // A normal user must not take over the on-duty role
+    await server.request('POST', '/api/users', { token: adminToken, body: USER });
+    await connect(await server.tokenFor(USER));
+    await detect();
+    assert.equal((await latestIncident()).user_id, 1);
+});
+
+test('incidents are still recorded after the on-duty admin is deleted', async () => {
+    const other = { username: 'second-admin', password: 'second-admin-password', role: 'admin' };
+    const { json } = await server.request('POST', '/api/users', { token: adminToken, body: other });
+    const { socket } = await connect(await server.tokenFor(other));
+    const closed = next(socket, 'disconnect');
+
+    await server.request('DELETE', `/api/users/${json.id}`, { token: adminToken });
+    assert.equal(await closed, 'io server disconnect');
+
+    const before = (await latestIncident()).id;
+    await detect();
+    const incident = await latestIncident();
+    assert.ok(incident.id > before, 'the incident must be stored');
+    assert.equal(incident.user_id, null);
+});
+
+test('the socket is closed when the token expires', async () => {
+    const token = jwt.sign({ id: 1 }, server.jwtSecret, { expiresIn: 2 });
+    const { socket } = await connect(token);
+    assert.equal(await next(socket, 'disconnect'), 'io server disconnect');
+});
