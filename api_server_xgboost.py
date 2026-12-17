@@ -1,5 +1,5 @@
 from fastapi import FastAPI
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, IPvAnyAddress
 import pandas as pd
 import xgboost as xgb
 import os
@@ -23,15 +23,17 @@ print("[+] Model loaded successfully with DataFrame compatibility!")
 print("="*50 + "\n")
 
 class FeatureSet(BaseModel):
-    Flow_Pkts_per_s: float
-    Flow_Byts_per_s: float
-    Pkt_Size_Avg: float
-    Flow_IAT_Mean: float
+    Flow_Pkts_per_s: float = Field(ge=0, allow_inf_nan=False)
+    Flow_Byts_per_s: float = Field(ge=0, allow_inf_nan=False)
+    Pkt_Size_Avg: float = Field(ge=0, allow_inf_nan=False)
+    Flow_IAT_Mean: float = Field(ge=0, allow_inf_nan=False)
 
+# The addresses are printed to the terminal and forwarded to the dashboard, so free
+# text (for example terminal escape codes) must not get through.
 class Payload(BaseModel):
-    flow_id: str
-    src_ip: str
-    dst_ip: str
+    flow_id: str = Field(max_length=100)
+    src_ip: IPvAnyAddress
+    dst_ip: IPvAnyAddress
     features: FeatureSet
 
 # --- FUNCTION TO SEND LIVE DATA TO DASHBOARD ---
@@ -93,7 +95,7 @@ async def predict(data: Payload):
     dashboard_status = "DDoS (DROP)" if label == "attack" else "Normal (ALLOW)"
     
     # NOTIFY THE DASHBOARD (Run in background to avoid network lag)
-    threading.Thread(target=send_to_dashboard, args=(data.src_ip, dashboard_status, prob, decision_ms)).start()
+    threading.Thread(target=send_to_dashboard, args=(str(data.src_ip), dashboard_status, prob, decision_ms)).start()
     
     color = '\033[91m' if label == "attack" else '\033[92m'
     print(f"\n[+] Flow: {data.src_ip} -> {data.dst_ip}")
