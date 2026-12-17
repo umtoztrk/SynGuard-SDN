@@ -6,7 +6,6 @@ const http = require('http');
 const { Server } = require('socket.io');
 const sqlite3 = require('sqlite3').verbose();
 const bcrypt = require('bcrypt');
-const jwt = require('jsonwebtoken');
 const { loadConfig, initialAdmin, ConfigError } = require('./config');
 const { createAuth, requireServiceKey, fail } = require('./auth');
 const { checkCredentials, checkNewPassword, checkNewUser, checkTrafficLog, isText } = require('./validation');
@@ -63,9 +62,9 @@ const dbRun = (sql, params = []) => new Promise((resolve, reject) => {
     db.run(sql, params, function (err) { return err ? reject(err) : resolve(this); });
 });
 
-const { userFromToken, requireAuth, requireAdmin } = createAuth({
+const { signToken, userFromToken, requireAuth, requireAdmin } = createAuth({
     jwtSecret: config.jwtSecret,
-    findUserById: (id) => dbGet(`SELECT id, username, role, created_at FROM users WHERE id = ?`, [id]),
+    findUserById: (id) => dbGet(`SELECT id, username, role, created_at, token_version FROM users WHERE id = ?`, [id]),
 });
 
 const PUBLISHED_ADMIN_PASSWORD = 'admin123';
@@ -80,8 +79,14 @@ async function prepareDatabase() {
         username TEXT UNIQUE,
         password TEXT,
         role TEXT,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        token_version INTEGER NOT NULL DEFAULT 0
     )`);
+    // Databases from older versions do not have this column yet
+    const columns = await dbAll(`PRAGMA table_info(users)`);
+    if (!columns.some((column) => column.name === 'token_version')) {
+        await dbRun(`ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0`);
+    }
 
     // Incidents Table - 🔗 UPDATED WITH FOREIGN KEY
     await dbRun(`CREATE TABLE IF NOT EXISTS incidents (
@@ -174,12 +179,10 @@ const loginHandler = async (req, res) => {
     if (!user || !match) return fail(res, 401, "Invalid username or password.");
 
     // Login Successful -> Generate JWT Token
-    const token = jwt.sign({ id: user.id, role: user.role, username: user.username }, config.jwtSecret, { expiresIn: '8h' });
-
     res.status(200).json({
         success: true,
         message: "Login Successful",
-        token: token,
+        token: signToken(user),
         role: user.role,
         username: user.username,
         user_id: user.id
@@ -322,8 +325,15 @@ app.post('/api/users/change-password', requireAuth, passwordChangeLimit, async (
         return fail(res, 400, "You entered your current password incorrectly!");
     }
 
-    await dbRun(`UPDATE users SET password = ? WHERE id = ?`, [await bcrypt.hash(newPassword, 10), req.user.id]);
-    res.status(200).json({ success: true, message: "Your password has been successfully changed!" });
+    // Also ends every session of this account, in case someone else knew the old password.
+    await dbRun(`UPDATE users SET password = ?, token_version = token_version + 1 WHERE id = ?`,
+        [await bcrypt.hash(newPassword, 10), req.user.id]);
+    const token = signToken({ ...req.user, token_version: req.user.token_version + 1 });
+
+    // Sockets have to log in again. Wait for the answer to be sent, because this browser
+    // needs the new token from it to reconnect.
+    res.on('finish', () => io.in(`user:${req.user.id}`).disconnectSockets(true));
+    res.status(200).json({ success: true, message: "Your password has been successfully changed!", token });
 });
 
 // Last middleware: details go to the server log, the client gets only a short text.

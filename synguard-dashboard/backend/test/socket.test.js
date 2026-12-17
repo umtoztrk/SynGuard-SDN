@@ -32,8 +32,8 @@ const detect = () => server.request('POST', '/api/traffic-log', { body: DETECTIO
 const latestIncident = async () => (await server.request('GET', '/api/incidents', { token: adminToken })).json[0];
 
 test('connections without a valid token are refused on both transports', async () => {
-    const expired = jwt.sign({ id: 1 }, server.jwtSecret, { expiresIn: -1 });
-    const forged = jwt.sign({ id: 1, role: 'admin' }, secret(), { expiresIn: '1h' });
+    const expired = jwt.sign({ id: 1, v: 0 }, server.jwtSecret, { expiresIn: -1 });
+    const forged = jwt.sign({ id: 1, role: 'admin', v: 0 }, secret(), { expiresIn: '1h' });
     for (const token of [undefined, 'garbage', expired, forged]) {
         for (const transports of [['polling'], ['websocket']]) {
             assert.equal((await connect(token, { transports })).error, 'unauthorized');
@@ -100,7 +100,24 @@ test('incidents are still recorded after the on-duty admin is deleted', async ()
 });
 
 test('the socket is closed when the token expires', async () => {
-    const token = jwt.sign({ id: 1 }, server.jwtSecret, { expiresIn: 2 });
+    const token = jwt.sign({ id: 1, v: 0 }, server.jwtSecret, { expiresIn: 2 });
     const { socket } = await connect(token);
     assert.equal(await next(socket, 'disconnect'), 'io server disconnect');
+});
+
+test('a password change closes the sockets of that account only', async () => {
+    const body = { username: 'third-admin', password: 'third-admin-password', role: 'admin' };
+    await server.request('POST', '/api/users', { token: adminToken, body });
+    const token = await server.tokenFor(body);
+    const { socket } = await connect(token);
+    const { socket: unrelated } = await connect(adminToken);
+    const closed = next(socket, 'disconnect');
+
+    const res = await server.request('POST', '/api/users/change-password', {
+        token, body: { oldPassword: body.password, newPassword: 'third-admin-changed' },
+    });
+    assert.equal(await closed, 'io server disconnect');
+    assert.equal((await connect(token)).error, 'unauthorized');
+    assert.ok((await connect(res.json.token)).socket);
+    assert.ok(unrelated.connected);
 });

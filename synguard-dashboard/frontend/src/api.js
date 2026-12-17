@@ -5,8 +5,10 @@ const SESSION_KEYS = ['token', 'username', 'role', 'user_id'];
 
 export const getToken = () => localStorage.getItem('token');
 
+export const saveToken = (token) => localStorage.setItem('token', token);
+
 export function saveSession({ token, username, role }) {
-  localStorage.setItem('token', token);
+  saveToken(token);
   localStorage.setItem('username', username);
   localStorage.setItem('role', role);
 }

@@ -29,7 +29,7 @@ const PROTECTED = [
 const ADMIN_ONLY = PROTECTED.slice(0, 3);
 
 describe('authentication (401)', () => {
-    const sign = (payload, key, options) => jwt.sign({ id: 1, role: 'admin', username: ADMIN.username, ...payload }, key, options);
+    const sign = (payload, key, options) => jwt.sign({ id: 1, role: 'admin', username: ADMIN.username, v: 0, ...payload }, key, options);
     const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
 
     const badTokens = {
@@ -38,8 +38,9 @@ describe('authentication (401)', () => {
         'signed with another secret': () => sign({}, secret(), { expiresIn: '1h' }),
         'signed with the secret from git history': () => sign({}, 'synguard-super-secret-key-123', { expiresIn: '1h' }),
         'expired': () => sign({}, server.jwtSecret, { expiresIn: -1 }),
-        'alg "none"': () => `${b64({ alg: 'none', typ: 'JWT' })}.${b64({ id: 1, role: 'admin' })}.`,
+        'alg "none"': () => `${b64({ alg: 'none', typ: 'JWT' })}.${b64({ id: 1, role: 'admin', v: 0 })}.`,
         'other HMAC algorithm': () => sign({}, server.jwtSecret, { expiresIn: '1h', algorithm: 'HS512' }),
+        'without a token version': () => sign({ v: undefined }, server.jwtSecret, { expiresIn: '1h' }),
         'account does not exist': () => sign({ id: 9999 }, server.jwtSecret, { expiresIn: '1h' }),
     };
 
@@ -51,6 +52,11 @@ describe('authentication (401)', () => {
             }
         });
     }
+
+    test('a correct token made the same way is accepted', async () => {
+        const token = sign({}, server.jwtSecret, { expiresIn: '1h' });
+        assert.equal((await server.request('GET', '/api/users', { token })).status, 200);
+    });
 
     test('the Bearer scheme is required', async () => {
         const res = await server.request('GET', '/api/users', { headers: { Authorization: `Basic ${adminToken}` } });
@@ -67,7 +73,7 @@ describe('authorization', () => {
     });
 
     test('a role claimed in the token does not override the database', async () => {
-        const token = jwt.sign({ id: userId, role: 'admin', username: USER.username }, server.jwtSecret, { expiresIn: '1h' });
+        const token = jwt.sign({ id: userId, role: 'admin', username: USER.username, v: 0 }, server.jwtSecret, { expiresIn: '1h' });
         assert.equal((await server.request('GET', '/api/users', { token })).status, 403);
     });
 
@@ -122,7 +128,18 @@ describe('password change', () => {
         assert.equal((await server.login({ ...USER, password: newPassword })).status, 200);
         assert.equal((await server.login(USER)).status, 401, 'old password');
         assert.equal((await server.login(ADMIN)).status, 200, 'admin password must be untouched');
-        await change(userToken, { oldPassword: newPassword, newPassword: USER.password });
+        userToken = (await change(res.json.token, { oldPassword: newPassword, newPassword: USER.password })).json.token;
+    });
+
+    test('ends all other sessions of the account, but not those of others', async () => {
+        const thisBrowser = await server.tokenFor(USER);
+        const otherBrowser = await server.tokenFor(USER);
+        const me = async (token) => (await server.request('GET', '/api/users/me', { token })).status;
+
+        const res = await change(thisBrowser, { oldPassword: USER.password, newPassword: 'operator-password-3' });
+        assert.deepEqual([await me(otherBrowser), await me(thisBrowser), await me(res.json.token)], [401, 401, 200]);
+        assert.equal(await me(adminToken), 200);
+        userToken = (await change(res.json.token, { oldPassword: 'operator-password-3', newPassword: USER.password })).json.token;
     });
 
     test('needs the current password and a strong new one', async () => {

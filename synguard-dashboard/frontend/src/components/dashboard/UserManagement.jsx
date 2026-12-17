@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { UserPlus, Trash2, ShieldCheck, User as UserIcon, AlertCircle, CheckCircle2, Key, X } from 'lucide-react';
-import { apiFetch } from '../../api';
+import { apiFetch, saveToken } from '../../api';
 
 export default function UserManagement() {
   const [users, setUsers] = useState([]);
@@ -115,6 +115,7 @@ export default function UserManagement() {
       });
       const data = await res.json();
       if (res.ok) {
+        saveToken(data.token); // All older tokens stopped working with this change
         setFeedback({ type: 'success', message: data.message || 'Password successfully changed!' });
         setIsModalOpen(false);
       } else {

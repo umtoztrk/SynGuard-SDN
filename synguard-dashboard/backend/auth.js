@@ -32,8 +32,16 @@ function createAuth({ jwtSecret, findUserById }) {
             return null;
         }
         const user = await findUserById(payload.id);
-        return user ? { ...user, tokenExpiresAt: payload.exp * 1000 } : null;
+        // The version goes up when the password changes, which ends all older sessions.
+        if (!user || payload.v !== user.token_version) return null;
+        return { ...user, tokenExpiresAt: payload.exp * 1000 };
     }
+
+    const signToken = (user) => jwt.sign(
+        { id: user.id, role: user.role, username: user.username, v: user.token_version },
+        jwtSecret,
+        { expiresIn: '8h' },
+    );
 
     async function requireAuth(req, res, next) {
         const [scheme, token] = (req.headers.authorization || '').split(' ');
@@ -48,7 +56,7 @@ function createAuth({ jwtSecret, findUserById }) {
         next();
     }
 
-    return { userFromToken, requireAuth, requireAdmin };
+    return { signToken, userFromToken, requireAuth, requireAdmin };
 }
 
 module.exports = { createAuth, requireServiceKey, fail };
