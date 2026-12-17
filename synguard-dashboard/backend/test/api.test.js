@@ -20,13 +20,14 @@ after(() => server.stop());
 
 const PROTECTED = [
     ['GET', '/api/users'],
+    ['GET', '/api/audit-log'],
     ['POST', '/api/users', { username: 'intruder', password: 'intruder-password', role: 'admin' }],
     ['DELETE', '/api/users/1'],
     ['GET', '/api/users/me'],
     ['POST', '/api/users/change-password', { username: 'root', oldPassword: 'x', newPassword: 'another-password' }],
     ['GET', '/api/incidents'],
 ];
-const ADMIN_ONLY = PROTECTED.slice(0, 3);
+const ADMIN_ONLY = PROTECTED.slice(0, 4);
 
 describe('authentication (401)', () => {
     const sign = (payload, key, options) => jwt.sign({ id: 1, role: 'admin', username: ADMIN.username, v: 0, ...payload }, key, options);
@@ -146,6 +147,39 @@ describe('password change', () => {
         assert.equal((await change(userToken, { oldPassword: 'wrong', newPassword: 'long-enough-password' })).status, 400);
         assert.equal((await change(userToken, { oldPassword: USER.password, newPassword: 'short' })).status, 400);
         assert.equal((await change(userToken, {})).status, 400);
+    });
+});
+
+describe('audit log', () => {
+    test('records logins and account changes without passwords', async () => {
+        const own = await startServer();
+        try {
+            const token = await own.tokenFor(ADMIN);
+            const body = { username: 'temporary', password: 'temporary-password', role: 'user' };
+            const { json } = await own.request('POST', '/api/users', { token, body });
+            await own.login({ username: ADMIN.username, password: 'wrong-password' });
+            await own.login({ username: 'typed-password-here', password: 'x' });
+            await own.request('DELETE', `/api/users/${json.id}`, { token });
+            const changed = await own.request('POST', '/api/users/change-password', {
+                token, body: { oldPassword: ADMIN.password, newPassword: 'a-new-admin-password' },
+            });
+
+            const log = await own.request('GET', '/api/audit-log', { token: changed.json.token });
+            assert.deepEqual(log.json.map((e) => [e.action, e.actor, e.target]).reverse(), [
+                ['login', ADMIN.username, null],
+                ['user_created', ADMIN.username, 'temporary (user)'],
+                ['login_failed', null, ADMIN.username],
+                ['login_failed', null, '(unknown user)'],
+                ['user_deleted', ADMIN.username, 'temporary (user)'],
+                ['password_changed', ADMIN.username, null],
+            ]);
+            assert.ok(log.json.every((e) => e.address.includes('127.0.0.1') && Date.parse(e.timestamp)));
+            for (const text of [ADMIN.password, body.password, 'wrong-password', 'typed-password-here', 'a-new-admin-password']) {
+                assert.ok(!log.text.includes(text));
+            }
+        } finally {
+            await own.stop();
+        }
     });
 });
 

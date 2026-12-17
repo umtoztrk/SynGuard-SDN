@@ -102,6 +102,17 @@ async function prepareDatabase() {
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
     )`);
 
+    // Who did what, for later investigation. Names are stored as text on purpose, so that an
+    // entry stays readable after the account is deleted.
+    await dbRun(`CREATE TABLE IF NOT EXISTS audit_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        timestamp TEXT NOT NULL,
+        action TEXT NOT NULL,
+        actor TEXT,
+        target TEXT,
+        address TEXT
+    )`);
+
     // Create the first admin from the environment (only if no users exist)
     const { count } = await dbGet(`SELECT count(*) as count FROM users`);
     if (count === 0) {
@@ -157,6 +168,13 @@ io.on('connection', (socket) => {
     });
 });
 
+// The action has already happened, so a problem here is logged but not shown to the user.
+function audit(req, action, { actor = req.user?.username, target } = {}) {
+    dbRun(`INSERT INTO audit_log (timestamp, action, actor, target, address) VALUES (?, ?, ?, ?, ?)`,
+        [new Date().toISOString(), action, actor, target, req.ip])
+        .catch((err) => console.error(`[-] Audit entry "${action}" could not be stored:`, err.message));
+}
+
 // ==========================================
 // 2. SECURE LOGIN API
 // ==========================================
@@ -177,7 +195,12 @@ const loginHandler = async (req, res) => {
     // Cryptographically Compare Password
     const match = await bcrypt.compare(password, user ? user.password : UNKNOWN_USER_HASH);
     // One message for both cases, so the answer does not reveal which usernames exist
-    if (!user || !match) return fail(res, 401, "Invalid username or password.");
+    if (!user || !match) {
+        // People sometimes type their password into the username field, so unknown names are not stored.
+        audit(req, 'login_failed', { target: user ? user.username : '(unknown user)' });
+        return fail(res, 401, "Invalid username or password.");
+    }
+    audit(req, 'login', { actor: user.username });
 
     // Login Successful -> Generate JWT Token
     res.status(200).json({
@@ -284,6 +307,7 @@ app.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
     try {
         const hashedPw = await bcrypt.hash(password, 10);
         const { lastID } = await dbRun(`INSERT INTO users (username, password, role) VALUES (?, ?, ?)`, [username, hashedPw, role]);
+        audit(req, 'user_created', { target: `${username} (${role})` });
         res.json({ id: lastID, username, role });
     } catch (err) {
         if (err.code !== 'SQLITE_CONSTRAINT') throw err;
@@ -296,7 +320,7 @@ app.delete('/api/users/:id', requireAuth, requireAdmin, async (req, res) => {
     const userId = Number(req.params.id);
     if (!Number.isInteger(userId)) return fail(res, 400, "Invalid user id.");
 
-    const user = await dbGet(`SELECT role FROM users WHERE id = ?`, [userId]);
+    const user = await dbGet(`SELECT username, role FROM users WHERE id = ?`, [userId]);
     if (!user) return fail(res, 404, "User not found!");
 
     // Counting and deleting in one statement: two simultaneous requests cannot both pass the check.
@@ -307,6 +331,8 @@ app.delete('/api/users/:id', requireAuth, requireAdmin, async (req, res) => {
     if (changes === 0) {
         return fail(res, 400, "You cannot delete the LAST admin in the system! You cannot lock out the system.");
     }
+
+    audit(req, 'user_deleted', { target: `${user.username} (${user.role})` });
 
     // A deleted id would break the foreign key of every new incident.
     if (activeAdminId === userId) activeAdminId = null;
@@ -323,18 +349,25 @@ app.post('/api/users/change-password', requireAuth, passwordChangeLimit, async (
 
     const { password: currentHash } = await dbGet(`SELECT password FROM users WHERE id = ?`, [req.user.id]);
     if (!(await bcrypt.compare(oldPassword, currentHash))) {
+        audit(req, 'password_change_failed');
         return fail(res, 400, "You entered your current password incorrectly!");
     }
 
     // Also ends every session of this account, in case someone else knew the old password.
     await dbRun(`UPDATE users SET password = ?, token_version = token_version + 1 WHERE id = ?`,
         [await bcrypt.hash(newPassword, 10), req.user.id]);
+    audit(req, 'password_changed');
     const token = signToken({ ...req.user, token_version: req.user.token_version + 1 });
 
     // Sockets have to log in again. Wait for the answer to be sent, because this browser
     // needs the new token from it to reconnect.
     res.on('finish', () => io.in(`user:${req.user.id}`).disconnectSockets(true));
     res.status(200).json({ success: true, message: "Your password has been successfully changed!", token });
+});
+
+// Newest entries first. Only admins may see who did what.
+app.get('/api/audit-log', requireAuth, requireAdmin, async (req, res) => {
+    res.json(await dbAll(`SELECT * FROM audit_log ORDER BY id DESC LIMIT 200`));
 });
 
 // Last middleware: details go to the server log, the client gets only a short text.
