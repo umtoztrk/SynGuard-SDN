@@ -5,7 +5,6 @@ from os_ken.controller.handler import MAIN_DISPATCHER, DEAD_DISPATCHER, CONFIG_D
 from os_ken.ofproto import ofproto_v1_3  # Indicates we will use OpenFlow 1.3 protocol.
 from os_ken.lib.packet import packet, ethernet, ipv4  # Used to open and read network packets (Ethernet, IP).
 from os_ken.lib import hub  # Used to run infinite loops (threads) in the background.
-import time  # Stopwatch for time and speed calculations (Delta operations).
 import requests  # Used to send data to the AI API (FastAPI).
 
 # How long an attack stays blocked. Source addresses can be forged, so a permanent rule
@@ -24,7 +23,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
     def __init__(self, *args, **kwargs):
         super(DDoSDetectionController, self).__init__(*args, **kwargs)
         self.datapaths = {}  # Stores active switches (datapaths) connected to the network.
-        self.flow_stats = {}  # Stores previous counter values (packets/bytes) of network flows.
+        self.flow_stats = {}  # Stores previous counter values (packets/bytes/age) of each flow on each switch.
         self.mac_to_port = {}  # Maps MAC addresses to their respective switch ports.
         
         # Starts the background monitoring thread to collect intelligence upon controller startup.
@@ -157,7 +156,6 @@ class DDoSDetectionController(app_manager.OSKenApp):
     # ==========================================
     @set_ev_cls(ofp_event.EventOFPFlowStatsReply, MAIN_DISPATCHER)
     def _flow_stats_reply_handler(self, ev):
-        current_time = time.time()  # Get current time.
         datapath = ev.msg.datapath
         
         # For each flow counter coming from the switch:
@@ -171,17 +169,27 @@ class DDoSDetectionController(app_manager.OSKenApp):
                 if not src_ip or not dst_ip:
                     continue
 
-                flow_id = f"{src_ip}-{dst_ip}"  # Create flow ID (From A to B)
+                # Every switch on the path counts the same flow separately, so the switch is part of
+                # the ID. Mixing their counters produced packet rates that never existed and got
+                # normal hosts blocked.
+                flow_id = f"{datapath.id}:{src_ip}-{dst_ip}"  # Create flow ID (From A to B on this switch)
                 curr_bytes = stat.byte_count    # CURRENT Total Bytes
                 curr_pkts = stat.packet_count   # CURRENT Total Packets
+                # Age of the rule, measured by the switch together with the counters. Our own clock
+                # would be wrong when replies have to wait in the queue during an attack.
+                curr_time = stat.duration_sec + stat.duration_nsec / 1e9
                 
-                # Retrieve the data of this flow from ONE SECOND AGO. (Default to 0 if not found)
-                prev_bytes, prev_pkts, prev_time = self.flow_stats.get(flow_id, (0, 0, current_time - 1))
+                # Retrieve the data of this flow from ONE SECOND AGO.
+                prev_bytes, prev_pkts, prev_time = self.flow_stats.get(flow_id, (0, 0, 0))
+                if curr_time < prev_time or curr_pkts < prev_pkts:
+                    prev_bytes, prev_pkts, prev_time = 0, 0, 0  # The rule is new, its counters restarted
+                if prev_time == 0:
+                    prev_time = min(0, curr_time - 1)  # Count a rule younger than 1 second as a full second
                 
                 # DELTA CALCULATION: How much traffic occurred in the last 1 second?
                 delta_bytes = curr_bytes - prev_bytes
                 delta_pkts = curr_pkts - prev_pkts
-                delta_time = current_time - prev_time
+                delta_time = curr_time - prev_time
 
                 # If no new packets or time is too short, skip calculation to save system resources.
                 if delta_pkts <= 0 or delta_time <= 0.01:
@@ -194,7 +202,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
                 flow_iat_mean = delta_time / delta_pkts  # Inter-arrival time (Time between packets)
 
                 # Save current values to memory so they become "old values" in the next second.
-                self.flow_stats[flow_id] = (curr_bytes, curr_pkts, current_time)
+                self.flow_stats[flow_id] = (curr_bytes, curr_pkts, curr_time)
 
                 # Prepare the JSON payload to send to the AI.
                 payload = {
