@@ -69,6 +69,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
         # If the switch is alive and ready for data communication, add it to the dictionary.
         if ev.state == MAIN_DISPATCHER:
             self.datapaths[datapath.id] = datapath
+            self.stats_requested.pop(datapath.id, None)  # Forget what the old connection still owed us
         # If the switch is disconnected (dead) from the network, remove it from the dictionary.
         # The end of an old connection is often reported after the switch has connected again.
         # Only remove it if it is still the current connection, or nobody watches the switch.
@@ -177,6 +178,8 @@ class DDoSDetectionController(app_manager.OSKenApp):
     @set_ev_cls(ofp_event.EventOFPFlowStatsReply, MAIN_DISPATCHER)
     def _flow_stats_reply_handler(self, ev):
         msg = ev.msg
+        if self.datapaths.get(msg.datapath.id) is not msg.datapath:
+            return  # Left over from a connection that has ended
         # A switch with many rules splits its answer into several messages
         is_last_part = not msg.flags & msg.datapath.ofproto.OFPMPF_REPLY_MORE
         self.stats_requested[msg.datapath.id] = EVALUATING
@@ -186,7 +189,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
         while True:
             datapath, stats, is_last_part = self.stats_queue.get()
             if self.datapaths.get(datapath.id) is not datapath:
-                continue  # Left over from a connection that has ended
+                continue  # The switch has reconnected since
             try:
                 self._evaluate_stats(datapath, stats)
             except Exception as e:  # One bad answer must not end the detection
