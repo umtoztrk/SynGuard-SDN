@@ -5,10 +5,18 @@ const { Server } = require('socket.io');
 const sqlite3 = require('sqlite3').verbose();
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
+const { loadConfig, ConfigError } = require('./config');
+
+let config;
+try {
+    config = loadConfig();
+} catch (err) {
+    if (!(err instanceof ConfigError)) throw err;
+    console.error(`[FATAL] ${err.message}`);
+    process.exit(1);
+}
 
 const app = express();
-const PORT = 3001; 
-const JWT_SECRET = "synguard-super-secret-key-123"; // Password for security token
 
 app.use(cors());
 app.use(express.json());
@@ -21,7 +29,7 @@ const io = new Server(server, {
 // ==========================================
 // 1. DATABASE (SQLite) SETUP AND TABLES
 // ==========================================
-const db = new sqlite3.Database('./db_data/synguard.db', (err) => {
+const db = new sqlite3.Database(config.dbPath, (err) => {
     if (err) console.error("[-] Database Error:", err.message);
     else console.log("[+] SQLite Database Connection Successful (synguard.db)");
 });
@@ -96,7 +104,7 @@ const loginHandler = (req, res) => {
         if (!match) return res.status(401).json({ success: false, message: "Incorrect password!" });
 
         // Login Successful -> Generate JWT Token
-        const token = jwt.sign({ id: user.id, role: user.role, username: user.username }, JWT_SECRET, { expiresIn: '8h' });
+        const token = jwt.sign({ id: user.id, role: user.role, username: user.username }, config.jwtSecret, { expiresIn: '8h' });
         
         res.status(200).json({ 
             success: true, 
@@ -259,9 +267,9 @@ app.post('/api/users/change-password', async (req, res) => {
     });
 });
 
-server.listen(PORT, () => {
+server.listen(config.port, () => {
     console.log(`=========================================`);
-    console.log(`🚀 SYNGUARD Backend Started on Port ${PORT}`);
+    console.log(`🚀 SYNGUARD Backend Started on Port ${config.port}`);
     console.log(`🔐 SQL Database and Encryption Active!`);
     console.log(`=========================================`);
 });

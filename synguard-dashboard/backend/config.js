@@ -1,0 +1,26 @@
+// All settings come from the environment. Missing or unsafe values stop the
+// server at startup instead of silently falling back to a known default.
+
+// Published in this repository's git history, so they can never be trusted again.
+const LEAKED_SECRETS = ['synguard-super-secret-key-123'];
+
+class ConfigError extends Error {}
+
+function requireSecret(env, name) {
+    const value = env[name];
+    const hint = `Generate one with: node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`;
+    if (!value) throw new ConfigError(`${name} is not set. ${hint}`);
+    if (LEAKED_SECRETS.includes(value)) throw new ConfigError(`${name} uses a value that is public in git history. ${hint}`);
+    if (value.length < 32) throw new ConfigError(`${name} must be at least 32 characters long. ${hint}`);
+    return value;
+}
+
+function loadConfig(env = process.env) {
+    return {
+        port: Number(env.PORT) || 3001,
+        dbPath: env.DB_PATH || './db_data/synguard.db',
+        jwtSecret: requireSecret(env, 'JWT_SECRET'),
+    };
+}
+
+module.exports = { loadConfig, ConfigError };
