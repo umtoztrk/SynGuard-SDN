@@ -8,6 +8,11 @@ from os_ken.lib import hub  # Used to run infinite loops (threads) in the backgr
 import time  # Stopwatch for time and speed calculations (Delta operations).
 import requests  # Used to send data to the AI API (FastAPI).
 
+# How long an attacker stays blocked. Source addresses can be forged, so a permanent rule
+# would let an attacker cut off an innocent host for good. If the attack is still running
+# when the rule ends, it is detected and blocked again.
+BLOCK_SECONDS = 60
+
 # --- MAIN CONTROLLER CLASS ---
 class DDoSDetectionController(app_manager.OSKenApp):
     # Specify that this controller will communicate using OpenFlow 1.3 version.
@@ -112,7 +117,8 @@ class DDoSDetectionController(app_manager.OSKenApp):
         # Start infinite loop
         while True:
             # For each active switch in the network...
-            for dp in self.datapaths.values():
+            # (a copy, because switches connect and disconnect in another thread meanwhile)
+            for dp in list(self.datapaths.values()):
                 self._request_stats(dp)  # Request counter data.
             hub.sleep(1)  # Sleep for 1 second and ask again (Provides 1-second interval data flow).
 
@@ -135,9 +141,10 @@ class DDoSDetectionController(app_manager.OSKenApp):
         inst = [parser.OFPInstructionActions(ofproto.OFPIT_APPLY_ACTIONS, [])]
         
         # Install the Priority 100 (HIGHEST PRIORITY) execution rule on the switch!
-        mod = parser.OFPFlowMod(datapath=datapath, priority=100, match=match, instructions=inst)
+        mod = parser.OFPFlowMod(datapath=datapath, priority=100, match=match, instructions=inst,
+                                hard_timeout=BLOCK_SECONDS)
         datapath.send_msg(mod)
-        print(f"[🛡️ DEFENSE] Attack from IP {ip_to_block} BLOCKED!")
+        print(f"[🛡️ DEFENSE] Attack from IP {ip_to_block} BLOCKED for {BLOCK_SECONDS} seconds!")
 
     # ==========================================
     # 6. AI COMMUNICATION AND FEATURE EXTRACTION
