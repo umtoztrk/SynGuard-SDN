@@ -35,6 +35,14 @@ function parsePort(value) {
     return port;
 }
 
+// Number of reverse proxies in front of the server. Too high a number lets clients invent
+// their own address with an X-Forwarded-For header, so nothing is trusted by default.
+function parseProxyCount(value) {
+    const count = Number(value);
+    if (!Number.isInteger(count) || count < 0 || count > 10) throw new ConfigError('TRUST_PROXY must be the number of reverse proxies (0 to 10).');
+    return count;
+}
+
 // Browsers send the origin without a path or trailing slash. Anything else would never
 // match and lock the dashboard out, so it is reported here instead.
 function parseOrigins(value) {
@@ -55,6 +63,7 @@ function loadConfig(env = process.env) {
 
     return {
         port: parsePort(env.PORT || 3001),
+        trustProxy: parseProxyCount(env.TRUST_PROXY || 0),
         dbPath: env.DB_PATH || './db_data/synguard.db',
         jwtSecret,
         serviceApiKey,

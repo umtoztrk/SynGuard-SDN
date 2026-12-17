@@ -25,6 +25,7 @@ try {
 }
 
 const app = express();
+app.set('trust proxy', config.trustProxy);
 
 app.use(helmet());
 app.use(cors({ origin: config.corsOrigins }));

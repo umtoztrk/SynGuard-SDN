@@ -258,6 +258,35 @@ describe('CORS', () => {
     });
 });
 
+describe('client address', () => {
+    const failFrom = (server, address) => server.request('POST', '/api/login', {
+        body: { username: ADMIN.username, password: 'wrong-password' }, headers: { 'X-Forwarded-For': address },
+    });
+
+    test('X-Forwarded-For does not help an attacker to avoid the limit by default', async () => {
+        const own = await startServer();
+        try {
+            for (let i = 0; i < 10; i += 1) await failFrom(own, `198.51.100.${i}`);
+            assert.equal((await failFrom(own, '198.51.100.99')).status, 429);
+        } finally {
+            await own.stop();
+        }
+    });
+
+    test('behind one proxy each client has its own limit', async () => {
+        const own = await startServer({ TRUST_PROXY: '1' });
+        try {
+            for (let i = 0; i < 10; i += 1) await failFrom(own, '198.51.100.1');
+            assert.equal((await failFrom(own, '198.51.100.1')).status, 429);
+            assert.equal((await failFrom(own, '198.51.100.2')).status, 401);
+            // The proxy appends the real address; whatever the client wrote before it is ignored.
+            assert.equal((await failFrom(own, '203.0.113.5, 198.51.100.1')).status, 429);
+        } finally {
+            await own.stop();
+        }
+    });
+});
+
 describe('rate limiting', () => {
     let own;
     beforeEach(async () => { own = await startServer(); });

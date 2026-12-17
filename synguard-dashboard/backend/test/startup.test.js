@@ -50,6 +50,9 @@ test('refuses the same value for both secrets', () => {
 test('refuses an invalid port', () =>
     refusesToStart({ ...valid(), PORT: '39x' }, /PORT must be a number/));
 
+test('refuses an unclear proxy setting', () =>
+    refusesToStart({ ...valid(), TRUST_PROXY: 'true' }, /TRUST_PROXY must be the number/));
+
 test('fails with an error code when the database cannot be opened', () =>
     refusesToStart({ ...valid(), DB_PATH: path.join(os.tmpdir(), 'synguard-no-such-folder', 'x.db') }, /Cannot open the database/));
 
