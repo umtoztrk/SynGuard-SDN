@@ -140,6 +140,10 @@ def predict_flow(data: FlowData):
 
     # 8. Yeni Eşik Değeriyle Karar (0.88)
     if prediction >= THRESHOLD:
+        # Start over with this flow. Its block ends after 60 seconds, and the old measurements of the
+        # attack would otherwise get normal traffic blocked again.
+        with flow_lock:
+            flow_buffer.pop(flow_id, None)
         print(f"🚨 [DDoS TESPİT] Kaynak: {data.src_ip} | Olasılık: %{prediction*100:.2f} -> DROP")
         
         # DASHBOARD'A HABER VER (Arka planda çalıştır ki SDN yavaşlamasın)
