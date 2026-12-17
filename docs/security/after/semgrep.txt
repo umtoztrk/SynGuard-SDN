@@ -1,0 +1,57 @@
+                   
+                   
+┌─────────────────┐
+│ 5 Code Findings │
+└─────────────────┘
+                           
+    /src/api_server_lstm.py
+    ❯❱ python.lang.security.deserialization.pickle.avoid-pickle
+          ❰❰ Blocking ❱❱
+          Avoid using `pickle`, which is known to lead to code execution vulnerabilities. When unpickling, the
+          serialized data could be manipulated to run arbitrary code. Instead, consider serializing the       
+          relevant data as JSON or a similar text-based serialization format.                                 
+          Details: https://sg.run/OPwB                                                                        
+                                                                                                              
+           27┆ scaler = pickle.load(f)
+                              
+    /src/api_server_xgboost.py
+     ❱ python.lang.security.audit.insecure-transport.requests.request-with-http.request-with-http
+          ❰❰ Blocking ❱❱
+          Detected a request using 'http://'. This request will be unencrypted, and attackers could listen
+          into traffic on the network and be able to obtain sensitive information. Use 'https://' instead.
+          Details: https://sg.run/W8J4                                                                    
+                                                                                                          
+           49┆ response = requests.post(url, json=payload, headers={"X-Service-Key": SERVICE_API_KEY},
+               timeout=1)                                                                             
+                                              
+    /src/synguard-dashboard/backend/Dockerfile
+   ❯❯❱ dockerfile.security.missing-user.missing-user
+          ❰❰ Blocking ❱❱
+          By not specifying a USER, a program in the container may run as 'root'. This is a security hazard.
+          If an attacker can control a process running as root, they may have control over the container.   
+          Ensure that the last USER in a Dockerfile is a USER other than 'root'.                            
+          Details: https://sg.run/Gbvn                                                                      
+                                                                                                            
+           ▶▶┆ Autofix ▶ USER non-root CMD ["sh", "-c", "mkdir -p db_data && chown -R node:node db_data && exec setpriv
+              --reuid=node --regid=node --init-groups node server.js"]                                                 
+           16┆ CMD ["sh", "-c", "mkdir -p db_data && chown -R node:node db_data && exec setpriv
+               --reuid=node --regid=node --init-groups node server.js"]                        
+                                             
+    /src/synguard-dashboard/backend/server.js
+     ❱ javascript.express.security.audit.express-check-csurf-middleware-usage.express-check-csurf-middleware-usage
+          ❰❰ Blocking ❱❱
+          A CSRF middleware was not detected in your express application. Ensure you are either using one such
+          as `csurf` or `csrf` (see rule references) and/or you are properly doing CSRF validation in your    
+          routes with a token or cookies.                                                                     
+          Details: https://sg.run/BxzR                                                                        
+                                                                                                              
+           28┆ const app = express();
+   
+    ❯❱ problem-based-packs.insecure-transport.js-node.using-http-server.using-http-server
+          ❰❰ Blocking ❱❱
+          Checks for any usage of http servers instead of https servers. Encourages the usage of https       
+          protocol instead of http, which does not have TLS and is therefore unencrypted. Using http can lead
+          to man-in-the-middle attacks in which the attacker is able to read sensitive information.          
+          Details: https://sg.run/x1zL                                                                       
+                                                                                                             
+           34┆ const server = http.createServer(app);

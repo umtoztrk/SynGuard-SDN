@@ -91,18 +91,40 @@ A split made when evaluating a saved model does not by itself establish an indep
 git clone https://github.com/umtoztrk/SynGuard-SDN.git
 cd SynGuard-SDN
 ```
-**2. Start the Dockerized Services (Backend, AI, UI, Database)**
+**2. Configure the secrets**
+
+```bash
+cp .env.example .env
+```
+
+Open `.env` and fill in the four empty values. The services do not start without them.
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `JWT_SECRET` | Yes | Signs the login tokens. At least 32 characters. Changing it logs everyone out. |
+| `SERVICE_API_KEY` | Yes | Lets the AI service send results to the backend. At least 32 characters. |
+| `ADMIN_USERNAME` | First start | Name of the first admin. Ignored once the database has users. |
+| `ADMIN_PASSWORD` | First start | Password of the first admin. At least 12 characters. |
+| `CORS_ORIGIN` | No | Address the dashboard is opened from. Default `http://localhost:5173`. |
+| `VITE_API_URL` | No | Backend address used by the browser. Default `http://localhost:3001`. Rebuild after changing it. |
+| `BIND_ADDRESS` | No | Network address of the dashboard and backend ports. Default `127.0.0.1` (this computer only). |
+
+Generate each secret separately, for example with `openssl rand -hex 48`. Never commit `.env`.
+
+**Upgrading from a version with the `admin` / `admin123` account?** That account stays in your existing database. Follow the [upgrade steps](docs/security/SECURITY_REVIEW.md#upgrading-an-existing-installation).
+
+**3. Start the Dockerized Services (Backend, AI, UI, Database)**
 
 ```bash
 docker compose up -d --build
 ```
-**3. Launch the SDN & Network Simulation**
+**4. Launch the SDN & Network Simulation**
 
 Open a new terminal on your host machine and run the initialization script. This will clean up previous artifacts and automatically spawn separate terminal windows for the SDN Controller and Mininet Topology:
 ```bash
 ./start.sh
 ```
-**4. Generate and Trigger Network Traffic**
+**5. Generate and Trigger Network Traffic**
 
 Once Mininet is ready, run the traffic scenario generator in a host terminal from the repository directory:
 
@@ -115,10 +137,26 @@ Then run the generated scenario in the **Mininet CLI**:
 ```text
 mininet> source scenario.cli
 ```
-**5. Access the Live Dashboard**
+**6. Access the Live Dashboard**
 
 Open your browser and navigate to the monitoring UI to watch the AI detect and mitigate the attacks in real-time:
 http://localhost:5173
+
+Log in with the admin account from `.env`. Admins can add more users under **User Management**.
+
+## 🔒 Security
+
+* Every API request and the live connection need a login. User management is limited to admins.
+* The AI service authenticates with its own key.
+* All ports are open to this computer only. Add a TLS reverse proxy before opening them to a network.
+
+The [security review](docs/security/SECURITY_REVIEW.md) lists the issues found, the evidence, and the remaining risks. Run the backend tests with:
+
+```bash
+cd synguard-dashboard/backend
+npm ci
+npm test
+```
 
 ## 📂 Folder Structure
 ```text
@@ -133,20 +171,32 @@ SYNGUARD/
 ├── docker-compose.yml          # Container orchestration configuration
 ├── Dockerfile                  # Root Docker configuration
 ├── requirements.txt            # Python dependencies for AI and SDN
+├── constraints.txt             # Exact package versions of the AI image
+├── .env.example                # Template for the required settings
 ├── .gitignore                  # Git ignore rules (protects DB & cache)
 ├── xgboost_model.json          # Compiled XGBoost model weights
+├── docs/security/              # Security review, scan results and scripts
 └── synguard-dashboard/         # Full Stack Application
     ├── backend/                # Node.js Server & SQLite DB Logic
     │   ├── server.js           # Main API and WebSocket server
+    │   ├── auth.js             # JWT, role and service key checks
+    │   ├── config.js           # Reads and checks the environment variables
+    │   ├── validation.js       # Input validation
+    │   ├── rateLimits.js       # Login and password change limits
+    │   ├── test/               # Automated security tests
     │   └── Dockerfile          # Backend container setup
     └── frontend/               # React/Vite User Interface
         ├── src/                # UI source code and components
+        ├── nginx.conf          # Web server and security headers
         └── Dockerfile          # Frontend container setup
 ```
 
 ## 🔧 Troubleshooting
 
 * **Dashboard unavailable:** Check `docker compose ps` and `docker compose logs --tail=100`. Confirm the application services are running before opening the dashboard.
+* **"required variable ... is missing a value":** Create `.env` from `.env.example` and fill in the empty values.
+* **AI results do not reach the dashboard:** Check `docker compose logs ai-backend`. A `401` means `SERVICE_API_KEY` differs between the services. Run `docker compose up -d` after changing `.env`.
+* **"Too many failed attempts":** Wait 15 minutes or restart the backend.
 * **Permission denied when launching a script:** Run `chmod +x start.sh generate_traffic.sh attack_traffic.sh benign_traffic.sh` from the repository directory.
 * **No simulated traffic:** Verify that the controller and Mininet started successfully and that `source scenario.cli` was entered in the Mininet CLI, not the host shell.
 
