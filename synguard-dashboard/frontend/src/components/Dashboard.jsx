@@ -22,16 +22,17 @@ export default function Dashboard() {
   const currentUsername = localStorage.getItem('username') || 'User';
 
   useEffect(() => {
-    const newSocket = io(API_URL, { auth: { token: getToken() } });
+    const token = getToken();
+    const newSocket = io(API_URL, { auth: { token } });
     setSocket(newSocket);
 
     // Only an explicit rejection ends the session; a network error keeps retrying.
     newSocket.on('connect_error', (err) => {
-      if (err.message === 'unauthorized') endSession();
+      if (err.message === 'unauthorized') endSession(token);
     });
     // The server closes the socket itself when the token expires or the account is deleted.
     newSocket.on('disconnect', (reason) => {
-      if (reason === 'io server disconnect') endSession();
+      if (reason === 'io server disconnect') endSession(token);
     });
 
     newSocket.on('traffic-update', (data) => {

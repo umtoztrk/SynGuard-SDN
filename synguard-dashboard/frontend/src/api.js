@@ -15,22 +15,25 @@ export function clearSession() {
   SESSION_KEYS.forEach((key) => localStorage.removeItem(key));
 }
 
-// The server no longer accepts our token (expired, invalid or account deleted).
-export function endSession() {
-  clearSession();
-  window.location.assign('/login');
+// The server no longer accepts this token (expired, invalid or account deleted).
+// All tabs share one session. If another tab has logged in again since, keep that
+// session and reload with it instead of logging the other tab out.
+export function endSession(rejectedToken) {
+  if (getToken() === rejectedToken) clearSession();
+  window.location.assign(getToken() ? '/' : '/login');
 }
 
 // fetch() with the JWT attached. Use it for every endpoint except login.
 export async function apiFetch(path, { headers, ...options } = {}) {
+  const token = getToken();
   const res = await fetch(`${API_URL}${path}`, {
     ...options,
     headers: {
       ...(options.body && { 'Content-Type': 'application/json' }),
       ...headers,
-      Authorization: `Bearer ${getToken()}`,
+      Authorization: `Bearer ${token}`,
     },
   });
-  if (res.status === 401) endSession();
+  if (res.status === 401) endSession(token);
   return res;
 }
