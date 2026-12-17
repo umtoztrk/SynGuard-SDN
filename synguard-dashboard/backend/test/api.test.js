@@ -199,6 +199,16 @@ describe('service key on /api/traffic-log', () => {
         assert.equal(json[0].source_ip, DETECTION.src_ip);
     });
 
+    test('the decision of the AI service is shown, whatever the probability', async () => {
+        const headers = { 'X-Service-Key': server.serviceKey };
+        const count = async () => (await server.request('GET', '/api/incidents', { token: adminToken })).json.length;
+        const before = await count();
+        await post(headers, { ...DETECTION, status: 'Normal (ALLOW)', probability: 0.87 });
+        assert.equal(await count(), before);
+        await post(headers, { ...DETECTION, status: 'DDoS (DROP)', probability: 0.6 });
+        assert.equal(await count(), before + 1);
+    });
+
     test('malformed detections are rejected even with the right key', async () => {
         const headers = { 'X-Service-Key': server.serviceKey };
         for (const change of [{ src_ip: 'not-an-ip' }, { src_ip: 'fe80::1' }, { src_ip: `fe80::1%${'a'.repeat(1000)}` }, { status: undefined }, { probability: 5 }, { probability: '1' }, { detection_time: {} }, { packets_per_second: undefined }, { packets_per_second: -1 }, { packets_per_second: '5' }]) {

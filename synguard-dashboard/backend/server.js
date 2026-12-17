@@ -244,7 +244,9 @@ app.post('/api/traffic-log', requireServiceKey(config.serviceApiKey), (req, res)
         dangerLevel = 2; 
     }
 
-    const isAttack = status.includes("DROP") || dangerLevel > 85;
+    // The AI service has already decided and the controller acts on that decision. A second
+    // threshold here would show flows as blocked that were allowed.
+    const isAttack = status.includes("DROP");
 
     // A. GRAPHS AND RIGHT-SIDE PERCENTAGE GAUGE
     io.emit('traffic-update', {
