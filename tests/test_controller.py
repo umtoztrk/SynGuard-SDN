@@ -12,7 +12,9 @@ from os_ken.lib.packet import ethernet, ipv4, packet
 from os_ken.ofproto import ofproto_v1_3, ofproto_v1_3_parser
 
 import sdn_controller
-from sdn_controller import BLOCK_PRIORITY, BLOCK_SECONDS, FORWARD_PRIORITY, MAX_SOURCES_PER_HOST
+from sdn_controller import (
+    BLOCK_PRIORITY, BLOCK_SECONDS, FORWARD_PRIORITY, IDLE_SECONDS, MAX_SOURCES_PER_HOST, MAX_WAITING_PACKETS, WAITING_SECONDS,
+)
 
 MAC = {n: f"00:00:00:00:00:0{n}" for n in range(1, 9)}
 SERVER = 2
@@ -194,6 +196,27 @@ class Blocking(ControllerTest):
         for n in range(100):
             self.packet_in(self.switch, src=SERVER, dst=4, dst_ip=f"10.9.0.{n}")
         self.assertEqual(self.switch.rules(BLOCK_PRIORITY), [])
+
+    def test_the_backlog_of_a_flood_is_skipped_but_not_later_packets(self):
+        clock = mock.patch.object(sdn_controller.time, "monotonic", return_value=1000.0)
+        monotonic = clock.start()
+        self.addCleanup(clock.stop)
+        self.packet_in(self.switch, src=SERVER, dst=4)
+        for _ in range(MAX_WAITING_PACKETS):
+            self.packet_in(self.switch, src=4)
+        before = len(self.switch.sent)
+        for _ in range(1000):
+            self.packet_in(self.switch, src=4)
+        self.assertEqual(len(self.switch.sent), before)
+        self.packet_in(self.switch, src=3)
+        self.assertGreater(len(self.switch.sent), before, "other flows are still handled")
+
+        # The rule has been removed after a quiet time, so the next packet needs a new one
+        self.assertLess(WAITING_SECONDS, IDLE_SECONDS)
+        monotonic.return_value += IDLE_SECONDS
+        rules = len(self.switch.rules(FORWARD_PRIORITY))
+        self.packet_in(self.switch, src=4)
+        self.assertEqual(len(self.switch.rules(FORWARD_PRIORITY)), rules + 1)
 
     def test_address_changes_over_a_long_time_are_allowed(self):
         for n in range(50):

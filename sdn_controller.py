@@ -21,6 +21,11 @@ EVALUATING = float("inf")  # The counters have arrived, so there is nothing to w
 # would leave one behind forever and slow down all later measurements.
 IDLE_SECONDS = 30
 
+# Packets that a switch sent us before a new rule took effect. A few are normal, a flood leaves
+# tens of thousands. Only the first ones are forwarded, so that the rest does not hold up others.
+MAX_WAITING_PACKETS = 20
+WAITING_SECONDS = 10
+
 # A host normally uses one address. If a network card (MAC address) sends from more than this
 # many addresses within SOURCE_WINDOW_SECONDS, the addresses are forged. The AI cannot see such
 # a flood, because every forged address is a new flow with a single packet.
@@ -43,6 +48,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
         self.new_flow_stats = {}  # Per switch: the values of the answer now being evaluated.
         self.mac_to_port = {}  # Maps MAC addresses to their respective switch ports.
         self.sources = {}  # Per switch and MAC address: when counting started and the IP addresses used since.
+        self.installed = {}  # Per switch and flow: when its rule was installed and the packets handled since.
         self.blocked_hosts = {}  # Per switch and MAC address: until when everything it sends is ignored.
         
         # Waiting for the AI takes time. Doing that in the event handlers would hold up new
@@ -130,6 +136,8 @@ class DDoSDetectionController(app_manager.OSKenApp):
         if out_port != ofproto.OFPP_FLOOD:
             # If it's an IPv4 (Internet) packet:
             if ipv4_pkt:
+                if self._is_backlog((dpid, src, ipv4_pkt.src, ipv4_pkt.dst)):
+                    return
                 # Match rule: Only packets from this Source IP to this Destination IP! The MAC address
                 # keeps a host that forges an address apart from the host it belongs to.
                 match = parser.OFPMatch(eth_type=0x0800, eth_src=src, ipv4_src=ipv4_pkt.src, ipv4_dst=ipv4_pkt.dst)
@@ -147,6 +155,18 @@ class DDoSDetectionController(app_manager.OSKenApp):
             data = msg.data
         out = parser.OFPPacketOut(datapath=datapath, buffer_id=msg.buffer_id, in_port=in_port, actions=actions, data=data)
         datapath.send_msg(out)
+
+    # Returns True for packets that a flood left behind before the rule of its flow took effect.
+    def _is_backlog(self, flow):
+        now = time.monotonic()
+        installed, handled = self.installed.get(flow, (0, 0))
+        if now - installed > WAITING_SECONDS:
+            self.installed[flow] = (now, 1)
+            if len(self.installed) > 10000:  # Forget old entries from time to time
+                self.installed = {f: v for f, v in self.installed.items() if now - v[0] <= WAITING_SECONDS}
+            return False
+        self.installed[flow] = (installed, handled + 1)
+        return handled >= MAX_WAITING_PACKETS
 
     # Returns True if the packet comes from a host that forges addresses, and blocks that host.
     def _uses_forged_addresses(self, datapath, mac, ip):
