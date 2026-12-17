@@ -58,7 +58,7 @@ function loadConfig(env = process.env) {
         dbPath: env.DB_PATH || './db_data/synguard.db',
         jwtSecret,
         serviceApiKey,
-        corsOrigins: parseOrigins(env.CORS_ORIGIN || 'http://localhost:5173'),
+        corsOrigins: parseOrigins(env.CORS_ORIGIN || 'http://localhost:5173,http://127.0.0.1:5173'),
     };
 }
 
