@@ -38,6 +38,12 @@ WAITING_SECONDS = 10
 MAX_SOURCES_PER_HOST = 10
 SOURCE_WINDOW_SECONDS = 10
 
+# New hosts accepted on one switch port within SOURCE_WINDOW_SECONDS. A flood with forged MAC
+# addresses looks like thousands of new hosts. Known hosts behind the port are not affected.
+MAX_NEW_HOSTS_PER_PORT = 50
+# Hosts remembered per switch. The one that was quiet for the longest time is forgotten first.
+MAX_KNOWN_HOSTS = 10000
+
 FORWARD_PRIORITY = 1
 BLOCK_PRIORITY = 100
 
@@ -58,7 +64,9 @@ class DDoSDetectionController(app_manager.OSKenApp):
         self.attacks = {}
         self.arriving_floods = {}
         self.installed = {}  # Per switch and flow: when its rule was installed and the packets handled since.
+        self.new_hosts = {}  # Per switch and port: when counting started and the new hosts seen since.
         self.blocked_hosts = {}  # Per switch and MAC address: until when everything it sends is ignored.
+        self.next_cleanup = 0
         
         # Waiting for the AI takes time. Doing that in the event handlers would hold up new
         # connections, and during a flood the controller fell more than a minute behind. The
@@ -99,6 +107,10 @@ class DDoSDetectionController(app_manager.OSKenApp):
         if ev.state == MAIN_DISPATCHER:
             self.datapaths[datapath.id] = datapath
             self.stats_requested.pop(datapath.id, None)  # Forget what the old connection still owed us
+            # The switch may have lost its rules, so do not rely on what was installed before
+            for notes in (self.installed, self.sources, self.new_hosts, self.blocked_hosts):
+                for key in [key for key in notes if key[0] == datapath.id]:
+                    del notes[key]
         # If the switch is disconnected (dead) from the network, remove it from the dictionary.
         # The end of an old connection is often reported after the switch has connected again.
         # Only remove it if it is still the current connection, or nobody watches the switch.
@@ -128,14 +140,20 @@ class DDoSDetectionController(app_manager.OSKenApp):
         dst = eth.dst  # Destination MAC address
         src = eth.src  # Source MAC address
         dpid = datapath.id  # Switch ID
-        
+        self._forget_old_notes()
+        if self._is_one_new_host_too_many(dpid, in_port, src):
+            return
+
         ipv4_pkt = pkt.get_protocol(ipv4.ipv4)
         if ipv4_pkt and self._uses_forged_addresses(datapath, src, ipv4_pkt.src):
             return
 
         # Learning Phase: Record the port for this MAC address in the dictionary.
-        self.mac_to_port.setdefault(dpid, {})
-        self.mac_to_port[dpid][src] = in_port
+        hosts = self.mac_to_port.setdefault(dpid, {})
+        hosts.pop(src, None)  # Put the host at the end, so that the first one is the quietest
+        hosts[src] = in_port
+        if len(hosts) > MAX_KNOWN_HOSTS:
+            del hosts[next(iter(hosts))]
 
         # If destination MAC port is known, use it; otherwise, send everywhere (FLOOD).
         out_port = self.mac_to_port[dpid].get(dst, ofproto.OFPP_FLOOD)
@@ -165,14 +183,39 @@ class DDoSDetectionController(app_manager.OSKenApp):
         out = parser.OFPPacketOut(datapath=datapath, buffer_id=msg.buffer_id, in_port=in_port, actions=actions, data=data)
         datapath.send_msg(out)
 
+    # Returns True if a port shows more new hosts than can be real. They are ignored, not learned.
+    def _is_one_new_host_too_many(self, dpid, port, mac):
+        if mac in self.mac_to_port.get(dpid, {}):
+            return False
+        now = time.monotonic()
+        started, count = self.new_hosts.get((dpid, port), (now, 0))
+        if now - started > SOURCE_WINDOW_SECONDS:
+            started, count = now, 0
+        self.new_hosts[(dpid, port)] = (started, count + 1)
+        if count == MAX_NEW_HOSTS_PER_PORT:
+            print(f"[🛡️ DEFENSE] Too many new MAC addresses on switch {dpid}, port {port}: IGNORING new ones!")
+        return count >= MAX_NEW_HOSTS_PER_PORT
+
+    # Removes everything that is no longer needed, at most once per SOURCE_WINDOW_SECONDS. Doing it
+    # for every packet would slow the controller down exactly when it is flooded.
+    def _forget_old_notes(self):
+        now = time.monotonic()
+        if now < self.next_cleanup:
+            return
+        self.next_cleanup = now + SOURCE_WINDOW_SECONDS
+        for notes, seconds in ((self.installed, WAITING_SECONDS), (self.sources, SOURCE_WINDOW_SECONDS),
+                               (self.new_hosts, SOURCE_WINDOW_SECONDS)):
+            for key in [key for key, (since, _) in notes.items() if now - since > seconds]:
+                del notes[key]
+        for key in [key for key, until in self.blocked_hosts.items() if now >= until]:
+            del self.blocked_hosts[key]
+
     # Returns True for packets that a flood left behind before the rule of its flow took effect.
     def _is_backlog(self, flow):
         now = time.monotonic()
         installed, handled = self.installed.get(flow, (0, 0))
         if now - installed > WAITING_SECONDS:
             self.installed[flow] = (now, 1)
-            if len(self.installed) > 10000:  # Forget old entries from time to time
-                self.installed = {f: v for f, v in self.installed.items() if now - v[0] <= WAITING_SECONDS}
             return False
         self.installed[flow] = (installed, handled + 1)
         if handled < MAX_WAITING_PACKETS:

@@ -13,7 +13,8 @@ from os_ken.ofproto import ofproto_v1_3, ofproto_v1_3_parser
 
 import sdn_controller
 from sdn_controller import (
-    BLOCK_PRIORITY, BLOCK_SECONDS, ECHO_SECONDS, FORWARD_PRIORITY, IDLE_SECONDS, MAX_SOURCES_PER_HOST, MAX_WAITING_PACKETS, WAITING_SECONDS,
+    BLOCK_PRIORITY, BLOCK_SECONDS, ECHO_SECONDS, FORWARD_PRIORITY, IDLE_SECONDS, MAX_KNOWN_HOSTS,
+    MAX_NEW_HOSTS_PER_PORT, MAX_SOURCES_PER_HOST, MAX_WAITING_PACKETS, SOURCE_WINDOW_SECONDS, WAITING_SECONDS,
 )
 
 MAC = {n: f"00:00:00:00:00:0{n}" for n in range(1, 9)}
@@ -74,9 +75,9 @@ class ControllerTest(unittest.TestCase):
         if evaluate:
             self.controller._evaluate_next()
 
-    def packet_in(self, switch, src, ip=None, dst=SERVER, dst_ip=None):
+    def packet_in(self, switch, src, ip=None, dst=SERVER, dst_ip=None, mac=None):
         pkt = packet.Packet()
-        pkt.add_protocol(ethernet.ethernet(src=MAC[src], dst=MAC[dst]))
+        pkt.add_protocol(ethernet.ethernet(src=mac or MAC[src], dst=MAC[dst]))
         pkt.add_protocol(ipv4.ipv4(src=ip or f"10.0.0.{src}", dst=dst_ip or f"10.0.0.{dst}"))
         pkt.serialize()
         self.controller._packet_in_handler(SimpleNamespace(msg=SimpleNamespace(
@@ -282,6 +283,42 @@ class Blocking(ControllerTest):
         rules = len(self.switch.rules(FORWARD_PRIORITY))
         self.packet_in(self.switch, src=4)
         self.assertEqual(len(self.switch.rules(FORWARD_PRIORITY)), rules + 1)
+
+    def test_forged_mac_addresses_are_not_learned_and_do_not_hurt_known_hosts(self):
+        self.packet_in(self.switch, src=4)  # h4 shares the port with the attacker
+        for n in range(5000):
+            self.packet_in(self.switch, src=4, ip=f"10.9.{n // 250}.{n % 250}", mac=f"02:00:00:00:{n // 256:02x}:{n % 256:02x}")
+        self.assertLessEqual(len(self.controller.mac_to_port[1]), MAX_NEW_HOSTS_PER_PORT + 1)
+        self.assertLessEqual(len(self.controller.sources), MAX_NEW_HOSTS_PER_PORT + 1)
+        for host in (4, 3):  # a known host on the same port, a new host on another port
+            before = len(self.switch.sent)
+            self.packet_in(self.switch, src=host)
+            self.assertGreater(len(self.switch.sent), before, f"h{host}")
+
+    def test_notes_are_forgotten_when_they_are_too_old(self):
+        with mock.patch.object(sdn_controller.time, "monotonic") as monotonic:
+            for second in range(0, 600, 20):
+                monotonic.return_value = 1000.0 + second
+                for n in range(MAX_NEW_HOSTS_PER_PORT):
+                    self.packet_in(self.switch, src=4, ip=f"10.9.{second // 20}.{n}", mac=f"02:00:00:00:{second // 20:02x}:{n:02x}")
+        for notes in (self.controller.sources, self.controller.installed, self.controller.new_hosts):
+            self.assertLessEqual(len(notes), 2 * MAX_NEW_HOSTS_PER_PORT)
+
+    def test_the_quietest_host_is_forgotten_first(self):
+        hosts = self.controller.mac_to_port[1] = {f"m{n}": 1 for n in range(MAX_KNOWN_HOSTS)}
+        hosts[MAC[4]] = hosts.pop("m0")
+        self.packet_in(self.switch, src=3)
+        self.assertEqual(len(hosts), MAX_KNOWN_HOSTS)
+        self.assertNotIn("m1", hosts)
+        self.assertIn(MAC[4], hosts)
+
+    def test_rules_are_installed_again_after_a_switch_reconnects(self):
+        self.packet_in(self.switch, src=SERVER, dst=4)
+        for _ in range(MAX_WAITING_PACKETS + 5):
+            self.packet_in(self.switch, src=4)
+        new = self.connect(FakeSwitch(1))
+        self.packet_in(new, src=4)
+        self.assertEqual(len(new.rules(FORWARD_PRIORITY)), 1)
 
     def test_address_changes_over_a_long_time_are_allowed(self):
         for n in range(50):
