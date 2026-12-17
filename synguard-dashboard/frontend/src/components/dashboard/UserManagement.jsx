@@ -109,7 +109,6 @@ export default function UserManagement() {
       const res = await apiFetch('/api/users/change-password', {
         method: 'POST',
         body: JSON.stringify({
-          username: pwdData.username,
           oldPassword: pwdData.oldPassword,
           newPassword: pwdData.newPassword
         })
@@ -246,7 +245,8 @@ export default function UserManagement() {
                     
                     {/* NEW ACTION COLUMN */}
                     <td className="px-5 py-3.5 text-right space-x-2">
-                      {/* Change Password Button (Key Icon) - Visible to everyone */}
+                      {/* Change Password Button: only on your own row, the server takes the user from the token */}
+                      {user.username === currentUsername && (
                       <button
                         onClick={() => openPasswordModal(user.username)}
                         className="opacity-0 group-hover:opacity-100 p-2 text-zinc-500 hover:text-amber-400 hover:bg-amber-500/10 rounded-lg transition-all border border-transparent hover:border-amber-500/20"
@@ -254,6 +254,7 @@ export default function UserManagement() {
                       >
                         <Key className="w-4 h-4" />
                       </button>
+                      )}
 
                       {/* Delete Button (Only Admin Can See) */}
                       {currentUserRole === 'admin' && (

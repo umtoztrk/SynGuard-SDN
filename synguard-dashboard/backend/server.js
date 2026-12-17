@@ -6,7 +6,7 @@ const sqlite3 = require('sqlite3').verbose();
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 const { loadConfig, initialAdmin, ConfigError } = require('./config');
-const { createAuth } = require('./auth');
+const { createAuth, fail } = require('./auth');
 
 function exitOnConfigError(err) {
     if (!(err instanceof ConfigError)) throw err;
@@ -43,6 +43,10 @@ const db = new sqlite3.Database(config.dbPath, (err) => {
 // that into an error response instead of crashing the process.
 const dbGet = (sql, params = []) => new Promise((resolve, reject) => {
     db.get(sql, params, (err, row) => (err ? reject(err) : resolve(row)));
+});
+
+const dbRun = (sql, params = []) => new Promise((resolve, reject) => {
+    db.run(sql, params, function (err) { return err ? reject(err) : resolve(this); });
 });
 
 const { requireAuth, requireAdmin } = createAuth({
@@ -271,29 +275,17 @@ function deleteUser(id, res) {
     });
 }
 
-// 🔐 NEW FEATURE: PASSWORD CHANGE API
-app.post('/api/users/change-password', async (req, res) => {
-    const { username, oldPassword, newPassword } = req.body;
+// 🔐 PASSWORD CHANGE: always for the logged-in user, never for a name sent by the client
+app.post('/api/users/change-password', requireAuth, async (req, res) => {
+    const { oldPassword, newPassword } = req.body ?? {};
 
-    db.get(`SELECT * FROM users WHERE username = ?`, [username], async (err, user) => {
-        if (err) return res.status(500).json({ success: false, message: "Database error!" });
-        if (!user) return res.status(404).json({ success: false, message: "User not found!" });
+    const { password: currentHash } = await dbGet(`SELECT password FROM users WHERE id = ?`, [req.user.id]);
+    if (!(await bcrypt.compare(oldPassword, currentHash))) {
+        return fail(res, 400, "You entered your current password incorrectly!");
+    }
 
-        // Is the old password correct?
-        const match = await bcrypt.compare(oldPassword, user.password);
-        if (!match) return res.status(400).json({ success: false, message: "You entered your current password incorrectly!" });
-
-        // Encrypt and save the new password
-        try {
-            const hashedNewPw = await bcrypt.hash(newPassword, 10);
-            db.run(`UPDATE users SET password = ? WHERE username = ?`, [hashedNewPw, username], function(err) {
-                if (err) return res.status(500).json({ success: false, message: "Password could not be updated!" });
-                res.status(200).json({ success: true, message: "Your password has been successfully changed!" });
-            });
-        } catch (error) {
-            res.status(500).json({ success: false, message: "Encryption error" });
-        }
-    });
+    await dbRun(`UPDATE users SET password = ? WHERE id = ?`, [await bcrypt.hash(newPassword, 10), req.user.id]);
+    res.status(200).json({ success: true, message: "Your password has been successfully changed!" });
 });
 
 function startServer() {
