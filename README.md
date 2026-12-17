@@ -138,7 +138,6 @@ SYNGUARD/
 └── synguard-dashboard/         # Full Stack Application
     ├── backend/                # Node.js Server & SQLite DB Logic
     │   ├── server.js           # Main API and WebSocket server
-    │   ├── db.js               # Database configuration
     │   └── Dockerfile          # Backend container setup
     └── frontend/               # React/Vite User Interface
         ├── src/                # UI source code and components
