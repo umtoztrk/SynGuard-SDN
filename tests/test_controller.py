@@ -305,12 +305,32 @@ class Blocking(ControllerTest):
             self.assertLessEqual(len(notes), 2 * MAX_NEW_HOSTS_PER_PORT)
 
     def test_the_quietest_host_is_forgotten_first(self):
-        hosts = self.controller.mac_to_port[1] = {f"m{n}": 1 for n in range(MAX_KNOWN_HOSTS)}
-        hosts[MAC[4]] = hosts.pop("m0")
+        hosts = self.controller.mac_to_port[1] = {MAC[4]: 4, **{f"m{n}": 1 for n in range(MAX_KNOWN_HOSTS - 1)}}
+        self.packet_in(self.switch, src=4)  # known for the longest time, but active
         self.packet_in(self.switch, src=3)
         self.assertEqual(len(hosts), MAX_KNOWN_HOSTS)
-        self.assertNotIn("m1", hosts)
+        self.assertNotIn("m0", hosts)
         self.assertIn(MAC[4], hosts)
+
+    def test_counting_starts_again_after_the_window(self):
+        limits = ((MAX_SOURCES_PER_HOST, {}), (MAX_NEW_HOSTS_PER_PORT, {"new": True}))
+        for limit, options in limits:
+            with self.subTest(limit=limit), mock.patch.object(sdn_controller.time, "monotonic") as monotonic:
+                def send(second, n):
+                    monotonic.return_value = second
+                    mac = f"02:00:00:00:{limit:02x}:{n:02x}" if options else None
+                    before = len(self.switch.sent)
+                    self.packet_in(self.switch, src=4, ip=f"10.{limit}.0.{n}", mac=mac)
+                    return len(self.switch.sent) > before and not self.switch.rules(BLOCK_PRIORITY)
+
+                base = 10000.0 * limit
+                monotonic.return_value = base
+                self.packet_in(self.switch, src=3)  # cleans up now, and next in SOURCE_WINDOW_SECONDS
+                for n in range(limit):
+                    self.assertTrue(send(base + 5, n))
+                monotonic.return_value = base + SOURCE_WINDOW_SECONDS
+                self.packet_in(self.switch, src=3)  # too early to remove the notes of 5 seconds ago
+                self.assertTrue(send(base + 5 + SOURCE_WINDOW_SECONDS + 1, limit))
 
     def test_rules_are_installed_again_after_a_switch_reconnects(self):
         self.packet_in(self.switch, src=SERVER, dst=4)

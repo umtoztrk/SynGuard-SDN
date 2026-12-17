@@ -1,7 +1,7 @@
 """Two scenarios with normal users and attackers:
 
 basic   a slow client, a SYN flood, and a flood with the forged address of another host
-forged  a flood from random addresses, then a flood whose packets have content
+forged  floods from random IP addresses, with content in the packets, and from random MAC addresses
 
 Uses the topology of start.sh (tree, depth 3, fanout 2) and the tools of the traffic scripts.
 Run it through run.sh.
@@ -17,6 +17,20 @@ from mininet.node import OVSSwitch, RemoteController
 from mininet.topolib import TreeTopo
 
 SERVER = "10.0.0.2"
+# hping3 cannot forge MAC addresses. Sends SYN packets from random MAC and IP addresses for 20 s.
+MAC_FLOOD = '''
+import os, socket, struct, time
+s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW); s.bind(("h6-eth0", 0))
+def checksum(data):
+    total = sum(struct.unpack("!10H", data)); total = (total >> 16) + (total & 0xffff)
+    return ~(total + (total >> 16)) & 0xffff
+tcp = struct.pack("!HHIIBBHHH", 1234, 8080, 1, 0, 80, 2, 512, 0, 0)
+end = time.time() + 20
+while time.time() < end:
+    ip = struct.pack("!BBHHHBBH", 69, 0, 40, 1, 0, 64, 6, 0) + bytes([10]) + os.urandom(3) + bytes([10, 0, 0, 2])
+    ip = ip[:10] + struct.pack("!H", checksum(ip)) + ip[12:]
+    s.send(bytes([0, 0, 0, 0, 0, 2, 2]) + os.urandom(5) + struct.pack("!H", 0x0800) + ip + tcp)
+'''
 net = Mininet(
     topo=TreeTopo(depth=3, fanout=2),
     controller=lambda name: RemoteController(name, ip="127.0.0.1", port=6653),
@@ -93,10 +107,19 @@ def forged():
         time.sleep(8)
         report()
 
+    print("== h6 floods for 20 s from random MAC and IP addresses", flush=True)
+    with open("/tmp/mac_flood.py", "w") as f:
+        f.write(MAC_FLOOD)
+    run("h6", "python3 /tmp/mac_flood.py >/tmp/mac_flood.log 2>&1 &")
+    for _ in range(4):
+        time.sleep(7)
+        report()
+
     print("== attacks are over", flush=True)
     for _ in range(6):
         time.sleep(12)
         report()
+    print(run("h6", "cat /tmp/mac_flood.log"), end="")
 
 
 try:

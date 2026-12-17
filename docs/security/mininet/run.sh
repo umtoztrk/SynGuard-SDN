@@ -26,4 +26,4 @@ sleep 6
 echo "# controller: $(git -C "$ROOT" rev-parse --short "$REF"), started with: $START"
 docker exec "$LAB" /usr/bin/python3 scenario.py "$SCENARIO" 2>&1 | grep -v 'Error setting resource limits'
 echo "# rules installed by the controller"
-docker exec "$LAB" sh -c "grep -a BLOCKED /tmp/controller.log | sed 's/.*DEFENSE\] //' | sort | uniq -c | sort -rn | head -12; grep -aiE 'error|traceback' /tmp/controller.log | sort | uniq -c | head -5"
+docker exec "$LAB" sh -c "grep -a DEFENSE /tmp/controller.log | sed 's/.*DEFENSE\] //' | sort | uniq -c | sort -rn | head -12; grep -aiE 'error|traceback' /tmp/controller.log | sort | uniq -c | head -5"
