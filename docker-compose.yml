@@ -13,6 +13,9 @@ services:
       - "3001:3001"
     environment:
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env, see .env.example}
+      # Used once, while the database has no users.
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
     volumes:
       - ./db_data:/app/db_data
     restart: unless-stopped

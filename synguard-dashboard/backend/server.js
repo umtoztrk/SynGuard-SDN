@@ -5,15 +5,19 @@ const { Server } = require('socket.io');
 const sqlite3 = require('sqlite3').verbose();
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
-const { loadConfig, ConfigError } = require('./config');
+const { loadConfig, initialAdmin, ConfigError } = require('./config');
+
+function exitOnConfigError(err) {
+    if (!(err instanceof ConfigError)) throw err;
+    console.error(`[FATAL] ${err.message}`);
+    process.exit(1);
+}
 
 let config;
 try {
     config = loadConfig();
 } catch (err) {
-    if (!(err instanceof ConfigError)) throw err;
-    console.error(`[FATAL] ${err.message}`);
-    process.exit(1);
+    exitOnConfigError(err);
 }
 
 const app = express();
@@ -60,14 +64,21 @@ db.serialize(() => {
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
     )`);
 
-    // Create Default Admin Account (If no users exist)
-    db.get(`SELECT count(*) as count FROM users`, async (err, row) => {
-        if (row && row.count === 0) {
-            const hashedPw = await bcrypt.hash("admin123", 10);
-            db.run(`INSERT INTO users (username, password, role) VALUES (?, ?, ?)`, 
-                ["admin", hashedPw, "admin"]);
-            console.log("[!] Default Admin added to the system (Username: admin, Password: admin123)");
+    // Create the first admin from the environment (only if no users exist)
+    db.get(`SELECT count(*) as count FROM users`, (err, row) => {
+        if (err) throw err;
+        if (row.count === 0) {
+            let admin;
+            try {
+                admin = initialAdmin(process.env);
+            } catch (configErr) {
+                exitOnConfigError(configErr);
+            }
+            db.run(`INSERT INTO users (username, password, role) VALUES (?, ?, ?)`,
+                [admin.username, bcrypt.hashSync(admin.password, 10), "admin"]);
+            console.log(`[+] First admin account created: ${admin.username}`);
         }
+        startServer();
     });
 });
 
@@ -267,9 +278,11 @@ app.post('/api/users/change-password', async (req, res) => {
     });
 });
 
-server.listen(config.port, () => {
-    console.log(`=========================================`);
-    console.log(`🚀 SYNGUARD Backend Started on Port ${config.port}`);
-    console.log(`🔐 SQL Database and Encryption Active!`);
-    console.log(`=========================================`);
-});
+function startServer() {
+    server.listen(config.port, () => {
+        console.log(`=========================================`);
+        console.log(`🚀 SYNGUARD Backend Started on Port ${config.port}`);
+        console.log(`🔐 SQL Database and Encryption Active!`);
+        console.log(`=========================================`);
+    });
+}

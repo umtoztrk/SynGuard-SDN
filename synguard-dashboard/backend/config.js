@@ -15,6 +15,17 @@ function requireSecret(env, name) {
     return value;
 }
 
+// Only needed while the database has no users, so this is checked on first start.
+function initialAdmin(env) {
+    const username = env.ADMIN_USERNAME || '';
+    const password = env.ADMIN_PASSWORD || '';
+    if (!username || !password) {
+        throw new ConfigError('The database has no users. Set ADMIN_USERNAME and ADMIN_PASSWORD to create the first admin.');
+    }
+    if (password.length < 12) throw new ConfigError('ADMIN_PASSWORD must be at least 12 characters long.');
+    return { username, password };
+}
+
 function loadConfig(env = process.env) {
     return {
         port: Number(env.PORT) || 3001,
@@ -23,4 +34,4 @@ function loadConfig(env = process.env) {
     };
 }
 
-module.exports = { loadConfig, ConfigError };
+module.exports = { loadConfig, initialAdmin, ConfigError };
