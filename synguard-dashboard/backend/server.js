@@ -148,7 +148,7 @@ app.post('/api/auth/login', loginHandler);
 // ==========================================
 // 3. PERSISTENT INCIDENT LOGS API
 // ==========================================
-app.get('/api/incidents', (req, res) => {
+app.get('/api/incidents', requireAuth, (req, res) => {
     // Newest attacks on top (ORDER BY timestamp DESC)
     db.all(`SELECT * FROM incidents ORDER BY timestamp DESC LIMIT 100`, [], (err, rows) => {
         if (err) res.status(500).json({ error: err.message });
