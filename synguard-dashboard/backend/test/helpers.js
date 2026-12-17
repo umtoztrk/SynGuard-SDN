@@ -88,12 +88,18 @@ async function startServer(env = {}) {
         jwtSecret: settings.JWT_SECRET,
         serviceKey: settings.SERVICE_API_KEY,
         // Holds an exclusive lock on the database while fn runs, so every query fails.
-        withLockedDatabase: async (fn) => {
+        // With 'IMMEDIATE' reading still works and only writing fails.
+        withLockedDatabase: async (fn, mode = 'EXCLUSIVE') => {
             const db = new sqlite3.Database(dbPath);
             const run = (sql) => new Promise((resolve, reject) => db.run(sql, (err) => (err ? reject(err) : resolve())));
-            await run('BEGIN EXCLUSIVE');
+            await run(`BEGIN ${mode}`);
             try { return await fn(); } finally { await run('COMMIT'); await new Promise((resolve) => db.close(resolve)); }
         },
+        // Writes directly to the database file, for data that would take too long to create
+        sql: (statements) => new Promise((resolve, reject) => {
+            const db = new sqlite3.Database(dbPath);
+            db.exec(statements, (err) => db.close(() => (err ? reject(err) : resolve())));
+        }),
         isRunning: () => child.exitCode === null,
         tokenFor: async (credentials) => (await login(credentials)).json.token,
         stop: () => { child.kill(); return exited; },

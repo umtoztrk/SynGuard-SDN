@@ -137,3 +137,46 @@ test('a password change closes the sockets of that account only', async () => {
     assert.ok((await connect(res.json.token)).socket);
     assert.ok(unrelated.connected);
 });
+
+test('a browser that leaves during its password change does not keep other sockets open', async () => {
+    const body = { username: 'fourth-admin', password: 'fourth-admin-password', role: 'admin' };
+    await server.request('POST', '/api/users', { token: adminToken, body });
+    const token = await server.tokenFor(body);
+    const { socket } = await connect(token);
+    const closed = next(socket, 'disconnect');
+
+    const aborted = new AbortController();
+    const request = fetch(`${server.url}/api/users/change-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ oldPassword: body.password, newPassword: 'fourth-admin-changed' }),
+        signal: aborted.signal,
+    });
+    setTimeout(() => aborted.abort(), 40);
+    await assert.rejects(request);
+    assert.equal(await closed, 'io server disconnect');
+});
+
+test('the attacked server itself raises no alert and no incident', async () => {
+    const { socket } = await connect(adminToken);
+    const alerts = [];
+    socket.on('xai-alert', (alert) => alerts.push(alert?.attacker_ip));
+    const before = (await latestIncident()).id;
+    const reply = { ...DETECTION, src_ip: '10.0.0.2' };
+    const seen = next(socket, 'terminal-event');
+    await server.request('POST', '/api/traffic-log', { body: reply, headers: { 'X-Service-Key': server.serviceKey } });
+    assert.match(await seen, /10\.0\.0\.2/, 'it still appears in the log view');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.ok(!alerts.includes('10.0.0.2'));
+    assert.equal((await latestIncident()).id, before);
+});
+
+test('the alert ends when there was no attack for 10 seconds', async () => {
+    const { socket } = await connect(adminToken);
+    await detect();
+    await new Promise((resolve) => setTimeout(resolve, 10_200));
+    const alert = next(socket, 'xai-alert');
+    const normal = { ...DETECTION, status: 'Normal (ALLOW)', probability: 0.01 };
+    await server.request('POST', '/api/traffic-log', { body: normal, headers: { 'X-Service-Key': server.serviceKey } });
+    assert.equal(await alert, null);
+});

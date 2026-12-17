@@ -143,6 +143,23 @@ describe('password change', () => {
         userToken = (await change(res.json.token, { oldPassword: 'operator-password-3', newPassword: USER.password })).json.token;
     });
 
+    test('of two changes at the same time only one succeeds', async () => {
+        const own = await startServer();
+        try {
+            const token = await own.tokenFor(ADMIN);
+            const passwords = ['first-new-password', 'second-new-password'];
+            const results = await Promise.all(passwords.map((newPassword) => own.request('POST', '/api/users/change-password', {
+                token, body: { oldPassword: ADMIN.password, newPassword },
+            })));
+            assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+            const winner = results.findIndex((r) => r.status === 200);
+            assert.equal((await own.request('GET', '/api/users/me', { token: results[winner].json.token })).status, 200);
+            assert.equal((await own.login({ username: ADMIN.username, password: passwords[winner] })).status, 200);
+        } finally {
+            await own.stop();
+        }
+    });
+
     test('needs the current password and a strong new one', async () => {
         assert.equal((await change(userToken, { oldPassword: 'wrong', newPassword: 'long-enough-password' })).status, 400);
         assert.equal((await change(userToken, { oldPassword: USER.password, newPassword: 'short' })).status, 400);
@@ -151,6 +168,41 @@ describe('password change', () => {
 });
 
 describe('audit log', () => {
+    test('records a wrong current password', async () => {
+        const token = await server.tokenFor(USER);
+        await server.request('POST', '/api/users/change-password', { token, body: { oldPassword: 'wrong', newPassword: 'long-enough-password' } });
+        const { json } = await server.request('GET', '/api/audit-log', { token: adminToken });
+        assert.deepEqual([json[0].action, json[0].actor], ['password_change_failed', USER.username]);
+    });
+
+    test('a failed write is logged and does not stop the login or the server', async () => {
+        const res = await server.withLockedDatabase(async () => {
+            const login = await server.login(USER);
+            await new Promise((resolve) => setTimeout(resolve, 1500)); // until SQLite gives up waiting
+            return login;
+        }, 'IMMEDIATE');
+        assert.equal(res.status, 200);
+        assert.ok(server.isRunning());
+        assert.match(server.log(), /Audit entry could not be stored: login/);
+    });
+
+    test('is returned in pages of 200, newest first', async () => {
+        const own = await startServer();
+        try {
+            const row = (n) => `('2026-01-01T00:00:00Z', 'entry_${n}')`;
+            await own.sql(`INSERT INTO audit_log (timestamp, action) VALUES ${Array.from({ length: 250 }, (_, n) => row(n)).join(',')}`);
+            const token = await own.tokenFor(ADMIN);
+            const page = async (query) => (await own.request('GET', `/api/audit-log${query}`, { token }));
+            const first = (await page('')).json;
+            assert.deepEqual([first.length, first[0].action, first[1].action], [200, 'login', 'entry_249']);
+            const second = (await page(`?before=${first[199].id}`)).json;
+            assert.deepEqual([second.length, second[0].id, second.at(-1).action], [51, first[199].id - 1, 'entry_0']);
+            assert.equal((await page('?before=x')).status, 400);
+        } finally {
+            await own.stop();
+        }
+    });
+
     test('records logins and account changes without passwords', async () => {
         const own = await startServer();
         try {
