@@ -8,10 +8,13 @@ from os_ken.lib import hub  # Used to run infinite loops (threads) in the backgr
 import time  # Stopwatch for time and speed calculations (Delta operations).
 import requests  # Used to send data to the AI API (FastAPI).
 
-# How long an attacker stays blocked. Source addresses can be forged, so a permanent rule
+# How long an attack stays blocked. Source addresses can be forged, so a permanent rule
 # would let an attacker cut off an innocent host for good. If the attack is still running
 # when the rule ends, it is detected and blocked again.
 BLOCK_SECONDS = 60
+
+FORWARD_PRIORITY = 1
+BLOCK_PRIORITY = 100
 
 # --- MAIN CONTROLLER CLASS ---
 class DDoSDetectionController(app_manager.OSKenApp):
@@ -100,7 +103,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
                 
                 # Install Priority 1 rule. The switch will handle future packets itself 
                 # and start COUNTING THEM IN THE BACKGROUND!
-                mod = parser.OFPFlowMod(datapath=datapath, priority=1, match=match, instructions=inst)
+                mod = parser.OFPFlowMod(datapath=datapath, priority=FORWARD_PRIORITY, match=match, instructions=inst)
                 datapath.send_msg(mod)
 
         # Physically forward this first packet to its target port.
@@ -129,22 +132,25 @@ class DDoSDetectionController(app_manager.OSKenApp):
         datapath.send_msg(req)
 
     # ==========================================
-    # 5. EXECUTIONER (BLOCKING DDoS ATTACKER IP)
+    # 5. EXECUTIONER (BLOCKING THE ATTACK)
     # ==========================================
-    def _block_ip(self, datapath, ip_to_block):
+    # Blocks one direction of one conversation, not everything the source sends. The replies of
+    # the attacked server look like an attack too, so blocking its address would make the
+    # server unreachable for everyone, which is exactly what the attacker wants.
+    def _block_flow(self, datapath, src_ip, dst_ip):
         ofproto = datapath.ofproto
         parser = datapath.ofproto_parser
         
-        # Rule: Catch packets coming from this Source IP (Attacker).
-        match = parser.OFPMatch(eth_type=0x0800, ipv4_src=ip_to_block)
+        # Rule: Catch packets from this Source IP to this Destination IP.
+        match = parser.OFPMatch(eth_type=0x0800, ipv4_src=src_ip, ipv4_dst=dst_ip)
         # Action: EMPTY LIST ([]). In networking, no action means DROP the packet.
         inst = [parser.OFPInstructionActions(ofproto.OFPIT_APPLY_ACTIONS, [])]
         
         # Install the Priority 100 (HIGHEST PRIORITY) execution rule on the switch!
-        mod = parser.OFPFlowMod(datapath=datapath, priority=100, match=match, instructions=inst,
+        mod = parser.OFPFlowMod(datapath=datapath, priority=BLOCK_PRIORITY, match=match, instructions=inst,
                                 hard_timeout=BLOCK_SECONDS)
         datapath.send_msg(mod)
-        print(f"[🛡️ DEFENSE] Attack from IP {ip_to_block} BLOCKED for {BLOCK_SECONDS} seconds!")
+        print(f"[🛡️ DEFENSE] Attack from IP {src_ip} to {dst_ip} BLOCKED for {BLOCK_SECONDS} seconds!")
 
     # ==========================================
     # 6. AI COMMUNICATION AND FEATURE EXTRACTION
@@ -156,8 +162,8 @@ class DDoSDetectionController(app_manager.OSKenApp):
         
         # For each flow counter coming from the switch:
         for stat in ev.msg.body:
-            # Only consider IPv4 rule counters.
-            if stat.match.get('eth_type') == 0x0800:
+            # Only consider IPv4 forwarding rules. Block rules count dropped packets.
+            if stat.priority == FORWARD_PRIORITY and stat.match.get('eth_type') == 0x0800:
                 src_ip = stat.match.get('ipv4_src')
                 dst_ip = stat.match.get('ipv4_dst')
                 
@@ -211,8 +217,8 @@ class DDoSDetectionController(app_manager.OSKenApp):
                         data = response.json()
                         # If AI says "DROP" (detected DDoS)...
                         if data.get("action") == "drop":
-                            # Call the Executioner for that IP immediately!
-                            self._block_ip(datapath, src_ip)
+                            # Call the Executioner for that flow immediately!
+                            self._block_flow(datapath, src_ip, dst_ip)
                 except Exception as e:
                     print(f"[!] API Connection Error: {e}")
 
