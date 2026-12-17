@@ -102,10 +102,10 @@ Open `.env` and fill in the four empty values. The services do not start without
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `JWT_SECRET` | Yes | Signs the login tokens. At least 32 characters. Changing it logs everyone out. |
-| `SERVICE_API_KEY` | Yes | Lets the AI service send results to the backend. At least 32 characters. |
+| `SERVICE_API_KEY` | Yes | Lets the AI service send results to the backend. At least 32 characters, different from `JWT_SECRET`. |
 | `ADMIN_USERNAME` | First start | Name of the first admin. Ignored once the database has users. |
 | `ADMIN_PASSWORD` | First start | Password of the first admin. At least 12 characters. |
-| `CORS_ORIGIN` | No | Address the dashboard is opened from. Default `http://localhost:5173`. |
+| `CORS_ORIGIN` | No | Addresses the dashboard is opened from, separated by commas, without a trailing slash. Default `http://localhost:5173,http://127.0.0.1:5173`. |
 | `VITE_API_URL` | No | Backend address used by the browser. Default `http://localhost:3001`. Rebuild after changing it. |
 | `BIND_ADDRESS` | No | Network address of the dashboard and backend ports. Default `127.0.0.1` (this computer only). |
 
@@ -148,7 +148,7 @@ Log in with the admin account from `.env`. Admins can add more users under **Use
 
 * Every API request and the live connection need a login. User management is limited to admins.
 * The AI service authenticates with its own key.
-* All ports are open to this computer only. Add a TLS reverse proxy before opening them to a network.
+* All ports are open to this computer only. To use the dashboard over a network, put a TLS reverse proxy in front.
 
 The [security review](docs/security/SECURITY_REVIEW.md) lists the issues found, the evidence, and the remaining risks. Run the backend tests with:
 
@@ -196,6 +196,8 @@ SYNGUARD/
 * **Dashboard unavailable:** Check `docker compose ps` and `docker compose logs --tail=100`. Confirm the application services are running before opening the dashboard.
 * **"required variable ... is missing a value":** Create `.env` from `.env.example` and fill in the empty values.
 * **AI results do not reach the dashboard:** Check `docker compose logs ai-backend`. A `401` means `SERVICE_API_KEY` differs between the services. Run `docker compose up -d` after changing `.env`.
+* **"Cannot connect to server" on the login page:** The address in the browser must be listed in `CORS_ORIGIN`.
+* **`[SECURITY]` in the backend log:** An admin still uses the old default password. Change it under **User Management**.
 * **"Too many failed attempts":** Wait 15 minutes or restart the backend.
 * **Permission denied when launching a script:** Run `chmod +x start.sh generate_traffic.sh attack_traffic.sh benign_traffic.sh` from the repository directory.
 * **No simulated traffic:** Verify that the controller and Mininet started successfully and that `source scenario.cli` was entered in the Mininet CLI, not the host shell.

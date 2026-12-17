@@ -65,8 +65,10 @@ PASS: Charset Mismatch [90011]
 PASS: Application Error Disclosure [90022]
 PASS: WSDL File Detection [90030]
 PASS: Loosely Scoped Cookie [90033]
-WARN-NEW: Storable and Cacheable Content [10049] x 1 
+WARN-NEW: Storable and Cacheable Content [10049] x 3 
+	http://localhost:3001 (404 Not Found)
 	http://localhost:3001/robots.txt (404 Not Found)
+	http://localhost:3001/sitemap.xml (404 Not Found)
 WARN-NEW: CSP: Failure to Define Directive with No Fallback [10055] x 3 
 	http://localhost:3001 (404 Not Found)
 	http://localhost:3001/robots.txt (404 Not Found)

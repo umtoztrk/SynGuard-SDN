@@ -185,8 +185,8 @@ If possible, ensure that the end user uses a standards-compliant and modern web 
 
 A private IP (such as 10.x.x.x, 172.x.x.x, 192.168.x.x) or an Amazon EC2 private hostname (for example, ip-10-0-56-78) has been found in the HTTP response body. This information might be helpful for further attacks targeting internal systems.
 
-* URL: http://localhost:5173/assets/index-Bndj8Qat.js
-  * Node Name: `http://localhost:5173/assets/index-Bndj8Qat.js`
+* URL: http://localhost:5173/assets/index-6xt_rmaY.js
+  * Node Name: `http://localhost:5173/assets/index-6xt_rmaY.js`
   * Method: `GET`
   * Parameter: ``
   * Attack: ``
@@ -231,15 +231,15 @@ Remove the private IP address from the HTTP response body. For comments, use JSP
 
 The response appears to contain suspicious comments which may help an attacker.
 
-* URL: http://localhost:5173/assets/index-Bndj8Qat.js
-  * Node Name: `http://localhost:5173/assets/index-Bndj8Qat.js`
+* URL: http://localhost:5173/assets/index-6xt_rmaY.js
+  * Node Name: `http://localhost:5173/assets/index-6xt_rmaY.js`
   * Method: `GET`
   * Parameter: ``
   * Attack: ``
   * Evidence: `e),this.opts=e,this.query=e.query,this.socket`
   * Other Info: `The following pattern was used: \bQUERY\b and was detected in likely comment: "//,``).split(`/`);p=`/`+f.replace(/^\//,``).split(`/`).slice(e.length).join(`/`)}let m=n&&n.state.matches.length?n.state.matches", see evidence field for the suspicious comment/snippet.`
-* URL: http://localhost:5173/assets/index-Bndj8Qat.js
-  * Node Name: `http://localhost:5173/assets/index-Bndj8Qat.js`
+* URL: http://localhost:5173/assets/index-6xt_rmaY.js
+  * Node Name: `http://localhost:5173/assets/index-6xt_rmaY.js`
   * Method: `GET`
   * Parameter: ``
   * Attack: ``
@@ -279,21 +279,21 @@ The application appears to be a modern web application. If you need to explore i
   * Method: `GET`
   * Parameter: ``
   * Attack: ``
-  * Evidence: `<script type="module" crossorigin src="/assets/index-Bndj8Qat.js"></script>`
+  * Evidence: `<script type="module" crossorigin src="/assets/index-6xt_rmaY.js"></script>`
   * Other Info: `No links have been found while there are scripts, which is an indication that this is a modern web application.`
 * URL: http://localhost:5173/robots.txt
   * Node Name: `http://localhost:5173/robots.txt`
   * Method: `GET`
   * Parameter: ``
   * Attack: ``
-  * Evidence: `<script type="module" crossorigin src="/assets/index-Bndj8Qat.js"></script>`
+  * Evidence: `<script type="module" crossorigin src="/assets/index-6xt_rmaY.js"></script>`
   * Other Info: `No links have been found while there are scripts, which is an indication that this is a modern web application.`
 * URL: http://localhost:5173/sitemap.xml
   * Node Name: `http://localhost:5173/sitemap.xml`
   * Method: `GET`
   * Parameter: ``
   * Attack: ``
-  * Evidence: `<script type="module" crossorigin src="/assets/index-Bndj8Qat.js"></script>`
+  * Evidence: `<script type="module" crossorigin src="/assets/index-6xt_rmaY.js"></script>`
   * Other Info: `No links have been found while there are scripts, which is an indication that this is a modern web application.`
 
 
@@ -329,13 +329,6 @@ The response contents are storable by caching components such as proxy servers, 
   * Other Info: `In the absence of an explicitly specified caching lifetime directive in the response, a liberal lifetime heuristic of 1 year was assumed. This is permitted by rfc7234.`
 * URL: http://localhost:5173/assets/index-B8APTRkN.css
   * Node Name: `http://localhost:5173/assets/index-B8APTRkN.css`
-  * Method: `GET`
-  * Parameter: ``
-  * Attack: ``
-  * Evidence: ``
-  * Other Info: `In the absence of an explicitly specified caching lifetime directive in the response, a liberal lifetime heuristic of 1 year was assumed. This is permitted by rfc7234.`
-* URL: http://localhost:5173/favicon.svg
-  * Node Name: `http://localhost:5173/favicon.svg`
   * Method: `GET`
   * Parameter: ``
   * Attack: ``

@@ -15,7 +15,7 @@ version and no longer works.
 | Check | Before | After |
 | --- | ---: | ---: |
 | Anonymous attacks that succeed ([exploit-check.mjs](exploit-check.mjs)) | 16 of 16 | 0 of 16 |
-| Automated tests | none | 40 passing |
+| Automated tests | none | 54 passing |
 | npm audit, backend (critical / high / moderate / low) | 2 / 7 / 6 / 0 | 0 / 1 / 3 / 0 |
 | npm audit, frontend (critical / high / moderate / low) | 2 / 11 / 5 / 1 | 0 / 0 / 0 / 0 |
 | pip-audit, packages installed in the AI image | 0 | 0 |
@@ -26,6 +26,9 @@ version and no longer works.
 **The scanners missed the worst problems.** Neither Semgrep nor the ZAP baseline reported the
 missing authentication, the fake incidents, the socket takeover or the crash. These were found
 by reading the code and proven with requests. A clean scan would not have meant a safe system.
+
+**A second review found mistakes in the first round of fixes.** They are listed under
+[Independent review](#independent-review) and are corrected.
 
 ## Findings
 
@@ -79,7 +82,8 @@ Severity reflects the effect on this application. "Manual" means found by readin
 ### 3. Default account `admin` / `admin123` (High)
 - **Impact:** Full access with a password that is in the public source and was printed to the log.
 - **Fix:** `ADMIN_USERNAME` and `ADMIN_PASSWORD` create the first admin, only in an empty database.
-- **Evidence:** Check 3, startup tests. **Existing databases keep the old account**, see
+- **Evidence:** Check 3, startup tests. **Existing databases keep the old account.** The server prints a
+  `[SECURITY]` warning at every start until its password is changed, see
   [Upgrading](#upgrading-an-existing-installation).
 
 ### 4. User database in public git history (High, action needed)
@@ -133,8 +137,9 @@ Severity reflects the effect on this application. "Manual" means found by readin
 - **Incidents** need a login (check 5a).
 - **Password change** needs a login and always applies to the user in the token. It previously
   confirmed or denied password guesses for any account (check 5c).
-- **Rate limits:** 10 failed attempts per account and address, 50 per address, in 15 minutes, on all
-  three login routes (check 10). Password change is limited per account.
+- **Rate limits:** 10 wrong passwords per account and address, 50 per address, in 15 minutes, on all
+  three login routes (check 10). Password change is limited per account. Malformed requests are
+  rejected before they are counted.
 - **CORS** allows only `CORS_ORIGIN`, and `*` is refused at startup (check 4). Browsers do not apply
   CORS to WebSocket, so Socket.IO checks the `Origin` header as well.
 
@@ -143,8 +148,8 @@ Severity reflects the effect on this application. "Manual" means found by readin
 - **Images:** Node.js 20 (end of life April 2026) became 24, Python 3.10 (October 2026) became 3.12.
   Builds now follow `package-lock.json` and `constraints.txt`. The old and new AI image gave identical
   results for 20,000 generated flows.
-- **Validation:** usernames, roles, password length (12 characters to bcrypt's 72 bytes), IP addresses
-  and probabilities are checked. The inference API rejects text that is not an IP address (check 12).
+- **Validation:** usernames, roles, password length (12 characters to bcrypt's 72 bytes), IPv4 addresses
+  and probabilities are checked. The XGBoost service rejects text that is not an IPv4 address (check 12).
 
 ### 18-24. Low severity
 - **Login** gives the same message and does the same work for unknown users and wrong passwords (check 9).
@@ -155,6 +160,27 @@ Severity reflects the effect on this application. "Manual" means found by readin
 - **Last admin:** the check and the delete are one SQL statement, tested with two parallel requests.
 - **CI** runs the tests, has a read-only token, and pins actions to commits.
 - **`db.js` and `simulation.js`** were not used anywhere and were deleted.
+
+## Independent review
+
+After the first round, a separate AI agent reviewed the branch without seeing this report first. It
+could not get past the authentication, roles, service key or socket checks, but found the problems
+below. Each one was reproduced by the reviewer, by the author, or by both before it was fixed.
+
+| Severity | Problem | Origin | Fixed in |
+| --- | --- | --- | --- |
+| Medium | Malformed requests counted as failed logins. Ten locked one account and fifty locked everyone out for 15 minutes. A website the admin visits could send them. | First round | 536ec15, bcae873 |
+| Medium | The server did not mention that an old database still accepts `admin123`. | `main` | 5d28396 |
+| Low | An IPv6 address may carry any text after a `%`, which allowed forged log lines. This report had claimed that such text was rejected. | First round | f3ab548 |
+| Low | An expired tab logged out a newer session in another tab. | First round | d185e69 |
+| Low | `JWT_SECRET` and `SERVICE_API_KEY` could be identical, so the AI service's key could sign admin tokens. | First round | 658bcad |
+| Low | After a short database lock the live view never reconnected, and the raw SQLite error was sent to the client. | First round | eab3a2a |
+| Low | Startup problems were hidden: exit code 0 without a database, a failed first admin reported as created, invalid `PORT` and `CORS_ORIGIN` accepted. | Both | 9936b13, 8bb38f8 |
+| Low | The dashboard no longer worked at `http://127.0.0.1:5173`. | First round | f69aeae |
+| Low | The database file was readable by other users of the host. | `main` | 872e7a9 |
+| Low | Eight protections had no test, and one broken protection would have made the tests hang. | First round | 2d68a9f, 89e0375 |
+
+Afterwards 45 protections were removed one at a time in a temporary copy. The tests failed for all 45.
 
 ## False positives and accepted results
 
@@ -178,17 +204,20 @@ Severity reflects the effect on this application. "Manual" means found by readin
    Changing `JWT_SECRET` and restarting logs everyone out.
 3. **The token is in `localStorage`**, where a cross-site scripting bug could read it. None was found
    and the CSP reduces the risk. An `HttpOnly` cookie would be stronger, but needs CSRF protection.
-4. **No TLS.** Put a reverse proxy with HTTPS in front before using `BIND_ADDRESS=0.0.0.0`.
+4. **No TLS.** Before opening the dashboard to a network, put a reverse proxy with HTTPS on the same
+   machine and keep the ports on `127.0.0.1`.
 5. **Any program on the host can call port 8000** and create incidents.
 6. **Blocking by source IP can be abused.** An attacker who forges another host's address can make the
    controller block that host, and the rule has no expiry. This is a design limit of the controller.
-7. **Login limits are kept in memory**, so a restart clears them. Clients behind one address share
-   them, so someone there can block logins to one account for 15 minutes.
+7. **Login limits can still be used against others.** Ten wrong passwords block one account and fifty
+   block every login from that address for 15 minutes. Behind Docker or a reverse proxy all clients can
+   share one address (Express `trust proxy` is not configured). Open sessions keep working. The limits
+   are in memory, so a restart clears them.
 8. **No audit log** of who added or deleted users.
 
 Not a security issue, but relevant to trust in the data: the dashboard's packet flow value and the
 gauge's "Detection Speed" are random numbers (`server.js`, `AttackGaugeWidget.jsx`). The speed in the
-incident table is measured.
+incident table is measured by the XGBoost service, but shows a fixed `11.4 ms` when none was sent.
 
 ## What was not tested
 
@@ -198,7 +227,10 @@ incident table is measured.
   (`gercek_model.keras`) is not in the repository. Only its syntax was checked.
 - **The GitHub Actions run.** The branch was not pushed. The test job was reproduced in a Linux container.
 - **Attacks by a logged-in user with a scanner.** The ZAP baseline is passive and does not log in. Access
-  rules for logged-in users are covered by the automated tests only.
+  rules for logged-in users are covered by the automated tests and the manual attempts of the
+  independent review.
+- **Remote clients and a Linux host.** The stack ran on Docker Desktop for Windows. The file ownership of
+  `db_data` was tested with a Linux volume.
 
 ## Upgrading an existing installation
 
@@ -206,7 +238,7 @@ The old secret and password are public, so both must be replaced.
 
 1. Create `.env` (see the README) with **new** values. The new `JWT_SECRET` ends all old sessions.
 2. Keep the dashboard on localhost and start it: `docker compose up -d --build`.
-3. If `admin123` still works, log in as `admin`, open **User Management**, and change the password
+3. Look for `[SECURITY]` in `docker compose logs node-backend`. If it appears, log in as `admin`, open **User Management**, and change the password
    with the key icon on your own row. A database that already has users ignores `ADMIN_PASSWORD`.
 4. Delete every account you do not recognise. Anyone could have added one.
 5. Generate a new `JWT_SECRET` once more and run `docker compose up -d`. This ends sessions that

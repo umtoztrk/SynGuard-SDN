@@ -21,7 +21,7 @@
           into traffic on the network and be able to obtain sensitive information. Use 'https://' instead.
           Details: https://sg.run/W8J4                                                                    
                                                                                                           
-           49┆ response = requests.post(url, json=payload, headers={"X-Service-Key": SERVICE_API_KEY},
+           51┆ response = requests.post(url, json=payload, headers={"X-Service-Key": SERVICE_API_KEY},
                timeout=1)                                                                             
                                               
     /src/synguard-dashboard/backend/Dockerfile
@@ -32,10 +32,12 @@
           Ensure that the last USER in a Dockerfile is a USER other than 'root'.                            
           Details: https://sg.run/Gbvn                                                                      
                                                                                                             
-           ▶▶┆ Autofix ▶ USER non-root CMD ["sh", "-c", "mkdir -p db_data && chown -R node:node db_data && exec setpriv
-              --reuid=node --regid=node --init-groups node server.js"]                                                 
-           16┆ CMD ["sh", "-c", "mkdir -p db_data && chown -R node:node db_data && exec setpriv
-               --reuid=node --regid=node --init-groups node server.js"]                        
+           ▶▶┆ Autofix ▶ USER non-root CMD ["sh", "-c", "umask 077 && mkdir -p db_data && chown -R node:node db_data &&
+              find db_data -type f -exec chmod 600 {} + && exec setpriv --reuid=node --regid=node                      
+              --init-groups node server.js"]                                                                           
+           17┆ CMD ["sh", "-c", "umask 077 && mkdir -p db_data && chown -R node:node db_data && find 
+               db_data -type f -exec chmod 600 {} + && exec setpriv --reuid=node --regid=node --init-
+               groups node server.js"]                                                               
                                              
     /src/synguard-dashboard/backend/server.js
      ❱ javascript.express.security.audit.express-check-csurf-middleware-usage.express-check-csurf-middleware-usage

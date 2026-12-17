@@ -37,7 +37,7 @@ ZAP by [Checkmarx](https://checkmarx.com/).
 | --- | --- | --- |
 | CSP: Failure to Define Directive with No Fallback | Medium | 3 |
 | Permissions Policy Header Not Set | Low | 3 |
-| Storable and Cacheable Content | Informational | 1 |
+| Storable and Cacheable Content | Informational | 3 |
 
 
 
@@ -168,6 +168,13 @@ Ensure that your web server, application server, load balancer, etc. is configur
 
 The response contents are storable by caching components such as proxy servers, and may be retrieved directly from the cache, rather than from the origin server by the caching servers, in response to similar requests from other users. If the response data is sensitive, personal or user-specific, this may result in sensitive information being leaked. In some cases, this may even result in a user gaining complete control of the session of another user, depending on the configuration of the caching components in use in their environment. This is primarily an issue where "shared" caching servers such as "proxy" caches are configured on the local network. This configuration is typically found in corporate or educational environments, for instance.
 
+* URL: http://localhost:3001
+  * Node Name: `http://localhost:3001`
+  * Method: `GET`
+  * Parameter: ``
+  * Attack: ``
+  * Evidence: ``
+  * Other Info: `In the absence of an explicitly specified caching lifetime directive in the response, a liberal lifetime heuristic of 1 year was assumed. This is permitted by rfc7234.`
 * URL: http://localhost:3001/robots.txt
   * Node Name: `http://localhost:3001/robots.txt`
   * Method: `GET`
@@ -175,9 +182,16 @@ The response contents are storable by caching components such as proxy servers, 
   * Attack: ``
   * Evidence: ``
   * Other Info: `In the absence of an explicitly specified caching lifetime directive in the response, a liberal lifetime heuristic of 1 year was assumed. This is permitted by rfc7234.`
+* URL: http://localhost:3001/sitemap.xml
+  * Node Name: `http://localhost:3001/sitemap.xml`
+  * Method: `GET`
+  * Parameter: ``
+  * Attack: ``
+  * Evidence: ``
+  * Other Info: `In the absence of an explicitly specified caching lifetime directive in the response, a liberal lifetime heuristic of 1 year was assumed. This is permitted by rfc7234.`
 
 
-Instances: 1
+Instances: 3
 
 ### Solution
 
