@@ -3,7 +3,9 @@ services:
     build: .
     container_name: synguard_ai
     ports:
-      - "8000:8000"
+      # Only for the SDN controller on this machine. Anyone who can reach this port can
+      # create incidents, because the service forwards results with a valid key.
+      - "127.0.0.1:8000:8000"
     environment:
       SERVICE_API_KEY: ${SERVICE_API_KEY:?Set SERVICE_API_KEY in .env, see .env.example}
     restart: unless-stopped
@@ -12,7 +14,7 @@ services:
     build: ./synguard-dashboard/backend
     container_name: synguard_node_backend
     ports:
-      - "3001:3001"
+      - "${BIND_ADDRESS:-127.0.0.1}:3001:3001"
     environment:
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env, see .env.example}
       SERVICE_API_KEY: ${SERVICE_API_KEY:?Set SERVICE_API_KEY in .env, see .env.example}
@@ -31,7 +33,7 @@ services:
         VITE_API_URL: ${VITE_API_URL:-http://localhost:3001}
     container_name: synguard_dashboard
     ports:
-      - "5173:5173"
+      - "${BIND_ADDRESS:-127.0.0.1}:5173:5173"
     depends_on:
       - node-backend
       - ai-backend
