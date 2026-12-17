@@ -1,0 +1,9 @@
+# Only for api_server_lstm.py, the alternative to the XGBoost service. It is not part
+# of the Docker images. Install with: pip install -r requirements-lstm.txt
+fastapi
+uvicorn
+requests
+numpy
+# scaler.pkl was saved with this version; another one may read it differently
+scikit-learn==1.6.1
+tensorflow-cpu
