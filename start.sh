@@ -10,7 +10,7 @@ sudo mn -c > /dev/null 2>&1
 
 # 1. SDN Controller
 echo "[+] 1. Starting SDN Controller..."
-gnome-terminal --title="SDN Controller" -- bash -c "osken-manager sdn_controller.py; exec bash"
+gnome-terminal --title="SDN Controller" -- bash -c "python3 sdn_controller.py; exec bash"
 
 sleep 3
 

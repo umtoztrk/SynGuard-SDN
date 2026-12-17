@@ -208,3 +208,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
                             self._block_ip(datapath, src_ip)
                 except Exception as e:
                     print(f"[!] API Connection Error: {e}")
+
+# os-ken 4 removed the "osken-manager" command, so the controller starts itself.
+if __name__ == "__main__":
+    app_manager.AppManager.run_apps(["sdn_controller", "os_ken.controller.ofp_handler"])
