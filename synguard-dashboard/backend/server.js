@@ -131,7 +131,7 @@ io.on('connection', (socket) => {
     }
 
     // A socket outlives the request that opened it, so end it when the token expires
-    // or the account is deleted (see deleteUser).
+    // or the account is deleted (see DELETE /api/users/:id).
     socket.join(`user:${user.id}`);
     const expiry = setTimeout(() => socket.disconnect(true), user.tokenExpiresAt - Date.now());
 
@@ -281,38 +281,27 @@ app.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
 });
 
 // 🛡️ SECURE DELETE: The last admin in the system cannot be deleted!
-app.delete('/api/users/:id', requireAuth, requireAdmin, (req, res) => {
-    const userId = req.params.id;
+app.delete('/api/users/:id', requireAuth, requireAdmin, async (req, res) => {
+    const userId = Number(req.params.id);
+    if (!Number.isInteger(userId)) return fail(res, 400, "Invalid user id.");
 
-    // First check the role of the user to be deleted
-    db.get(`SELECT role FROM users WHERE id = ?`, [userId], (err, user) => {
-        if (err || !user) return res.status(404).json({ error: "User not found!" });
+    const user = await dbGet(`SELECT role FROM users WHERE id = ?`, [userId]);
+    if (!user) return fail(res, 404, "User not found!");
 
-        if (user.role === 'admin') {
-            // If trying to delete an admin, count how many admins are left in the system
-            db.get(`SELECT count(*) as adminCount FROM users WHERE role = 'admin'`, (err, row) => {
-                if (row.adminCount <= 1) {
-                    return res.status(400).json({ error: "You cannot delete the LAST admin in the system! You cannot lock out the system." });
-                }
-                // If there are other admins, proceed with deletion
-                deleteUser(userId, res);
-            });
-        } else {
-            // If it's a normal user, delete directly without mercy
-            deleteUser(userId, res);
-        }
-    });
+    // Counting and deleting in one statement: two simultaneous requests cannot both pass the check.
+    const { changes } = await dbRun(
+        `DELETE FROM users WHERE id = ? AND (role <> 'admin' OR (SELECT count(*) FROM users WHERE role = 'admin') > 1)`,
+        [userId]
+    );
+    if (changes === 0) {
+        return fail(res, 400, "You cannot delete the LAST admin in the system! You cannot lock out the system.");
+    }
+
+    // A deleted id would break the foreign key of every new incident.
+    if (activeAdminId === userId) activeAdminId = null;
+    io.in(`user:${userId}`).disconnectSockets(true);
+    res.json({ deleted: changes, message: "User successfully deleted." });
 });
-
-function deleteUser(id, res) {
-    db.run(`DELETE FROM users WHERE id = ?`, id, function(err) {
-        if (err) return res.status(500).json({ error: err.message });
-        // A deleted id would break the foreign key of every new incident.
-        if (activeAdminId === Number(id)) activeAdminId = null;
-        io.in(`user:${id}`).disconnectSockets(true);
-        res.json({ deleted: this.changes, message: "User successfully deleted." });
-    });
-}
 
 // 🔐 PASSWORD CHANGE: always for the logged-in user, never for a name sent by the client
 app.post('/api/users/change-password', requireAuth, passwordChangeLimit, async (req, res) => {
