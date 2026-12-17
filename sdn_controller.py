@@ -69,10 +69,12 @@ class DDoSDetectionController(app_manager.OSKenApp):
         if ev.state == MAIN_DISPATCHER:
             self.datapaths[datapath.id] = datapath
         # If the switch is disconnected (dead) from the network, remove it from the dictionary.
+        # The end of an old connection is often reported after the switch has connected again.
+        # Only remove it if it is still the current connection, or nobody watches the switch.
         elif ev.state == DEAD_DISPATCHER:
-            if datapath.id in self.datapaths:
+            if self.datapaths.get(datapath.id) is datapath:
                 del self.datapaths[datapath.id]
-            self.stats_requested.pop(datapath.id, None)
+                self.stats_requested.pop(datapath.id, None)
 
     # ==========================================
     # 3. INCOMING PACKET HANDLER (LEARNING AND RULE WRITING)
