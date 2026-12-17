@@ -39,14 +39,15 @@ class Payload(BaseModel):
     features: FeatureSet
 
 # --- FUNCTION TO SEND LIVE DATA TO DASHBOARD ---
-def send_to_dashboard(src_ip, status, prob, det_time):
+def send_to_dashboard(src_ip, status, prob, det_time, pkts_per_s):
     try:
         url = "http://node-backend:3001/api/traffic-log" 
         payload = {
             "src_ip": src_ip,
             "status": status,
             "probability": float(prob),
-            "detection_time": f"{det_time:.1f} ms" # ACTUAL time measured by Python!
+            "detection_time": f"{det_time:.1f} ms", # ACTUAL time measured by Python!
+            "packets_per_second": pkts_per_s # Measured by the SDN controller
         }
         response = requests.post(url, json=payload, headers={"X-Service-Key": SERVICE_API_KEY}, timeout=1)
         response.raise_for_status()  # A rejected key must be visible in the log
@@ -97,7 +98,7 @@ async def predict(data: Payload):
     dashboard_status = "DDoS (DROP)" if label == "attack" else "Normal (ALLOW)"
     
     # NOTIFY THE DASHBOARD (Run in background to avoid network lag)
-    threading.Thread(target=send_to_dashboard, args=(str(data.src_ip), dashboard_status, prob, decision_ms)).start()
+    threading.Thread(target=send_to_dashboard, args=(str(data.src_ip), dashboard_status, prob, decision_ms, f.Flow_Pkts_per_s)).start()
     
     color = '\033[91m' if label == "attack" else '\033[92m'
     print(f"\n[+] Flow: {data.src_ip} -> {data.dst_ip}")

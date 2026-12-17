@@ -4,7 +4,7 @@ const jwt = require('jsonwebtoken');
 const { ADMIN, secret, startServer } = require('./helpers');
 
 const USER = { username: 'operator', password: 'operator-password-1' };
-const DETECTION = { src_ip: '10.0.0.4', status: 'DDoS (DROP)', probability: 0.97, detection_time: '5.1 ms' };
+const DETECTION = { src_ip: '10.0.0.4', status: 'DDoS (DROP)', probability: 0.97, detection_time: '5.1 ms', packets_per_second: 45000.4 };
 
 let server, adminToken, userToken, userId;
 
@@ -201,7 +201,7 @@ describe('service key on /api/traffic-log', () => {
 
     test('malformed detections are rejected even with the right key', async () => {
         const headers = { 'X-Service-Key': server.serviceKey };
-        for (const change of [{ src_ip: 'not-an-ip' }, { src_ip: 'fe80::1' }, { src_ip: `fe80::1%${'a'.repeat(1000)}` }, { status: undefined }, { probability: 5 }, { probability: '1' }, { detection_time: {} }]) {
+        for (const change of [{ src_ip: 'not-an-ip' }, { src_ip: 'fe80::1' }, { src_ip: `fe80::1%${'a'.repeat(1000)}` }, { status: undefined }, { probability: 5 }, { probability: '1' }, { detection_time: {} }, { packets_per_second: undefined }, { packets_per_second: -1 }, { packets_per_second: '5' }]) {
             assert.equal((await post(headers, { ...DETECTION, ...change })).status, 400, JSON.stringify(change));
         }
     });

@@ -232,8 +232,8 @@ app.get('/api/incidents', requireAuth, async (req, res) => {
 const WHITE_LIST = ["10.0.0.2"]; 
 
 app.post('/api/traffic-log', requireServiceKey(config.serviceApiKey), (req, res) => {
-    const { src_ip, status, probability, detection_time } = req.body ?? {};
-    const problem = checkTrafficLog({ src_ip, status, probability, detection_time });
+    const { src_ip, status, probability, detection_time, packets_per_second } = req.body ?? {};
+    const problem = checkTrafficLog({ src_ip, status, probability, detection_time, packets_per_second });
     if (problem) return fail(res, 400, problem);
 
     const logTime = new Date().toLocaleTimeString('en-US', { hour12: false });
@@ -247,14 +247,12 @@ app.post('/api/traffic-log', requireServiceKey(config.serviceApiKey), (req, res)
     const isAttack = status.includes("DROP") || dangerLevel > 85;
 
     // A. GRAPHS AND RIGHT-SIDE PERCENTAGE GAUGE
-    const realisticTraffic = isAttack ? Math.floor(Math.random() * 1500 + 500) : Math.floor(Math.random() * 50 + 10);
-    
     io.emit('traffic-update', {
         src_ip: src_ip,
         status: isAttack ? "DROP" : "ALLOW", 
         probability: dangerLevel,  
         confidence: dangerLevel,   
-        packetFlow: realisticTraffic,
+        packetFlow: Math.round(packets_per_second),
         timestamp: Date.now()
     });
 

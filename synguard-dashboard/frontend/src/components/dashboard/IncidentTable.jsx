@@ -57,7 +57,7 @@ export default function IncidentTable({ newIncidentTrigger }) {
                 <td className="px-4 py-3 font-mono text-neonGreen text-xs">
                    <div className="flex items-center gap-1">
                       <Zap className="w-3 h-3 text-yellow-400" />
-                      {incident.detection_time || '11.4 ms'}
+                      {incident.detection_time || 'Not measured'}
                    </div>
                 </td>
               </tr>

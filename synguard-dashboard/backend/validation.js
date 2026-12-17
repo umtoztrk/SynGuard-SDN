@@ -30,7 +30,7 @@ function checkCredentials({ username, password }) {
     return isText(username, 256) && isText(password, 1024) ? null : 'Username and password are required.';
 }
 
-function checkTrafficLog({ src_ip, status, probability, detection_time }) {
+function checkTrafficLog({ src_ip, status, probability, detection_time, packets_per_second }) {
     // IPv4 only, like the controller. IPv6 would allow free text of any length after a "%".
     if (typeof src_ip !== 'string' || !net.isIPv4(src_ip)) return 'src_ip must be an IPv4 address.';
     if (!isText(status, 64)) return 'status is required.';
@@ -38,6 +38,7 @@ function checkTrafficLog({ src_ip, status, probability, detection_time }) {
         return 'probability must be a number between 0 and 1.';
     }
     if (detection_time !== undefined && !isText(detection_time, 32)) return 'detection_time must be a short text.';
+    if (!Number.isFinite(packets_per_second) || packets_per_second < 0) return 'packets_per_second must be a number of 0 or more.';
     return null;
 }
 

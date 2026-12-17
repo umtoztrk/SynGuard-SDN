@@ -4,7 +4,7 @@ const jwt = require('jsonwebtoken');
 const { io } = require('socket.io-client');
 const { ADMIN, secret, startServer } = require('./helpers');
 
-const DETECTION = { src_ip: '10.0.0.4', status: 'DDoS (DROP)', probability: 0.97, detection_time: '5.1 ms' };
+const DETECTION = { src_ip: '10.0.0.4', status: 'DDoS (DROP)', probability: 0.97, detection_time: '5.1 ms', packets_per_second: 45000.4 };
 const USER = { username: 'operator', password: 'operator-password-1', role: 'user' };
 const open = [];
 
@@ -67,6 +67,8 @@ test('a logged-in user receives live alerts', async () => {
     assert.equal((await detect()).status, 200);
     const [traffic, , alert] = await events;
     assert.equal(traffic.status, 'DROP');
+    assert.equal(traffic.packetFlow, 45000, 'the measured value, not a generated one');
+    assert.equal(alert.detection_time, DETECTION.detection_time);
     assert.equal(alert.attacker_ip, DETECTION.src_ip);
 });
 
