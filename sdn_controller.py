@@ -13,9 +13,9 @@ import requests  # Used to send data to the AI API (FastAPI).
 # when the rule ends, it is detected and blocked again.
 BLOCK_SECONDS = 60
 
-# A flood has echoes: the server answers every packet, and if the attacker forged the address of
-# another host, that host rejects every answer. All of this looks like an attack. The fastest flow
-# of a conversation is blocked first, and the others get this long to fall silent by themselves.
+# If an attacker forges the address of another host, the server answers that host, and the host
+# rejects every answer. Both look like an attack. When the flood itself is found, such echoes get
+# this long to fall silent by themselves, so that the innocent host is not cut off.
 ECHO_SECONDS = 5
 
 # Ask a switch again if its counters did not arrive within this time.
@@ -53,8 +53,10 @@ class DDoSDetectionController(app_manager.OSKenApp):
         self.new_flow_stats = {}  # Per switch: the values of the answer now being evaluated.
         self.mac_to_port = {}  # Maps MAC addresses to their respective switch ports.
         self.sources = {}  # Per switch and MAC address: when counting started and the IP addresses used since.
-        self.attacks = {}  # Per pair of IP addresses: the flow that was blocked last, and when.
-        self.arriving_floods = {}  # Per pair of IP addresses: a new flow with a backlog, and since when.
+        # The flow that causes the traffic between a pair of IP addresses: when it was noticed first and
+        # last, and the flow. Found by the evaluation thread (attacks) or from a backlog (arriving_floods).
+        self.attacks = {}
+        self.arriving_floods = {}
         self.installed = {}  # Per switch and flow: when its rule was installed and the packets handled since.
         self.blocked_hosts = {}  # Per switch and MAC address: until when everything it sends is ignored.
         
@@ -143,11 +145,11 @@ class DDoSDetectionController(app_manager.OSKenApp):
         if out_port != ofproto.OFPP_FLOOD:
             # If it's an IPv4 (Internet) packet:
             if ipv4_pkt:
-                if self._is_backlog((dpid, src, ipv4_pkt.src, ipv4_pkt.dst)):
+                if self._is_backlog((dpid, src, dst, ipv4_pkt.src, ipv4_pkt.dst)):
                     return
-                # Match rule: Only packets from this Source IP to this Destination IP! The MAC address
-                # keeps a host that forges an address apart from the host it belongs to.
-                match = parser.OFPMatch(eth_type=0x0800, eth_src=src, ipv4_src=ipv4_pkt.src, ipv4_dst=ipv4_pkt.dst)
+                # Match rule: Only packets from this Source IP to this Destination IP! The MAC addresses
+                # tell which hosts are really talking, also if one of them forges an IP address.
+                match = parser.OFPMatch(eth_type=0x0800, eth_src=src, eth_dst=dst, ipv4_src=ipv4_pkt.src, ipv4_dst=ipv4_pkt.dst)
                 inst = [parser.OFPInstructionActions(ofproto.OFPIT_APPLY_ACTIONS, actions)]
                 
                 # Install Priority 1 rule. The switch will handle future packets itself 
@@ -180,12 +182,17 @@ class DDoSDetectionController(app_manager.OSKenApp):
             self._remember(self.arriving_floods, flow[1:], now)
         return True
 
-    # Notes a flow as the cause of the traffic in its conversation for the next ECHO_SECONDS.
+    # Notes a flow as the cause of the traffic between its two IP addresses.
     @staticmethod
     def _remember(causes, flow, now):
-        for pair in [pair for pair, (since, _) in list(causes.items()) if now - since >= ECHO_SECONDS]:
+        for pair in [pair for pair, (first, _, _) in list(causes.items()) if now - first >= BLOCK_SECONDS]:
             causes.pop(pair, None)
-        causes[frozenset(flow[1:])] = (now, flow)
+        pair = frozenset(flow[2:])
+        first, _, known = causes.get(pair, (now, now, flow))
+        # A different cause gets no new time. Otherwise cooperating attackers could take turns and
+        # have each other treated as echoes for ever.
+        if known == flow:
+            causes[pair] = (first, now, flow)
 
     # Returns True if the packet comes from a host that forges addresses, and blocks that host.
     def _uses_forged_addresses(self, datapath, mac, ip):
@@ -300,7 +307,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
             if stat.priority == FORWARD_PRIORITY and stat.match.get('eth_type') == 0x0800:
                 src_ip = stat.match.get('ipv4_src')
                 dst_ip = stat.match.get('ipv4_dst')
-                src_mac = stat.match.get('eth_src')
+                src_mac, dst_mac = stat.match.get('eth_src'), stat.match.get('eth_dst')
                 
                 # Skip if IP is missing.
                 if not src_ip or not dst_ip:
@@ -309,7 +316,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
                 # Every switch on the path counts the same flow separately, so the switch is part of
                 # the ID. Mixing their counters produced packet rates that never existed and got
                 # normal hosts blocked.
-                flow_id = f"{datapath.id}:{src_mac}:{src_ip}-{dst_ip}"  # Create flow ID (From A to B on this switch)
+                flow_id = f"{datapath.id}:{src_mac}-{dst_mac}:{src_ip}-{dst_ip}"  # Create flow ID (From A to B on this switch)
                 curr_bytes = stat.byte_count    # CURRENT Total Bytes
                 curr_pkts = stat.packet_count   # CURRENT Total Packets
                 # Age of the rule, measured by the switch together with the counters. Our own clock
@@ -344,7 +351,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
                 pkt_size_avg = delta_bytes / delta_pkts  # Average Packet Size
                 flow_iat_mean = delta_time / delta_pkts  # Inter-arrival time (Time between packets)
 
-                measured.append((flow_pkts_s, flow_id, (src_mac, src_ip, dst_ip), {
+                measured.append((flow_pkts_s, flow_id, (src_mac, dst_mac, src_ip, dst_ip), {
                     "Flow_Pkts_per_s": float(flow_pkts_s),
                     "Flow_Byts_per_s": float(flow_byts_s),
                     "Pkt_Size_Avg": float(pkt_size_avg),
@@ -356,16 +363,19 @@ class DDoSDetectionController(app_manager.OSKenApp):
             if not self._is_echo(flow):
                 self._ask_ai(datapath, flow_id, flow, features)
 
-    # Returns True if another flow of the same conversation is the cause of this traffic.
+    # Returns True if this traffic is only a reaction to a flood from a host that is not part of it.
     def _is_echo(self, flow):
+        src_mac, dst_mac = flow[:2]
         for causes in (self.attacks, self.arriving_floods):
-            since, cause = causes.get(frozenset(flow[1:]), (0, flow))
-            if cause != flow and time.monotonic() - since < ECHO_SECONDS:
+            _, last, cause = causes.get(frozenset(flow[2:]), (0, 0, flow))
+            # Traffic to or from the sender of the flood concerns only the attacker and its target.
+            # Blocking it hurts nobody else, and it may be the attack itself.
+            if cause[0] not in (src_mac, dst_mac) and time.monotonic() - last < ECHO_SECONDS:
                 return True
         return False
 
     def _ask_ai(self, datapath, flow_id, flow, features):
-        src_mac, src_ip, dst_ip = flow
+        src_mac, _, src_ip, dst_ip = flow
         # Prepare the JSON payload to send to the AI.
         payload = {"flow_id": flow_id, "src_ip": src_ip, "dst_ip": dst_ip, "features": features}
 

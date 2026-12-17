@@ -34,9 +34,10 @@ class FakeSwitch:
         return [m for m in self.sent if isinstance(m, ofproto_v1_3_parser.OFPFlowStatsRequest)]
 
 
-def flow(packets, age, src=4, size=54, priority=FORWARD_PRIORITY, mac=None):
-    """One flow counter from host h<src> to the server, as a switch reports it."""
-    match = {"eth_type": 0x0800, "eth_src": mac or MAC[src], "ipv4_src": f"10.0.0.{src}", "ipv4_dst": f"10.0.0.{SERVER}"}
+def flow(packets, age, src=4, dst=SERVER, size=54, priority=FORWARD_PRIORITY, mac=None):
+    """One flow counter from host h<src> to h<dst>, as a switch reports it. mac: the real sender."""
+    match = {"eth_type": 0x0800, "eth_src": mac or MAC[src], "eth_dst": MAC[dst],
+             "ipv4_src": f"10.0.0.{src}", "ipv4_dst": f"10.0.0.{dst}"}
     return SimpleNamespace(
         priority=priority, match=match, packet_count=packets, byte_count=packets * size,
         duration_sec=int(age), duration_nsec=int(age % 1 * 1e9),
@@ -178,9 +179,8 @@ class Blocking(ControllerTest):
 
         # h6 floods the server with the address of h1. The server answers h1, and h1 rejects that.
         def flows(second, packets=1):
-            server = flow(40000 * packets, second, src=SERVER)
-            server.match["ipv4_dst"] = "10.0.0.1"
-            return [server, flow(39000 * packets, second, src=1), flow(80000 * packets, second, src=1, mac=MAC[6])]
+            return [flow(40000 * packets, second, src=SERVER, dst=1), flow(39000 * packets, second, src=1),
+                    flow(80000 * packets, second, src=1, mac=MAC[6])]
 
         self.answer(self.switch, *flows(1))
         self.assertEqual([r.match["eth_src"] for r in self.switch.rules(BLOCK_PRIORITY)], [MAC[6]])
@@ -189,19 +189,44 @@ class Blocking(ControllerTest):
         # A flow that does not fall silent is an attack of its own
         monotonic.return_value += ECHO_SECONDS + 1
         self.answer(self.switch, *flows(2, 2)[:2])
-        self.assertEqual([r.match["eth_src"] for r in self.switch.rules(BLOCK_PRIORITY)], [MAC[6], MAC[SERVER]])
+        self.assertIn(MAC[SERVER], [r.match["eth_src"] for r in self.switch.rules(BLOCK_PRIORITY)])
 
     def test_echoes_are_recognised_before_the_switch_counts_the_attack_itself(self):
         self.decision = "drop"
         self.packet_in(self.switch, src=SERVER, dst=6)  # the switch learns where the server is
         for _ in range(MAX_WAITING_PACKETS + 5):
             self.packet_in(self.switch, src=6, ip="10.0.0.1")
-        answers = flow(40000, 1, src=SERVER)
-        answers.match["ipv4_dst"] = "10.0.0.1"
-        self.answer(self.switch, answers, flow(39000, 1, src=1))
+        self.answer(self.switch, flow(40000, 1, src=SERVER, dst=1), flow(39000, 1, src=1))
         self.assertEqual(self.switch.rules(BLOCK_PRIORITY), [])
         self.answer(self.switch, flow(80000, 2, src=1, mac=MAC[6]))
         self.assertEqual([r.match["eth_src"] for r in self.switch.rules(BLOCK_PRIORITY)], [MAC[6]])
+
+    def test_an_attack_is_blocked_at_once_even_if_the_answers_are_faster(self):
+        self.decision = "drop"
+        self.answer(self.switch, flow(100000, 1), flow(100050, 1, src=SERVER, dst=4))
+        self.assertIn(MAC[4], [r.match["eth_src"] for r in self.switch.rules(BLOCK_PRIORITY)])
+
+    def test_waiting_answers_do_not_hide_the_attack(self):
+        self.decision = "drop"
+        self.packet_in(self.switch, src=4, dst=3)  # the switch learns where the attacker is
+        for _ in range(MAX_WAITING_PACKETS + 5):
+            self.packet_in(self.switch, src=SERVER, dst=4)
+        self.answer(self.switch, flow(80000, 1))
+        self.assertEqual([r.match["eth_src"] for r in self.switch.rules(BLOCK_PRIORITY)], [MAC[4]])
+
+    def test_attackers_cannot_take_turns_to_be_treated_as_echoes(self):
+        self.decision = "drop"
+        with mock.patch.object(sdn_controller.time, "monotonic") as monotonic:
+            blocked_after = None
+            for second in range(1, 30):
+                monotonic.return_value = 1000.0 + second
+                # h6, h7 and h8 forge the address of h4 in turns, while h4 floods the server itself
+                helper = MAC[6 + second // 4 % 3]
+                self.answer(self.switch, flow(90000 * second, second, mac=helper), flow(80000 * second, second))
+                if MAC[4] in [r.match["eth_src"] for r in self.switch.rules(BLOCK_PRIORITY)]:
+                    blocked_after = second
+                    break
+        self.assertLessEqual(blocked_after, ECHO_SECONDS + 5)
 
     def test_the_attack_is_blocked_on_every_switch(self):
         self.decision = "drop"
@@ -214,7 +239,7 @@ class Blocking(ControllerTest):
         self.packet_in(self.switch, src=SERVER, dst=4)  # the switch learns where the server is
         self.packet_in(self.switch, src=4)
         (rule,) = self.switch.rules(FORWARD_PRIORITY)
-        self.assertEqual(rule.match["eth_src"], MAC[4])
+        self.assertEqual((rule.match["eth_src"], rule.match["eth_dst"]), (MAC[4], MAC[SERVER]))
         self.assertGreater(rule.idle_timeout, 0)
 
     def test_a_host_that_forges_many_addresses_is_blocked_completely(self):
