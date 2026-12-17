@@ -17,6 +17,17 @@ BLOCK_SECONDS = 60
 STATS_TIMEOUT_SECONDS = 10
 EVALUATING = float("inf")  # The counters have arrived, so there is nothing to wait for
 
+# Rules of finished connections are removed after this time. Otherwise every forged address
+# would leave one behind forever and slow down all later measurements.
+IDLE_SECONDS = 30
+
+# A host normally uses one address. If a network card (MAC address) sends from more than this
+# many addresses within SOURCE_WINDOW_SECONDS, the addresses are forged. The AI cannot see such
+# a flood, because every forged address is a new flow with a single packet.
+# A router behind a switch port would also look like this: raise the limit if you add one.
+MAX_SOURCES_PER_HOST = 10
+SOURCE_WINDOW_SECONDS = 10
+
 FORWARD_PRIORITY = 1
 BLOCK_PRIORITY = 100
 
@@ -31,6 +42,8 @@ class DDoSDetectionController(app_manager.OSKenApp):
         self.flow_stats = {}  # Per switch: previous counter values (packets/bytes/age) of each flow.
         self.new_flow_stats = {}  # Per switch: the values of the answer now being evaluated.
         self.mac_to_port = {}  # Maps MAC addresses to their respective switch ports.
+        self.sources = {}  # Per switch and MAC address: when counting started and the IP addresses used since.
+        self.blocked_hosts = {}  # Per switch and MAC address: until when everything it sends is ignored.
         
         # Waiting for the AI takes time. Doing that in the event handlers would hold up new
         # connections, and during a flood the controller fell more than a minute behind. The
@@ -101,6 +114,10 @@ class DDoSDetectionController(app_manager.OSKenApp):
         src = eth.src  # Source MAC address
         dpid = datapath.id  # Switch ID
         
+        ipv4_pkt = pkt.get_protocol(ipv4.ipv4)
+        if ipv4_pkt and self._uses_forged_addresses(datapath, src, ipv4_pkt.src):
+            return
+
         # Learning Phase: Record the port for this MAC address in the dictionary.
         self.mac_to_port.setdefault(dpid, {})
         self.mac_to_port[dpid][src] = in_port
@@ -111,16 +128,17 @@ class DDoSDetectionController(app_manager.OSKenApp):
 
         # If destination is found (not FLOOD), install an IP-based RULE on the switch!
         if out_port != ofproto.OFPP_FLOOD:
-            ipv4_pkt = pkt.get_protocol(ipv4.ipv4)
             # If it's an IPv4 (Internet) packet:
             if ipv4_pkt:
-                # Match rule: Only packets from this Source IP to this Destination IP!
-                match = parser.OFPMatch(eth_type=0x0800, ipv4_src=ipv4_pkt.src, ipv4_dst=ipv4_pkt.dst)
+                # Match rule: Only packets from this Source IP to this Destination IP! The MAC address
+                # keeps a host that forges an address apart from the host it belongs to.
+                match = parser.OFPMatch(eth_type=0x0800, eth_src=src, ipv4_src=ipv4_pkt.src, ipv4_dst=ipv4_pkt.dst)
                 inst = [parser.OFPInstructionActions(ofproto.OFPIT_APPLY_ACTIONS, actions)]
                 
                 # Install Priority 1 rule. The switch will handle future packets itself 
                 # and start COUNTING THEM IN THE BACKGROUND!
-                mod = parser.OFPFlowMod(datapath=datapath, priority=FORWARD_PRIORITY, match=match, instructions=inst)
+                mod = parser.OFPFlowMod(datapath=datapath, priority=FORWARD_PRIORITY, match=match, instructions=inst,
+                                        idle_timeout=IDLE_SECONDS)
                 datapath.send_msg(mod)
 
         # Physically forward this first packet to its target port.
@@ -129,6 +147,30 @@ class DDoSDetectionController(app_manager.OSKenApp):
             data = msg.data
         out = parser.OFPPacketOut(datapath=datapath, buffer_id=msg.buffer_id, in_port=in_port, actions=actions, data=data)
         datapath.send_msg(out)
+
+    # Returns True if the packet comes from a host that forges addresses, and blocks that host.
+    def _uses_forged_addresses(self, datapath, mac, ip):
+        host = (datapath.id, mac)
+        now = time.monotonic()
+        # Packets that were already waiting when the block was installed are dropped here, so that
+        # the controller is quickly ready for others again.
+        if now < self.blocked_hosts.get(host, 0):
+            return True
+
+        started, addresses = self.sources.get(host, (now, set()))
+        if now - started > SOURCE_WINDOW_SECONDS:
+            started, addresses = now, set()
+        addresses.add(ip)
+        self.sources[host] = (started, addresses)
+        if len(addresses) <= MAX_SOURCES_PER_HOST:
+            return False
+
+        del self.sources[host]
+        self.blocked_hosts[host] = now + BLOCK_SECONDS
+        parser = datapath.ofproto_parser
+        self._block(datapath, parser.OFPMatch(eth_type=0x0800, eth_src=mac))
+        print(f"[🛡️ DEFENSE] Host {mac} uses forged IP addresses and is BLOCKED for {BLOCK_SECONDS} seconds!")
+        return True
 
     # ==========================================
     # 4. STATISTICS REQUEST (RADAR) LOOP
@@ -158,12 +200,16 @@ class DDoSDetectionController(app_manager.OSKenApp):
     # Blocks one direction of one conversation, not everything the source sends. The replies of
     # the attacked server look like an attack too, so blocking its address would make the
     # server unreachable for everyone, which is exactly what the attacker wants.
-    def _block_flow(self, datapath, src_ip, dst_ip):
-        ofproto = datapath.ofproto
+    def _block_flow(self, datapath, src_mac, src_ip, dst_ip):
         parser = datapath.ofproto_parser
         
-        # Rule: Catch packets from this Source IP to this Destination IP.
-        match = parser.OFPMatch(eth_type=0x0800, ipv4_src=src_ip, ipv4_dst=dst_ip)
+        # Rule: Catch packets of this host from this Source IP to this Destination IP.
+        self._block(datapath, parser.OFPMatch(eth_type=0x0800, eth_src=src_mac, ipv4_src=src_ip, ipv4_dst=dst_ip))
+        print(f"[🛡️ DEFENSE] Attack from IP {src_ip} ({src_mac}) to {dst_ip} BLOCKED for {BLOCK_SECONDS} seconds!")
+
+    def _block(self, datapath, match):
+        ofproto = datapath.ofproto
+        parser = datapath.ofproto_parser
         # Action: EMPTY LIST ([]). In networking, no action means DROP the packet.
         inst = [parser.OFPInstructionActions(ofproto.OFPIT_APPLY_ACTIONS, [])]
         
@@ -171,7 +217,6 @@ class DDoSDetectionController(app_manager.OSKenApp):
         mod = parser.OFPFlowMod(datapath=datapath, priority=BLOCK_PRIORITY, match=match, instructions=inst,
                                 hard_timeout=BLOCK_SECONDS)
         datapath.send_msg(mod)
-        print(f"[🛡️ DEFENSE] Attack from IP {src_ip} to {dst_ip} BLOCKED for {BLOCK_SECONDS} seconds!")
 
     # ==========================================
     # 6. AI COMMUNICATION AND FEATURE EXTRACTION
@@ -209,6 +254,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
             if stat.priority == FORWARD_PRIORITY and stat.match.get('eth_type') == 0x0800:
                 src_ip = stat.match.get('ipv4_src')
                 dst_ip = stat.match.get('ipv4_dst')
+                src_mac = stat.match.get('eth_src')
                 
                 # Skip if IP is missing.
                 if not src_ip or not dst_ip:
@@ -217,7 +263,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
                 # Every switch on the path counts the same flow separately, so the switch is part of
                 # the ID. Mixing their counters produced packet rates that never existed and got
                 # normal hosts blocked.
-                flow_id = f"{datapath.id}:{src_ip}-{dst_ip}"  # Create flow ID (From A to B on this switch)
+                flow_id = f"{datapath.id}:{src_mac}:{src_ip}-{dst_ip}"  # Create flow ID (From A to B on this switch)
                 curr_bytes = stat.byte_count    # CURRENT Total Bytes
                 curr_pkts = stat.packet_count   # CURRENT Total Packets
                 # Age of the rule, measured by the switch together with the counters. Our own clock
@@ -274,7 +320,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
                         # If AI says "DROP" (detected DDoS)...
                         if data.get("action") == "drop":
                             # Call the Executioner for that flow immediately!
-                            self._block_flow(datapath, src_ip, dst_ip)
+                            self._block_flow(datapath, src_mac, src_ip, dst_ip)
                 except Exception as e:
                     print(f"[!] API Connection Error: {e}")
 
