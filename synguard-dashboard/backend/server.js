@@ -172,7 +172,7 @@ io.on('connection', (socket) => {
 function audit(req, action, { actor = req.user?.username, target } = {}) {
     dbRun(`INSERT INTO audit_log (timestamp, action, actor, target, address) VALUES (?, ?, ?, ?, ?)`,
         [new Date().toISOString(), action, actor, target, req.ip])
-        .catch((err) => console.error(`[-] Audit entry "${action}" could not be stored:`, err.message));
+        .catch((err) => console.error("[-] Audit entry could not be stored:", action, err.message));
 }
 
 // ==========================================
