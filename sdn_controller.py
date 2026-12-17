@@ -28,7 +28,8 @@ class DDoSDetectionController(app_manager.OSKenApp):
     def __init__(self, *args, **kwargs):
         super(DDoSDetectionController, self).__init__(*args, **kwargs)
         self.datapaths = {}  # Stores active switches (datapaths) connected to the network.
-        self.flow_stats = {}  # Stores previous counter values (packets/bytes/age) of each flow on each switch.
+        self.flow_stats = {}  # Per switch: previous counter values (packets/bytes/age) of each flow.
+        self.new_flow_stats = {}  # Per switch: the values of the answer now being evaluated.
         self.mac_to_port = {}  # Maps MAC addresses to their respective switch ports.
         
         # Waiting for the AI takes time. Doing that in the event handlers would hold up new
@@ -195,9 +196,13 @@ class DDoSDetectionController(app_manager.OSKenApp):
             except Exception as e:  # One bad answer must not end the detection
                 print(f"[!] Evaluation Error: {e}")
             if is_last_part:
+                # Only flows that still exist are kept, so forged addresses cannot fill the memory
+                self.flow_stats[datapath.id] = self.new_flow_stats.pop(datapath.id, {})
                 self.stats_requested.pop(datapath.id, None)
 
     def _evaluate_stats(self, datapath, stats):
+        previous = self.flow_stats.get(datapath.id, {})
+        current = self.new_flow_stats.setdefault(datapath.id, {})
         # For each flow counter coming from the switch:
         for stat in stats:
             # Only consider IPv4 forwarding rules. Block rules count dropped packets.
@@ -219,12 +224,18 @@ class DDoSDetectionController(app_manager.OSKenApp):
                 # would be wrong when replies have to wait in the queue during an attack.
                 curr_time = stat.duration_sec + stat.duration_nsec / 1e9
                 
+                # Save current values to memory so they become "old values" in the next second. Quiet
+                # flows too: otherwise the first second of an attack is averaged over the silence before.
+                current[flow_id] = (curr_bytes, curr_pkts, curr_time)
+
                 # Retrieve the data of this flow from ONE SECOND AGO.
-                prev_bytes, prev_pkts, prev_time = self.flow_stats.get(flow_id, (0, 0, 0))
-                if curr_time < prev_time or curr_pkts < prev_pkts:
+                prev_bytes, prev_pkts, prev_time = previous.get(flow_id, (0, 0, 0))
+                if curr_pkts < prev_pkts:
                     prev_bytes, prev_pkts, prev_time = 0, 0, 0  # The rule is new, its counters restarted
-                if prev_time == 0:
-                    prev_time = min(0, curr_time - 1)  # Count a rule younger than 1 second as a full second
+                if prev_time == 0 or curr_time < prev_time:
+                    # First measurement, or the rule was installed again: that restarts the age but not
+                    # the counters. Count a rule younger than 1 second as a full second.
+                    prev_time = min(0, curr_time - 1)
                 
                 # DELTA CALCULATION: How much traffic occurred in the last 1 second?
                 delta_bytes = curr_bytes - prev_bytes
@@ -240,9 +251,6 @@ class DDoSDetectionController(app_manager.OSKenApp):
                 flow_byts_s = delta_bytes / delta_time   # Bytes per second
                 pkt_size_avg = delta_bytes / delta_pkts  # Average Packet Size
                 flow_iat_mean = delta_time / delta_pkts  # Inter-arrival time (Time between packets)
-
-                # Save current values to memory so they become "old values" in the next second.
-                self.flow_stats[flow_id] = (curr_bytes, curr_pkts, curr_time)
 
                 # Prepare the JSON payload to send to the AI.
                 payload = {
