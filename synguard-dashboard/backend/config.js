@@ -29,20 +29,36 @@ function initialAdmin(env) {
     return { username, password };
 }
 
-function loadConfig(env = process.env) {
-    if ((env.CORS_ORIGIN || '').includes('*')) {
-        throw new ConfigError('CORS_ORIGIN must list exact origins such as http://localhost:5173, not "*".');
+function parsePort(value) {
+    const port = Number(value);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new ConfigError('PORT must be a number from 1 to 65535.');
+    return port;
+}
+
+// Browsers send the origin without a path or trailing slash. Anything else would never
+// match and lock the dashboard out, so it is reported here instead.
+function parseOrigins(value) {
+    const origins = value.split(',').map((o) => o.trim()).filter(Boolean);
+    const isOrigin = (o) => URL.canParse(o) && new URL(o).origin === o;
+    const wrong = origins.find((o) => !isOrigin(o));
+    if (wrong) {
+        throw new ConfigError(`CORS_ORIGIN must list exact origins such as http://localhost:5173 (no "*", path or trailing slash), got "${wrong}".`);
     }
-    // With one shared value, the AI service could sign admin tokens.
+    return origins;
+}
+
+function loadConfig(env = process.env) {
     const jwtSecret = requireSecret(env, 'JWT_SECRET');
     const serviceApiKey = requireSecret(env, 'SERVICE_API_KEY');
+    // With one shared value, the AI service could sign admin tokens.
     if (jwtSecret === serviceApiKey) throw new ConfigError('JWT_SECRET and SERVICE_API_KEY must be different.');
+
     return {
-        port: Number(env.PORT) || 3001,
+        port: parsePort(env.PORT || 3001),
         dbPath: env.DB_PATH || './db_data/synguard.db',
         jwtSecret,
         serviceApiKey,
-        corsOrigins: (env.CORS_ORIGIN || 'http://localhost:5173').split(',').map((o) => o.trim()).filter(Boolean),
+        corsOrigins: parseOrigins(env.CORS_ORIGIN || 'http://localhost:5173'),
     };
 }
 
