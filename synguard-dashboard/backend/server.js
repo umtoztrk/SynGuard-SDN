@@ -377,9 +377,12 @@ app.post('/api/users/change-password', requireAuth, passwordChangeLimit, async (
     res.status(200).json({ success: true, message: "Your password has been successfully changed!", token });
 });
 
-// Newest entries first. Only admins may see who did what.
+// Newest entries first, 200 at a time. For older ones add ?before=<id of the last entry>.
+// Only admins may see who did what.
 app.get('/api/audit-log', requireAuth, requireAdmin, async (req, res) => {
-    res.json(await dbAll(`SELECT * FROM audit_log ORDER BY id DESC LIMIT 200`));
+    const before = Number(req.query.before ?? Number.MAX_SAFE_INTEGER);
+    if (!Number.isInteger(before)) return fail(res, 400, "Invalid entry id.");
+    res.json(await dbAll(`SELECT * FROM audit_log WHERE id < ? ORDER BY id DESC LIMIT 200`, [before]));
 });
 
 // Last middleware: details go to the server log, the client gets only a short text.
