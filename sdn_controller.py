@@ -15,6 +15,7 @@ BLOCK_SECONDS = 60
 
 # Ask a switch again if its counters did not arrive within this time.
 STATS_TIMEOUT_SECONDS = 10
+EVALUATING = float("inf")  # The counters have arrived, so there is nothing to wait for
 
 FORWARD_PRIORITY = 1
 BLOCK_PRIORITY = 100
@@ -34,7 +35,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
         # connections, and during a flood the controller fell more than a minute behind. The
         # handlers only put the counters into this queue, and a separate thread evaluates them.
         self.stats_queue = hub.Queue()
-        self.stats_requested = {}  # When the counters now being fetched or evaluated were requested, per switch.
+        self.stats_requested = {}  # Per switch: when its counters were requested, or EVALUATING.
         self.ai_session = requests.Session()  # Reuses one connection to the AI API.
 
         # Starts the background threads to collect and evaluate intelligence upon controller startup.
@@ -138,7 +139,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
             for dp in list(self.datapaths.values()):
                 # Nothing new is requested while the last answer is still being evaluated, so the
                 # queue cannot grow. A busy system measures less often instead of falling behind.
-                if time.monotonic() - self.stats_requested.get(dp.id, 0) > STATS_TIMEOUT_SECONDS:
+                if time.monotonic() - self.stats_requested.get(dp.id, -EVALUATING) > STATS_TIMEOUT_SECONDS:
                     self.stats_requested[dp.id] = time.monotonic()
                     self._request_stats(dp)  # Request counter data.
             hub.sleep(1)  # Sleep for 1 second and ask again (Provides 1-second interval data flow).
@@ -175,16 +176,22 @@ class DDoSDetectionController(app_manager.OSKenApp):
     # ==========================================
     @set_ev_cls(ofp_event.EventOFPFlowStatsReply, MAIN_DISPATCHER)
     def _flow_stats_reply_handler(self, ev):
-        self.stats_queue.put((ev.msg.datapath, ev.msg.body))
+        msg = ev.msg
+        # A switch with many rules splits its answer into several messages
+        is_last_part = not msg.flags & msg.datapath.ofproto.OFPMPF_REPLY_MORE
+        self.stats_requested[msg.datapath.id] = EVALUATING
+        self.stats_queue.put((msg.datapath, msg.body, is_last_part))
 
     def _evaluate_loop(self):
         while True:
-            datapath, stats = self.stats_queue.get()
+            datapath, stats, is_last_part = self.stats_queue.get()
+            if self.datapaths.get(datapath.id) is not datapath:
+                continue  # Left over from a connection that has ended
             try:
                 self._evaluate_stats(datapath, stats)
             except Exception as e:  # One bad answer must not end the detection
                 print(f"[!] Evaluation Error: {e}")
-            finally:
+            if is_last_part:
                 self.stats_requested.pop(datapath.id, None)
 
     def _evaluate_stats(self, datapath, stats):
