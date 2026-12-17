@@ -1,18 +1,18 @@
-# Temel imaj olarak hafif bir Python 3.10 sürümü kullanıyoruz
-FROM python:3.10-slim
+FROM python:3.12-slim
 
-# Çalışma dizinini belirliyoruz
 WORKDIR /app
 
-# Sadece requirements dosyasını kopyalayıp bağımlılıkları kuruyoruz
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# constraints.txt pins every package to the versions this image was tested with
+COPY requirements.txt constraints.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt
 
-# Tüm kodları konteynerin içine kopyalıyoruz
-COPY . .
+# Copy only what the API needs, so nothing else can end up in the image by accident
+COPY api_server_xgboost.py xgboost_model.json ./
 
-# FastAPI'nin dışarıya açılacağı portu belirtiyoruz
+RUN useradd --no-create-home --shell /usr/sbin/nologin app
+USER app
+
 EXPOSE 8000
 
-# Yapay Zeka API'sini başlatan komut
+# Start the AI API
 CMD ["uvicorn", "api_server_xgboost:app", "--host", "0.0.0.0", "--port", "8000"]
