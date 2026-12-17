@@ -2,6 +2,8 @@ node_modules/
 db_data/
 *.db
 .env
+.env.*
+!.env.example
 __pycache__/
 *.swo
 *.swp
