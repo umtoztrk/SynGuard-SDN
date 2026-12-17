@@ -189,7 +189,7 @@ Severity reflects the effect on this application. "Manual" means found by readin
   nothing is a flood.
 - **Evidence:** [Before](before/mininet-basic.txt) and [after](after/mininet-basic.txt) with the same scenario, controller
   tests. In two runs of the final version only the attackers' conversations were blocked, and no other host
-  lost the server at any time. Ten ordinary floods were blocked within 2.7 seconds. Four downloads at full
+  lost the server at any time. Ten ordinary floods were blocked after 1.2 to 3.1 seconds. Four downloads at full
   speed, 160 parallel connections and 500 pings per second were not blocked.
 
 ### 26. One flood from forged addresses ends the detection on a switch (High)
