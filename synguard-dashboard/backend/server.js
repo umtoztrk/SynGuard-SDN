@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const express = require('express');
 const cors = require('cors');
+const helmet = require('helmet');
 const http = require('http');
 const { Server } = require('socket.io');
 const sqlite3 = require('sqlite3').verbose();
@@ -26,6 +27,7 @@ try {
 
 const app = express();
 
+app.use(helmet());
 app.use(cors({ origin: config.corsOrigins }));
 app.use(express.json());
 
@@ -54,6 +56,9 @@ const dbGet = (sql, params = []) => new Promise((resolve, reject) => {
     db.get(sql, params, (err, row) => (err ? reject(err) : resolve(row)));
 });
 
+const dbAll = (sql, params = []) => new Promise((resolve, reject) => {
+    db.all(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
+});
 const dbRun = (sql, params = []) => new Promise((resolve, reject) => {
     db.run(sql, params, function (err) { return err ? reject(err) : resolve(this); });
 });
@@ -181,12 +186,9 @@ app.post('/api/auth/login', loginLimits, loginHandler);
 // ==========================================
 // 3. PERSISTENT INCIDENT LOGS API
 // ==========================================
-app.get('/api/incidents', requireAuth, (req, res) => {
+app.get('/api/incidents', requireAuth, async (req, res) => {
     // Newest attacks on top (ORDER BY timestamp DESC)
-    db.all(`SELECT * FROM incidents ORDER BY timestamp DESC LIMIT 100`, [], (err, rows) => {
-        if (err) res.status(500).json({ error: err.message });
-        else res.json(rows);
-    });
+    res.json(await dbAll(`SELECT * FROM incidents ORDER BY timestamp DESC LIMIT 100`));
 });
 
 // ==========================================
@@ -258,11 +260,8 @@ app.get('/api/users/me', requireAuth, (req, res) => {
     res.json({ id, username, role, created_at });
 });
 
-app.get('/api/users', requireAuth, requireAdmin, (req, res) => {
-    db.all(`SELECT id, username, role, created_at FROM users`, [], (err, rows) => {
-        if (err) res.status(500).json({ error: err.message });
-        else res.json(rows);
-    });
+app.get('/api/users', requireAuth, requireAdmin, async (req, res) => {
+    res.json(await dbAll(`SELECT id, username, role, created_at FROM users`));
 });
 
 app.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
@@ -317,6 +316,14 @@ app.post('/api/users/change-password', requireAuth, passwordChangeLimit, async (
 
     await dbRun(`UPDATE users SET password = ? WHERE id = ?`, [await bcrypt.hash(newPassword, 10), req.user.id]);
     res.status(200).json({ success: true, message: "Your password has been successfully changed!" });
+});
+
+// Last middleware: details go to the server log, the client gets only a short text.
+app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    const status = err.status >= 400 && err.status < 500 ? err.status : 500;
+    if (status === 500) console.error("[-] Unexpected error:", err);
+    fail(res, status, status === 500 ? "Internal server error." : "Invalid request.");
 });
 
 function startServer() {
