@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const sqlite3 = require('sqlite3');
 
 const SERVER = path.join(__dirname, '..', 'server.js');
 const ADMIN = { username: 'root', password: crypto.randomBytes(12).toString('hex') };
@@ -20,10 +21,11 @@ const freePort = () => new Promise((resolve) => {
 
 function spawnServer(env) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'synguard-test-'));
+    const dbPath = env.DB_PATH || path.join(dir, 'test.db');
     const child = spawn(process.execPath, [SERVER], {
         // Nothing is inherited except PATH and friends, so a developer's own secrets cannot
         // make a "missing variable" test pass or fail by accident.
-        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, DB_PATH: path.join(dir, 'test.db'), ...env },
+        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...env, DB_PATH: dbPath },
     });
     const output = [];
     child.stdout.on('data', (d) => output.push(d));
@@ -32,7 +34,7 @@ function spawnServer(env) {
         fs.rmSync(dir, { recursive: true, force: true });
         return code;
     });
-    return { child, exited, log: () => Buffer.concat(output).toString() };
+    return { child, exited, dbPath, log: () => Buffer.concat(output).toString() };
 }
 
 // For startup tests: resolves with the exit code and everything the server printed.
@@ -54,7 +56,7 @@ async function startServer(env = {}) {
         ADMIN_PASSWORD: ADMIN.password,
         ...env,
     };
-    const { child, exited, log } = spawnServer(settings);
+    const { child, exited, dbPath, log } = spawnServer(settings);
     const url = `http://127.0.0.1:${port}`;
 
     for (let i = 0; ; i += 1) {
@@ -85,6 +87,13 @@ async function startServer(env = {}) {
         url, log, request, login,
         jwtSecret: settings.JWT_SECRET,
         serviceKey: settings.SERVICE_API_KEY,
+        // Holds an exclusive lock on the database while fn runs, so every query fails.
+        withLockedDatabase: async (fn) => {
+            const db = new sqlite3.Database(dbPath);
+            const run = (sql) => new Promise((resolve, reject) => db.run(sql, (err) => (err ? reject(err) : resolve())));
+            await run('BEGIN EXCLUSIVE');
+            try { return await fn(); } finally { await run('COMMIT'); await new Promise((resolve) => db.close(resolve)); }
+        },
         isRunning: () => child.exitCode === null,
         tokenFor: async (credentials) => (await login(credentials)).json.token,
         stop: () => { child.kill(); return exited; },

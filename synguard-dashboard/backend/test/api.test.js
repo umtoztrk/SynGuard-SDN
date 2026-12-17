@@ -1,4 +1,4 @@
-const { test, before, after, describe } = require('node:test');
+const { test, before, after, beforeEach, afterEach, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const jwt = require('jsonwebtoken');
 const { ADMIN, secret, startServer } = require('./helpers');
@@ -150,7 +150,7 @@ describe('service key on /api/traffic-log', () => {
 
     test('malformed detections are rejected even with the right key', async () => {
         const headers = { 'X-Service-Key': server.serviceKey };
-        for (const change of [{ src_ip: 'not-an-ip' }, { status: undefined }, { probability: 5 }, { probability: '1' }, { detection_time: {} }]) {
+        for (const change of [{ src_ip: 'not-an-ip' }, { src_ip: 'fe80::1' }, { src_ip: `fe80::1%${'a'.repeat(1000)}` }, { status: undefined }, { probability: 5 }, { probability: '1' }, { detection_time: {} }]) {
             assert.equal((await post(headers, { ...DETECTION, ...change })).status, 400, JSON.stringify(change));
         }
     });
@@ -175,6 +175,11 @@ describe('input validation', () => {
         assert.ok(server.isRunning());
     });
 
+    test('very long login fields are rejected', async () => {
+        assert.equal((await server.login({ username: 'x'.repeat(257), password: 'x' })).status, 400);
+        assert.equal((await server.login({ username: 'x', password: 'x'.repeat(1025) })).status, 400);
+    });
+
     test('errors do not reveal file paths', async () => {
         const res = await fetch(`${server.url}/api/login`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{broken',
@@ -183,10 +188,45 @@ describe('input validation', () => {
         assert.doesNotMatch(await res.text(), /node_modules|\.js/);
     });
 
+    test('an internal error is answered without details and logged on the server', async () => {
+        const res = await server.withLockedDatabase(() => server.request('GET', '/api/incidents', { token: adminToken }));
+        assert.deepEqual([res.status, res.json.error], [500, 'Internal server error.']);
+        assert.doesNotMatch(res.text, /SQLITE/);
+        assert.match(server.log(), /SQLITE_BUSY/);
+    });
+
+    test('security headers are set', async () => {
+        const { headers } = await server.request('GET', '/');
+        assert.equal(headers.get('x-content-type-options'), 'nosniff');
+        assert.ok(headers.get('content-security-policy'));
+        assert.equal(headers.get('x-powered-by'), null);
+    });
+
     test('login gives the same answer for unknown users and wrong passwords', async () => {
         const unknown = await server.login({ username: 'nobody', password: 'wrong-password' });
         const wrong = await server.login({ username: ADMIN.username, password: 'wrong-password' });
         assert.deepEqual([unknown.status, unknown.text], [wrong.status, wrong.text]);
+    });
+
+    test('login does the same work for unknown users, so timing does not reveal them', async () => {
+        const own = await startServer();
+        try {
+            const median = async (username) => {
+                const times = [];
+                for (let i = 0; i < 5; i += 1) {
+                    const start = performance.now();
+                    await own.login({ username, password: 'wrong-password' });
+                    times.push(performance.now() - start);
+                }
+                return times.sort((a, b) => a - b)[2];
+            };
+            const known = await median(ADMIN.username);
+            const unknown = await median('nobody');
+            // Without the extra bcrypt call "unknown" takes only a few percent of "known".
+            assert.ok(unknown > known * 0.4, `known ${known.toFixed(1)} ms, unknown ${unknown.toFixed(1)} ms`);
+        } finally {
+            await own.stop();
+        }
     });
 });
 
@@ -196,23 +236,55 @@ describe('CORS', () => {
 
     test('only the dashboard origin is allowed', async () => {
         assert.equal(await originHeader('http://localhost:5173'), 'http://localhost:5173');
+        assert.equal(await originHeader('http://127.0.0.1:5173'), 'http://127.0.0.1:5173');
         assert.equal(await originHeader('https://evil.example'), null);
     });
 });
 
 describe('rate limiting', () => {
+    let own;
+    beforeEach(async () => { own = await startServer(); });
+    afterEach(() => own.stop());
+
     test('the 11th failed login is blocked, on every login route, for that account only', async () => {
-        const own = await startServer();
-        try {
-            for (let i = 0; i < 10; i += 1) {
-                assert.equal((await own.login({ username: ADMIN.username, password: `guess-${i}` })).status, 401);
-            }
-            for (const route of ['/api/login', '/api/admin/login', '/api/auth/login']) {
-                assert.equal((await own.request('POST', route, { body: ADMIN })).status, 429, route);
-            }
-            assert.equal((await own.login({ username: 'someone-else', password: 'x' })).status, 401);
-        } finally {
-            await own.stop();
+        for (let i = 0; i < 10; i += 1) {
+            assert.equal((await own.login({ username: ADMIN.username, password: `guess-${i}` })).status, 401);
         }
+        for (const route of ['/api/login', '/api/admin/login', '/api/auth/login']) {
+            assert.equal((await own.request('POST', route, { body: ADMIN })).status, 429, route);
+        }
+        assert.equal((await own.login({ username: 'someone-else', password: 'x' })).status, 401);
+    });
+
+    test('one address cannot try a password on more than 50 accounts', async () => {
+        const tries = Array.from({ length: 50 }, (_, i) => own.login({ username: `account-${i}`, password: 'Summer2026!' }));
+        assert.ok((await Promise.all(tries)).every((r) => r.status === 401));
+        assert.equal((await own.login({ username: 'account-51', password: 'Summer2026!' })).status, 429);
+    });
+
+    test('successful logins are not limited', async () => {
+        for (let i = 0; i < 12; i += 1) assert.equal((await own.login(ADMIN)).status, 200);
+    });
+
+    test('requests that are not a login attempt cannot lock anyone out', async () => {
+        // The first kind can be sent by any website the user visits (no CORS preflight).
+        const junk = [
+            { headers: { 'Content-Type': 'text/plain' }, body: 'x' },
+            { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: [ADMIN.username], password: 'x' }) },
+            { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: ADMIN.username }) },
+        ];
+        for (let i = 0; i < 60; i += 1) {
+            assert.equal((await fetch(`${own.url}/api/login`, { method: 'POST', ...junk[i % junk.length] })).status, 400);
+        }
+        assert.equal((await own.login(ADMIN)).status, 200);
+    });
+
+    test('guessing the current password through password change is limited', async () => {
+        const token = await own.tokenFor(ADMIN);
+        const change = (oldPassword) => own.request('POST', '/api/users/change-password', {
+            token, body: { oldPassword, newPassword: 'another-long-password' },
+        });
+        for (let i = 0; i < 10; i += 1) assert.equal((await change(`guess-${i}`)).status, 400);
+        assert.equal((await change(ADMIN.password)).status, 429);
     });
 });

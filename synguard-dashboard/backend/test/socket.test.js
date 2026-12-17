@@ -48,6 +48,19 @@ test('other websites are refused even with a valid token', async () => {
     }
 });
 
+test('the CORS header of the socket endpoint names the dashboard, not every website', async () => {
+    const handshake = (Origin) => fetch(`${server.url}/socket.io/?EIO=4&transport=polling`, { headers: { Origin } });
+    const allowed = await handshake('http://localhost:5173');
+    assert.equal(allowed.headers.get('access-control-allow-origin'), 'http://localhost:5173');
+    assert.equal((await handshake('https://evil.example')).status, 403);
+});
+
+test('a database problem during the handshake is reported without details', async () => {
+    const { error } = await server.withLockedDatabase(() => connect(adminToken));
+    assert.equal(error, 'unavailable');
+    assert.ok((await connect(adminToken)).socket, 'connecting again works');
+});
+
 test('a logged-in user receives live alerts', async () => {
     const { socket } = await connect(adminToken);
     const events = Promise.all(['traffic-update', 'terminal-event', 'xai-alert'].map((name) => next(socket, name)));

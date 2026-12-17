@@ -1,5 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const bcrypt = require('bcrypt');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const sqlite3 = require('sqlite3');
 const { ADMIN, secret, runUntilExit, startServer } = require('./helpers');
 
 const valid = () => ({
@@ -31,8 +36,53 @@ test('refuses an empty database without ADMIN_USERNAME and ADMIN_PASSWORD', () =
 test('refuses admin123 as the first admin password', () =>
     refusesToStart({ ...valid(), ADMIN_PASSWORD: 'admin123' }, /at least 12 characters/));
 
-test('refuses to open CORS to every website', () =>
-    refusesToStart({ ...valid(), CORS_ORIGIN: '*' }, /CORS_ORIGIN must list exact origins/));
+test('refuses CORS origins that are too wide or can never match', async () => {
+    for (const CORS_ORIGIN of ['*', 'http://localhost:5173/', 'localhost:5173', 'null']) {
+        await refusesToStart({ ...valid(), CORS_ORIGIN }, /CORS_ORIGIN must list exact origins/);
+    }
+});
+
+test('refuses the same value for both secrets', () => {
+    const shared = secret();
+    return refusesToStart({ ...valid(), JWT_SECRET: shared, SERVICE_API_KEY: shared }, /must be different/);
+});
+
+test('refuses an invalid port', () =>
+    refusesToStart({ ...valid(), PORT: '39x' }, /PORT must be a number/));
+
+test('fails with an error code when the database cannot be opened', () =>
+    refusesToStart({ ...valid(), DB_PATH: path.join(os.tmpdir(), 'synguard-no-such-folder', 'x.db') }, /Cannot open the database/));
+
+test('warns about an old database that still has admin123', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'synguard-old-db-'));
+    const DB_PATH = path.join(dir, 'old.db');
+    const db = new sqlite3.Database(DB_PATH);
+    const hash = await bcrypt.hash('admin123', 4);
+    await new Promise((resolve, reject) => db.exec(
+        `CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE, password TEXT, role TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP);
+         INSERT INTO users (username, password, role) VALUES ('admin', '${hash}', 'admin');`,
+        (err) => (err ? reject(err) : resolve()),
+    ));
+    await new Promise((resolve) => db.close(resolve));
+
+    const server = await startServer({ DB_PATH });
+    try {
+        assert.match(server.log(), /\[SECURITY\] Admin "admin" still uses the default password/);
+        const token = await server.tokenFor({ username: 'admin', password: 'admin123' });
+        const body = { oldPassword: 'admin123', newPassword: 'a-much-better-password' };
+        assert.equal((await server.request('POST', '/api/users/change-password', { token, body })).status, 200);
+    } finally {
+        await server.stop();
+    }
+
+    const restarted = await startServer({ DB_PATH });
+    try {
+        assert.doesNotMatch(restarted.log(), /\[SECURITY\]/);
+    } finally {
+        await restarted.stop();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
 
 test('creates the first admin without printing the password', async () => {
     const server = await startServer();
@@ -40,6 +90,7 @@ test('creates the first admin without printing the password', async () => {
         assert.equal((await server.login(ADMIN)).json.role, 'admin');
         assert.equal((await server.login({ username: 'admin', password: 'admin123' })).status, 401);
         assert.ok(!server.log().includes(ADMIN.password));
+        assert.doesNotMatch(server.log(), /\[SECURITY\]/);
     } finally {
         await server.stop();
     }
