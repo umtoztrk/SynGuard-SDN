@@ -5,12 +5,16 @@ from os_ken.controller.handler import MAIN_DISPATCHER, DEAD_DISPATCHER, CONFIG_D
 from os_ken.ofproto import ofproto_v1_3  # Indicates we will use OpenFlow 1.3 protocol.
 from os_ken.lib.packet import packet, ethernet, ipv4  # Used to open and read network packets (Ethernet, IP).
 from os_ken.lib import hub  # Used to run infinite loops (threads) in the background.
+import time  # Used to notice when a switch does not answer.
 import requests  # Used to send data to the AI API (FastAPI).
 
 # How long an attack stays blocked. Source addresses can be forged, so a permanent rule
 # would let an attacker cut off an innocent host for good. If the attack is still running
 # when the rule ends, it is detected and blocked again.
 BLOCK_SECONDS = 60
+
+# Ask a switch again if its counters did not arrive within this time.
+STATS_TIMEOUT_SECONDS = 10
 
 FORWARD_PRIORITY = 1
 BLOCK_PRIORITY = 100
@@ -26,8 +30,16 @@ class DDoSDetectionController(app_manager.OSKenApp):
         self.flow_stats = {}  # Stores previous counter values (packets/bytes/age) of each flow on each switch.
         self.mac_to_port = {}  # Maps MAC addresses to their respective switch ports.
         
-        # Starts the background monitoring thread to collect intelligence upon controller startup.
+        # Waiting for the AI takes time. Doing that in the event handlers would hold up new
+        # connections, and during a flood the controller fell more than a minute behind. The
+        # handlers only put the counters into this queue, and a separate thread evaluates them.
+        self.stats_queue = hub.Queue()
+        self.stats_requested = {}  # When the counters now being fetched or evaluated were requested, per switch.
+        self.ai_session = requests.Session()  # Reuses one connection to the AI API.
+
+        # Starts the background threads to collect and evaluate intelligence upon controller startup.
         self.monitor_thread = hub.spawn(self._monitor)
+        self.evaluation_thread = hub.spawn(self._evaluate_loop)
 
     # ==========================================
     # 1. INITIAL SWITCH CONNECTION (TABLE-MISS)
@@ -60,6 +72,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
         elif ev.state == DEAD_DISPATCHER:
             if datapath.id in self.datapaths:
                 del self.datapaths[datapath.id]
+            self.stats_requested.pop(datapath.id, None)
 
     # ==========================================
     # 3. INCOMING PACKET HANDLER (LEARNING AND RULE WRITING)
@@ -121,7 +134,11 @@ class DDoSDetectionController(app_manager.OSKenApp):
             # For each active switch in the network...
             # (a copy, because switches connect and disconnect in another thread meanwhile)
             for dp in list(self.datapaths.values()):
-                self._request_stats(dp)  # Request counter data.
+                # Nothing new is requested while the last answer is still being evaluated, so the
+                # queue cannot grow. A busy system measures less often instead of falling behind.
+                if time.monotonic() - self.stats_requested.get(dp.id, 0) > STATS_TIMEOUT_SECONDS:
+                    self.stats_requested[dp.id] = time.monotonic()
+                    self._request_stats(dp)  # Request counter data.
             hub.sleep(1)  # Sleep for 1 second and ask again (Provides 1-second interval data flow).
 
     # Function requesting Flow statistics from the switch.
@@ -156,10 +173,21 @@ class DDoSDetectionController(app_manager.OSKenApp):
     # ==========================================
     @set_ev_cls(ofp_event.EventOFPFlowStatsReply, MAIN_DISPATCHER)
     def _flow_stats_reply_handler(self, ev):
-        datapath = ev.msg.datapath
-        
+        self.stats_queue.put((ev.msg.datapath, ev.msg.body))
+
+    def _evaluate_loop(self):
+        while True:
+            datapath, stats = self.stats_queue.get()
+            try:
+                self._evaluate_stats(datapath, stats)
+            except Exception as e:  # One bad answer must not end the detection
+                print(f"[!] Evaluation Error: {e}")
+            finally:
+                self.stats_requested.pop(datapath.id, None)
+
+    def _evaluate_stats(self, datapath, stats):
         # For each flow counter coming from the switch:
-        for stat in ev.msg.body:
+        for stat in stats:
             # Only consider IPv4 forwarding rules. Block rules count dropped packets.
             if stat.priority == FORWARD_PRIORITY and stat.match.get('eth_type') == 0x0800:
                 src_ip = stat.match.get('ipv4_src')
@@ -220,7 +248,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
                 # SEND TO API!
                 try:
                     # Query the Python FastAPI AI running on port 8000.
-                    response = requests.post("http://127.0.0.1:8000/predict", json=payload, timeout=2)
+                    response = self.ai_session.post("http://127.0.0.1:8000/predict", json=payload, timeout=2)
                     if response.status_code == 200:
                         data = response.json()
                         # If AI says "DROP" (detected DDoS)...
