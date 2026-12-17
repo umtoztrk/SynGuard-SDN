@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { UserPlus, Trash2, ShieldCheck, User as UserIcon, AlertCircle, CheckCircle2, Key, X } from 'lucide-react';
+import { apiFetch } from '../../api';
 
 export default function UserManagement() {
   const [users, setUsers] = useState([]);
@@ -17,16 +18,13 @@ export default function UserManagement() {
 
   const [feedback, setFeedback] = useState(null);
 
-  // GETTING THE LOGGED-IN USER'S INFO (If not in localStorage, assume admin)
-  const token = localStorage.getItem('token');
-  const currentUserRole = localStorage.getItem('role') || 'admin';
+  // Only decides what to show. The server checks the role from the token on every request.
+  const currentUserRole = localStorage.getItem('role') || 'user';
   const currentUsername = localStorage.getItem('username') || '';
 
   const fetchUsers = useCallback(async () => {
     try {
-      const res = await fetch('http://localhost:3001/api/users', {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
+      const res = await apiFetch('/api/users');
       if (res.ok) {
         const data = await res.json();
         setUsers(data);
@@ -34,7 +32,7 @@ export default function UserManagement() {
     } catch (err) {
       console.error('Failed to fetch users', err);
     }
-  }, [token]);
+  }, []);
 
   useEffect(() => {
     fetchUsers();
@@ -49,9 +47,8 @@ export default function UserManagement() {
     }
     setLoading(true);
     try {
-      const res = await fetch('http://localhost:3001/api/users', {
+      const res = await apiFetch('/api/users', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
         body: JSON.stringify({ username: username.trim(), password, role })
       });
       const data = await res.json();
@@ -75,10 +72,7 @@ export default function UserManagement() {
   const handleDeleteUser = async (id, uname) => {
     if (!window.confirm(`Are you sure you want to delete the user "${uname}"?`)) return;
     try {
-      const res = await fetch(`http://localhost:3001/api/users/${id}`, {
-        method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
+      const res = await apiFetch(`/api/users/${id}`, { method: 'DELETE' });
       const data = await res.json();
       if (res.ok) {
         setFeedback({ type: 'success', message: data.message || `"${uname}" has been deleted.` });
@@ -111,9 +105,8 @@ export default function UserManagement() {
 
     setPwdLoading(true);
     try {
-      const res = await fetch('http://localhost:3001/api/users/change-password', {
+      const res = await apiFetch('/api/users/change-password', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
         body: JSON.stringify({
           username: pwdData.username,
           oldPassword: pwdData.oldPassword,

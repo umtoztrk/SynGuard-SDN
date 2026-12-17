@@ -8,6 +8,7 @@ import AttackGaugeWidget from './dashboard/AttackGaugeWidget';
 import IncidentTable from './dashboard/IncidentTable';
 import LiveTerminal from './dashboard/LiveTerminal';
 import UserManagement from './dashboard/UserManagement';
+import { API_URL, clearSession, endSession, getToken } from '../api';
 
 export default function Dashboard() {
   const [socket, setSocket] = useState(null);
@@ -21,8 +22,17 @@ export default function Dashboard() {
   const currentUsername = localStorage.getItem('username') || 'User';
 
   useEffect(() => {
-    const newSocket = io('http://localhost:3001');
+    const newSocket = io(API_URL, { auth: { token: getToken() } });
     setSocket(newSocket);
+
+    // Only an explicit rejection ends the session; a network error keeps retrying.
+    newSocket.on('connect_error', (err) => {
+      if (err.message === 'unauthorized') endSession();
+    });
+    // The server closes the socket itself when the token expires or the account is deleted.
+    newSocket.on('disconnect', (reason) => {
+      if (reason === 'io server disconnect') endSession();
+    });
 
     newSocket.on('traffic-update', (data) => {
       setTrafficData(prev => {
@@ -49,9 +59,7 @@ export default function Dashboard() {
   }, []);
 
   const handleLogout = () => {
-    localStorage.removeItem('token');
-    localStorage.removeItem('username');
-    localStorage.removeItem('role');
+    clearSession();
     navigate('/login');
   };
 
