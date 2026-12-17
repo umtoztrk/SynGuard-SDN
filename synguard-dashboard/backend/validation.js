@@ -31,7 +31,8 @@ function checkCredentials({ username, password }) {
 }
 
 function checkTrafficLog({ src_ip, status, probability, detection_time }) {
-    if (typeof src_ip !== 'string' || !net.isIP(src_ip)) return 'src_ip must be an IP address.';
+    // IPv4 only, like the controller. IPv6 would allow free text of any length after a "%".
+    if (typeof src_ip !== 'string' || !net.isIPv4(src_ip)) return 'src_ip must be an IPv4 address.';
     if (!isText(status, 64)) return 'status is required.';
     if (typeof probability !== 'number' || !(probability >= 0 && probability <= 1)) {
         return 'probability must be a number between 0 and 1.';

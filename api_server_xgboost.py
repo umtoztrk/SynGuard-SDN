@@ -1,5 +1,6 @@
 from fastapi import FastAPI
-from pydantic import BaseModel, Field, IPvAnyAddress
+from ipaddress import IPv4Address
+from pydantic import BaseModel, Field
 import pandas as pd
 import xgboost as xgb
 import os
@@ -29,11 +30,12 @@ class FeatureSet(BaseModel):
     Flow_IAT_Mean: float = Field(ge=0, allow_inf_nan=False)
 
 # The addresses are printed to the terminal and forwarded to the dashboard, so free
-# text (for example terminal escape codes) must not get through.
+# text (for example terminal escape codes) must not get through. IPv4 only, like the
+# controller: an IPv6 address may carry any text after a "%" (the zone ID).
 class Payload(BaseModel):
     flow_id: str = Field(max_length=100)
-    src_ip: IPvAnyAddress
-    dst_ip: IPvAnyAddress
+    src_ip: IPv4Address
+    dst_ip: IPv4Address
     features: FeatureSet
 
 # --- FUNCTION TO SEND LIVE DATA TO DASHBOARD ---
