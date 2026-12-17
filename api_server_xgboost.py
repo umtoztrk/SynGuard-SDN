@@ -16,6 +16,10 @@ SERVICE_API_KEY = os.environ.get("SERVICE_API_KEY")
 if not SERVICE_API_KEY:
     raise RuntimeError("SERVICE_API_KEY is not set. Use the same value as the Node.js backend, see .env.example")
 
+# Below this rate nothing can be a flood. The model is not reliable there: it rates single
+# empty packets (less than one per second) as an attack, which got normal hosts blocked.
+MIN_FLOOD_PKTS_PER_S = 10
+
 print("\n" + "="*50)
 print("[*] Loading XGBoost AI Engine...")
 model = xgb.XGBClassifier()
@@ -85,6 +89,9 @@ async def predict(data: Payload):
         prob = float(model.predict_proba(vector_df)[0][1])
     except:
         prob = 1.0 if prediction == 1 else 0.0
+
+    if f.Flow_Pkts_per_s < MIN_FLOOD_PKTS_PER_S:
+        prediction, prob = 0, 0.0
     
     # ⏱️ STOP THE TIMER
     end_time = time.time()

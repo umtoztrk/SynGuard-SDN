@@ -33,6 +33,10 @@ THRESHOLD = 0.88
 
 print(f"[HAZIR] LSTM Yapay Zeka Canlı Savunma İçin Bekliyor! (Eşik: {THRESHOLD})")
 
+# Below this rate nothing can be a flood. The model is not reliable there: it rates single
+# empty packets (less than one per second) as an attack, which got normal hosts blocked.
+MIN_FLOOD_PKTS_PER_S = 10
+
 # The last 10 measurements of each flow. Attackers can forge any number of source
 # addresses, so the oldest flows are dropped instead of filling the memory.
 MAX_FLOWS = 10000
@@ -120,6 +124,8 @@ def predict_flow(data: FlowData):
 
     # 7. TAHMİN (PREDICTION)
     prediction = model.predict(X_predict, verbose=0)[0][0]
+    if f.Flow_Pkts_per_s < MIN_FLOOD_PKTS_PER_S:
+        prediction = 0.0
     decision_ms = (time.time() - start_time) * 1000
 
     # 8. Yeni Eşik Değeriyle Karar (Notebook'taki 0.88 değeri)
