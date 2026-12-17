@@ -252,7 +252,9 @@ app.post('/api/traffic-log', requireServiceKey(config.serviceApiKey), (req, res)
 
     // The AI service has already decided and the controller acts on that decision. A second
     // threshold here would show flows as blocked that were allowed.
-    const isAttack = status.includes("DROP");
+    // The replies of an attacked server are often rated as an attack as well. They stay visible in
+    // the log view, but must not name the server as the attacker.
+    const isAttack = status.includes("DROP") && !WHITE_LIST.includes(src_ip);
 
     // A. GRAPHS AND RIGHT-SIDE PERCENTAGE GAUGE
     io.emit('traffic-update', {
@@ -265,7 +267,7 @@ app.post('/api/traffic-log', requireServiceKey(config.serviceApiKey), (req, res)
     });
 
     // B. ON-SCREEN TERMINAL
-    io.emit('terminal-event', `[${logTime}] AI DETECTION | Target IP: ${src_ip} | Result: ${isAttack ? 'DDoS (DROP)' : 'Normal (ALLOW)'} | Probability: ${dangerLevel.toFixed(1)}%`);
+    io.emit('terminal-event', `[${logTime}] AI DETECTION | Target IP: ${src_ip} | Result: ${status} | Probability: ${(probability * 100).toFixed(1)}%`);
 
     // C. ATTACK STATUS -> PERSISTENT RECORD IN SQL DATABASE
     if (isAttack) {
