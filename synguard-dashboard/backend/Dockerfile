@@ -12,5 +12,6 @@ ENV NODE_ENV=production
 EXPOSE 3001
 
 # ./db_data is a bind mount that is often owned by root on the host. Take ownership
-# of it first, then run the server itself as the unprivileged "node" user.
-CMD ["sh", "-c", "mkdir -p db_data && chown -R node:node db_data && exec setpriv --reuid=node --regid=node --init-groups node server.js"]
+# of it first, then run the server itself as the unprivileged "node" user. The database
+# holds password hashes, so other users of the host must not be able to read it.
+CMD ["sh", "-c", "umask 077 && mkdir -p db_data && chown -R node:node db_data && find db_data -type f -exec chmod 600 {} + && exec setpriv --reuid=node --regid=node --init-groups node server.js"]
