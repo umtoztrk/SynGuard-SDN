@@ -2,12 +2,18 @@ from fastapi import FastAPI
 from pydantic import BaseModel
 import pandas as pd
 import xgboost as xgb
+import os
 import uvicorn
 import time  # ⏱️ ADDED FOR TIMING
 import requests
 import threading
 
 app = FastAPI()
+
+# Proves to the dashboard backend that detection results come from this service.
+SERVICE_API_KEY = os.environ.get("SERVICE_API_KEY")
+if not SERVICE_API_KEY:
+    raise RuntimeError("SERVICE_API_KEY is not set. Use the same value as the Node.js backend, see .env.example")
 
 print("\n" + "="*50)
 print("[*] Loading XGBoost AI Engine...")
@@ -38,7 +44,8 @@ def send_to_dashboard(src_ip, status, prob, det_time):
             "probability": float(prob),
             "detection_time": f"{det_time:.1f} ms" # ACTUAL time measured by Python!
         }
-        requests.post(url, json=payload, timeout=1) 
+        response = requests.post(url, json=payload, headers={"X-Service-Key": SERVICE_API_KEY}, timeout=1)
+        response.raise_for_status()  # A rejected key must be visible in the log
     except Exception as e:
         print(f"\n\033[91m[!] DASHBOARD BAĞLANTI HATASI: {e}\033[0m")
         #pass

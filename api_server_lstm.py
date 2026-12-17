@@ -4,11 +4,17 @@ import numpy as np
 import tensorflow as tf
 import pickle
 from collections import deque
+import os
 import uvicorn
 import requests
 import threading
 
 app = FastAPI()
+
+# Proves to the dashboard backend that detection results come from this service.
+SERVICE_API_KEY = os.environ.get("SERVICE_API_KEY")
+if not SERVICE_API_KEY:
+    raise RuntimeError("SERVICE_API_KEY is not set. Use the same value as the Node.js backend, see .env.example")
 
 print("[YÜKLENİYOR] LSTM Modeli ve Scaler hafızaya alınıyor...")
 
@@ -43,7 +49,7 @@ def send_to_dashboard(src_ip, status, prob):
             "probability": float(prob)
         }
         # Timeout'u kısa tutuyoruz ki ağ kilitlenmesin
-        requests.post(url, json=payload, timeout=1) 
+        requests.post(url, json=payload, headers={"X-Service-Key": SERVICE_API_KEY}, timeout=1)
     except Exception as e:
         pass # Dashboard kapalıysa hata verme, sessizce geç
 

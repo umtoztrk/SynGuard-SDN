@@ -4,6 +4,8 @@ services:
     container_name: synguard_ai
     ports:
       - "8000:8000"
+    environment:
+      SERVICE_API_KEY: ${SERVICE_API_KEY:?Set SERVICE_API_KEY in .env, see .env.example}
     restart: unless-stopped
 
   node-backend:
@@ -13,6 +15,7 @@ services:
       - "3001:3001"
     environment:
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env, see .env.example}
+      SERVICE_API_KEY: ${SERVICE_API_KEY:?Set SERVICE_API_KEY in .env, see .env.example}
       # Used once, while the database has no users.
       ADMIN_USERNAME: ${ADMIN_USERNAME:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}

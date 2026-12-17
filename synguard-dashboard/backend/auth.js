@@ -1,8 +1,21 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 
 // Both keys are sent because the UI reads "error" on some screens and "message" on others.
 function fail(res, status, text) {
     return res.status(status).json({ success: false, error: text, message: text });
+}
+
+// Guards endpoints called by our own services rather than by people. Both values are
+// hashed first so that timingSafeEqual gets equal lengths and reveals nothing by timing.
+function requireServiceKey(expectedKey) {
+    const digest = (value) => crypto.createHash('sha256').update(value).digest();
+    const expected = digest(expectedKey);
+    return (req, res, next) => {
+        const given = digest(req.get('X-Service-Key') || '');
+        if (!crypto.timingSafeEqual(given, expected)) return fail(res, 401, 'Invalid service key.');
+        next();
+    };
 }
 
 function createAuth({ jwtSecret, findUserById }) {
@@ -38,4 +51,4 @@ function createAuth({ jwtSecret, findUserById }) {
     return { userFromToken, requireAuth, requireAdmin };
 }
 
-module.exports = { createAuth, fail };
+module.exports = { createAuth, requireServiceKey, fail };

@@ -31,6 +31,7 @@ function loadConfig(env = process.env) {
         port: Number(env.PORT) || 3001,
         dbPath: env.DB_PATH || './db_data/synguard.db',
         jwtSecret: requireSecret(env, 'JWT_SECRET'),
+        serviceApiKey: requireSecret(env, 'SERVICE_API_KEY'),
     };
 }
 

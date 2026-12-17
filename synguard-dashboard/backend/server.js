@@ -6,7 +6,7 @@ const sqlite3 = require('sqlite3').verbose();
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 const { loadConfig, initialAdmin, ConfigError } = require('./config');
-const { createAuth, fail } = require('./auth');
+const { createAuth, requireServiceKey, fail } = require('./auth');
 
 function exitOnConfigError(err) {
     if (!(err instanceof ConfigError)) throw err;
@@ -165,7 +165,7 @@ app.get('/api/incidents', requireAuth, (req, res) => {
 // ==========================================
 const WHITE_LIST = ["10.0.0.2"]; 
 
-app.post('/api/traffic-log', (req, res) => {
+app.post('/api/traffic-log', requireServiceKey(config.serviceApiKey), (req, res) => {
     const { src_ip, status, probability, detection_time } = req.body; 
     const logTime = new Date().toLocaleTimeString('en-US', { hour12: false });
     
