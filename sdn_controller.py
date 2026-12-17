@@ -13,6 +13,11 @@ import requests  # Used to send data to the AI API (FastAPI).
 # when the rule ends, it is detected and blocked again.
 BLOCK_SECONDS = 60
 
+# A flood has echoes: the server answers every packet, and if the attacker forged the address of
+# another host, that host rejects every answer. All of this looks like an attack. The fastest flow
+# of a conversation is blocked first, and the others get this long to fall silent by themselves.
+ECHO_SECONDS = 5
+
 # Ask a switch again if its counters did not arrive within this time.
 STATS_TIMEOUT_SECONDS = 10
 EVALUATING = float("inf")  # The counters have arrived, so there is nothing to wait for
@@ -48,6 +53,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
         self.new_flow_stats = {}  # Per switch: the values of the answer now being evaluated.
         self.mac_to_port = {}  # Maps MAC addresses to their respective switch ports.
         self.sources = {}  # Per switch and MAC address: when counting started and the IP addresses used since.
+        self.attacks = {}  # Per pair of IP addresses: the flow that was blocked last, and when.
         self.installed = {}  # Per switch and flow: when its rule was installed and the packets handled since.
         self.blocked_hosts = {}  # Per switch and MAC address: until when everything it sends is ignored.
         
@@ -274,6 +280,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
     def _evaluate_stats(self, datapath, stats):
         previous = self.flow_stats.get(datapath.id, {})
         current = self.new_flow_stats.setdefault(datapath.id, {})
+        measured = []
         # For each flow counter coming from the switch:
         for stat in stats:
             # Only consider IPv4 forwarding rules. Block rules count dropped packets.
@@ -324,31 +331,43 @@ class DDoSDetectionController(app_manager.OSKenApp):
                 pkt_size_avg = delta_bytes / delta_pkts  # Average Packet Size
                 flow_iat_mean = delta_time / delta_pkts  # Inter-arrival time (Time between packets)
 
-                # Prepare the JSON payload to send to the AI.
-                payload = {
-                    "flow_id": flow_id,
-                    "src_ip": src_ip,
-                    "dst_ip": dst_ip,
-                    "features": {
-                        "Flow_Pkts_per_s": float(flow_pkts_s),
-                        "Flow_Byts_per_s": float(flow_byts_s),
-                        "Pkt_Size_Avg": float(pkt_size_avg),
-                        "Flow_IAT_Mean": float(flow_iat_mean)
-                    }
-                }
-                
-                # SEND TO API!
-                try:
-                    # Query the Python FastAPI AI running on port 8000.
-                    response = self.ai_session.post("http://127.0.0.1:8000/predict", json=payload, timeout=2)
-                    if response.status_code == 200:
-                        data = response.json()
-                        # If AI says "DROP" (detected DDoS)...
-                        if data.get("action") == "drop":
-                            # Call the Executioner for that flow immediately!
-                            self._block_flow(datapath, src_mac, src_ip, dst_ip)
-                except Exception as e:
-                    print(f"[!] API Connection Error: {e}")
+                measured.append((flow_pkts_s, flow_id, (src_mac, src_ip, dst_ip), {
+                    "Flow_Pkts_per_s": float(flow_pkts_s),
+                    "Flow_Byts_per_s": float(flow_byts_s),
+                    "Pkt_Size_Avg": float(pkt_size_avg),
+                    "Flow_IAT_Mean": float(flow_iat_mean)
+                }))
+
+        # Fastest first, so that the attack itself is found before its echoes
+        for _, flow_id, flow, features in sorted(measured, key=lambda m: m[0], reverse=True):
+            if not self._is_echo(flow):
+                self._ask_ai(datapath, flow_id, flow, features)
+
+    # Returns True if another flow of the same conversation has just been blocked as the attack.
+    def _is_echo(self, flow):
+        blocked_at, attack = self.attacks.get(frozenset(flow[1:]), (0, flow))
+        return attack != flow and time.monotonic() - blocked_at < ECHO_SECONDS
+
+    def _ask_ai(self, datapath, flow_id, flow, features):
+        src_mac, src_ip, dst_ip = flow
+        # Prepare the JSON payload to send to the AI.
+        payload = {"flow_id": flow_id, "src_ip": src_ip, "dst_ip": dst_ip, "features": features}
+
+        # SEND TO API!
+        try:
+            # Query the Python FastAPI AI running on port 8000.
+            response = self.ai_session.post("http://127.0.0.1:8000/predict", json=payload, timeout=2)
+            if response.status_code == 200:
+                data = response.json()
+                # If AI says "DROP" (detected DDoS)...
+                if data.get("action") == "drop":
+                    # Call the Executioner for that flow immediately!
+                    self._block_flow(datapath, src_mac, src_ip, dst_ip)
+                    now = time.monotonic()
+                    self.attacks = {pair: a for pair, a in self.attacks.items() if now - a[0] < ECHO_SECONDS}
+                    self.attacks[frozenset((src_ip, dst_ip))] = (now, flow)
+        except Exception as e:
+            print(f"[!] API Connection Error: {e}")
 
 # os-ken 4 removed the "osken-manager" command, so the controller starts itself.
 if __name__ == "__main__":

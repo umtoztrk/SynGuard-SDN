@@ -13,7 +13,7 @@ from os_ken.ofproto import ofproto_v1_3, ofproto_v1_3_parser
 
 import sdn_controller
 from sdn_controller import (
-    BLOCK_PRIORITY, BLOCK_SECONDS, FORWARD_PRIORITY, IDLE_SECONDS, MAX_SOURCES_PER_HOST, MAX_WAITING_PACKETS, WAITING_SECONDS,
+    BLOCK_PRIORITY, BLOCK_SECONDS, ECHO_SECONDS, FORWARD_PRIORITY, IDLE_SECONDS, MAX_SOURCES_PER_HOST, MAX_WAITING_PACKETS, WAITING_SECONDS,
 )
 
 MAC = {n: f"00:00:00:00:00:0{n}" for n in range(1, 9)}
@@ -169,6 +169,34 @@ class Blocking(ControllerTest):
             "eth_type": 0x0800, "eth_src": MAC[4], "ipv4_src": "10.0.0.4", "ipv4_dst": "10.0.0.2"})
         self.assertEqual(rule.hard_timeout, BLOCK_SECONDS)
         self.assertEqual(rule.instructions[0].actions, [], "no action means drop")
+
+    def test_the_echoes_of_a_flood_are_not_blocked(self):
+        self.decision = "drop"
+        clock = mock.patch.object(sdn_controller.time, "monotonic", return_value=1000.0)
+        monotonic = clock.start()
+        self.addCleanup(clock.stop)
+
+        # h6 floods the server with the address of h1. The server answers h1, and h1 rejects that.
+        def flows(second, packets=1):
+            server = flow(40000 * packets, second, src=SERVER)
+            server.match["ipv4_dst"] = "10.0.0.1"
+            return [server, flow(39000 * packets, second, src=1), flow(80000 * packets, second, src=1, mac=MAC[6])]
+
+        self.answer(self.switch, *flows(1))
+        self.assertEqual([r.match["eth_src"] for r in self.switch.rules(BLOCK_PRIORITY)], [MAC[6]])
+        self.assertEqual(self.rates, [80000], "echoes are not reported to the dashboard either")
+
+        # A flow that does not fall silent is an attack of its own
+        monotonic.return_value += ECHO_SECONDS + 1
+        self.answer(self.switch, *flows(2, 2)[:2])
+        self.assertEqual([r.match["eth_src"] for r in self.switch.rules(BLOCK_PRIORITY)], [MAC[6], MAC[SERVER]])
+
+    def test_the_attack_is_blocked_on_every_switch(self):
+        self.decision = "drop"
+        other = self.connect(FakeSwitch(2))
+        for switch in (self.switch, other):
+            self.answer(switch, flow(60000, 1))
+            self.assertEqual(len(switch.rules(BLOCK_PRIORITY)), 1)
 
     def test_forwarding_rules_name_the_host_and_expire(self):
         self.packet_in(self.switch, src=SERVER, dst=4)  # the switch learns where the server is
