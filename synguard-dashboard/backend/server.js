@@ -153,11 +153,15 @@ io.on('connection', (socket) => {
 // Compared when the username does not exist, so both cases take the same time.
 const UNKNOWN_USER_HASH = bcrypt.hashSync(crypto.randomBytes(32).toString('hex'), 10);
 
-const loginHandler = async (req, res) => {
-    const { username, password } = req.body ?? {};
-    const problem = checkCredentials({ username, password });
+// Runs before the rate limit, so that only real login attempts reach the counter.
+const requireCredentials = (req, res, next) => {
+    const problem = checkCredentials(req.body ?? {});
     if (problem) return fail(res, 400, problem);
+    next();
+};
 
+const loginHandler = async (req, res) => {
+    const { username, password } = req.body;
     const user = await dbGet(`SELECT * FROM users WHERE username = ?`, [username]);
 
     // Cryptographically Compare Password
@@ -179,9 +183,9 @@ const loginHandler = async (req, res) => {
 };
 
 // CONNECTING ALL UI LOGIN TABS (User/Admin) TO THE SAME DATABASE!
-app.post('/api/login', loginLimits, loginHandler);
-app.post('/api/admin/login', loginLimits, loginHandler);
-app.post('/api/auth/login', loginLimits, loginHandler);
+app.post('/api/login', requireCredentials, loginLimits, loginHandler);
+app.post('/api/admin/login', requireCredentials, loginLimits, loginHandler);
+app.post('/api/auth/login', requireCredentials, loginLimits, loginHandler);
 
 // ==========================================
 // 3. PERSISTENT INCIDENT LOGS API

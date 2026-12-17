@@ -1,9 +1,7 @@
 const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 
-// Counts only answers with the status that means "wrong password". Normal use never runs
-// into the limits, and malformed requests cannot be used to lock other people out. Those
-// can even be sent by a website the user visits, because CORS hides the answer but does
-// not stop a simple request.
+// Counts only answers with the status that means "wrong password", so normal use never
+// runs into the limits.
 const wrongPasswords = (wrongPasswordStatus, limit, keyGenerator) => rateLimit({
     windowMs: 15 * 60 * 1000,
     limit,
@@ -22,10 +20,12 @@ const ip = (req) => ipKeyGenerator(req.ip);
 
 // Behind Docker every client can share one address. Limiting each account separately
 // keeps one user's typos from locking out the others; the wider limit stops an attacker
-// who tries one password on many accounts.
+// who tries one password on many accounts. Malformed requests must be rejected before
+// this point: they would lock people out without a single guess, and any website the user
+// visits can send them (CORS hides the answer but does not stop a simple request).
 const loginLimits = [
     wrongPasswords(401, 50, ip),
-    wrongPasswords(401, 10, (req) => `${ip(req)}|${String(req.body?.username).slice(0, 64)}`),
+    wrongPasswords(401, 10, (req) => `${ip(req)}|${req.body.username}`),
 ];
 
 // Runs after authentication, so it can count per account. A wrong current password is
