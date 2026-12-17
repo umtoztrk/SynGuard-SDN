@@ -27,11 +27,15 @@ function initialAdmin(env) {
 }
 
 function loadConfig(env = process.env) {
+    if ((env.CORS_ORIGIN || '').includes('*')) {
+        throw new ConfigError('CORS_ORIGIN must list exact origins such as http://localhost:5173, not "*".');
+    }
     return {
         port: Number(env.PORT) || 3001,
         dbPath: env.DB_PATH || './db_data/synguard.db',
         jwtSecret: requireSecret(env, 'JWT_SECRET'),
         serviceApiKey: requireSecret(env, 'SERVICE_API_KEY'),
+        corsOrigins: (env.CORS_ORIGIN || 'http://localhost:5173').split(',').map((o) => o.trim()).filter(Boolean),
     };
 }
 

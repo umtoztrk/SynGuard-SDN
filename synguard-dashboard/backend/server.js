@@ -23,12 +23,18 @@ try {
 
 const app = express();
 
-app.use(cors());
+app.use(cors({ origin: config.corsOrigins }));
 app.use(express.json());
 
 const server = http.createServer(app);
 const io = new Server(server, {
-    cors: { origin: "*", methods: ["GET", "POST"] }
+    cors: { origin: config.corsOrigins, methods: ["GET", "POST"] },
+    // Browsers do not apply CORS to WebSocket, so check the Origin header here as well.
+    // Clients outside a browser send no Origin and still need a valid token.
+    allowRequest: (req, callback) => {
+        const { origin } = req.headers;
+        callback(null, !origin || config.corsOrigins.includes(origin));
+    }
 });
 
 // ==========================================
