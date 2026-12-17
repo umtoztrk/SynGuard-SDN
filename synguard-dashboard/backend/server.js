@@ -7,6 +7,7 @@ const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
 const { loadConfig, initialAdmin, ConfigError } = require('./config');
 const { createAuth, requireServiceKey, fail } = require('./auth');
+const { loginLimits, passwordChangeLimit } = require('./rateLimits');
 
 function exitOnConfigError(err) {
     if (!(err instanceof ConfigError)) throw err;
@@ -168,9 +169,9 @@ const loginHandler = (req, res) => {
 };
 
 // CONNECTING ALL UI LOGIN TABS (User/Admin) TO THE SAME DATABASE!
-app.post('/api/login', loginHandler);
-app.post('/api/admin/login', loginHandler);
-app.post('/api/auth/login', loginHandler);
+app.post('/api/login', loginLimits, loginHandler);
+app.post('/api/admin/login', loginLimits, loginHandler);
+app.post('/api/auth/login', loginLimits, loginHandler);
 
 // ==========================================
 // 3. PERSISTENT INCIDENT LOGS API
@@ -304,7 +305,7 @@ function deleteUser(id, res) {
 }
 
 // 🔐 PASSWORD CHANGE: always for the logged-in user, never for a name sent by the client
-app.post('/api/users/change-password', requireAuth, async (req, res) => {
+app.post('/api/users/change-password', requireAuth, passwordChangeLimit, async (req, res) => {
     const { oldPassword, newPassword } = req.body ?? {};
 
     const { password: currentHash } = await dbGet(`SELECT password FROM users WHERE id = ?`, [req.user.id]);
