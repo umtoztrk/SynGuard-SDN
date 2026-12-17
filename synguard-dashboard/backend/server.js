@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { finished } = require('stream');
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
@@ -360,14 +361,17 @@ app.post('/api/users/change-password', requireAuth, passwordChangeLimit, async (
     }
 
     // Also ends every session of this account, in case someone else knew the old password.
-    await dbRun(`UPDATE users SET password = ?, token_version = token_version + 1 WHERE id = ?`,
-        [await bcrypt.hash(newPassword, 10), req.user.id]);
+    const { changes } = await dbRun(
+        `UPDATE users SET password = ?, token_version = token_version + 1 WHERE id = ? AND token_version = ?`,
+        [await bcrypt.hash(newPassword, 10), req.user.id, req.user.token_version]
+    );
+    if (changes === 0) return fail(res, 409, "Your password was changed at the same moment somewhere else. Please log in again.");
     audit(req, 'password_changed');
     const token = signToken({ ...req.user, token_version: req.user.token_version + 1 });
 
-    // Sockets have to log in again. Wait for the answer to be sent, because this browser
-    // needs the new token from it to reconnect.
-    res.on('finish', () => io.in(`user:${req.user.id}`).disconnectSockets(true));
+    // Sockets have to log in again. Wait until the answer is sent, because this browser needs
+    // the new token from it to reconnect, or until the browser has left without reading it.
+    finished(res, () => io.in(`user:${req.user.id}`).disconnectSockets(true));
     res.status(200).json({ success: true, message: "Your password has been successfully changed!", token });
 });
 
