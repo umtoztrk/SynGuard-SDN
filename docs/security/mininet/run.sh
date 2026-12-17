@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs scenario.py with real Mininet traffic against a running AI service container.
-# All traffic, including the attacks, stays inside the lab container.
+# The network traffic, including the attacks, stays inside the lab container. The AI service
+# reports its results to the dashboard as usual, so the attacks are stored there as incidents.
 #
 # Usage: docs/security/mininet/run.sh <git-ref> [ai-container]   (default: synguard_ai)
 #   docker compose up -d --build && docs/security/mininet/run.sh HEAD
