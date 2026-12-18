@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, Clock, Zap } from 'lucide-react';
+import { apiFetch } from '../../api';
 
 export default function IncidentTable({ newIncidentTrigger }) {
   const [incidents, setIncidents] = useState([]);
 
   const fetchIncidents = async () => {
     try {
-      const res = await fetch('http://localhost:3001/api/incidents');
-      const data = await res.json();
-      setIncidents(data);
+      const res = await apiFetch('/api/incidents');
+      if (res.ok) setIncidents(await res.json());
     } catch (err) {
       console.error(err);
     }
@@ -57,7 +57,7 @@ export default function IncidentTable({ newIncidentTrigger }) {
                 <td className="px-4 py-3 font-mono text-neonGreen text-xs">
                    <div className="flex items-center gap-1">
                       <Zap className="w-3 h-3 text-yellow-400" />
-                      {incident.detection_time || '11.4 ms'}
+                      {incident.detection_time || 'Not measured'}
                    </div>
                 </td>
               </tr>

@@ -1,0 +1,12 @@
+# The AI image is built from the repository root. Never send secrets, the live
+# database or git history to the build.
+.git
+.github
+.env
+.env.*
+db_data
+*.db
+**/node_modules
+**/__pycache__
+docs
+synguard-dashboard

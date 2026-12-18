@@ -1,4 +1,4 @@
-os-ken
+os-ken>=4
 fastapi
 uvicorn
 requests

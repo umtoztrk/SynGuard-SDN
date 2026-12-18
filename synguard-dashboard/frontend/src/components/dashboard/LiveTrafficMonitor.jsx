@@ -20,7 +20,7 @@ export default function LiveTrafficMonitor({ data, isAlerting }) {
             fontSize={12} 
             tickMargin={10} 
         />
-        <YAxis stroke="#52525b" fontSize={12} tickFormatter={(tick) => `${tick}`} />
+        <YAxis stroke="#52525b" fontSize={12} tickFormatter={(tick) => (tick >= 1000 ? `${tick / 1000}k` : `${tick}`)} />
         <Tooltip 
             contentStyle={{ backgroundColor: '#18181b', borderColor: '#27272a', borderRadius: '8px' }}
             itemStyle={{ color: '#e4e4e7' }}
@@ -29,6 +29,7 @@ export default function LiveTrafficMonitor({ data, isAlerting }) {
         <Area 
             type="monotone" 
             dataKey="packetFlow" 
+            name="Packets/s"
             stroke={color} 
             strokeWidth={2}
             fillOpacity={1} 

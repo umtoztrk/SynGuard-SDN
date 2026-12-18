@@ -1,0 +1,28 @@
+# controller: 63843f4, started with: python sdn_controller.py
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+== h5 sends 8 small packets, one every 2 seconds (no attack)
+   26s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+== SYN flood: h4 for 40 s, h6 for 10 s with the forged address of h1
+   34s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     7  blocked: h2->h4, h4->h2, h6 as h1->h2
+   43s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     7  blocked: h2->h4, h4->h2, h6 as h1->h2
+   51s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     7  blocked: h2->h4, h4->h2, h6 as h1->h2
+   59s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     6  blocked: h2->h4, h4->h2, h6 as h1->h2
+   67s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     5  blocked: h2->h4, h4->h2, h6 as h1->h2
+   75s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     5  blocked: h2->h4, h4->h2, h6 as h1->h2
+== attacks are over
+   89s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     5  blocked: h2->h4, h4->h2, h6 as h1->h2
+  101s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+  113s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+  125s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+  137s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+  149s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+  161s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+  174s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+  186s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+# rules installed by the controller
+      6 Attack from IP 10.0.0.1 (00:00:00:00:00:06) to 10.0.0.2 BLOCKED for 60 seconds!
+      4 Attack from IP 10.0.0.4 (00:00:00:00:00:04) to 10.0.0.2 BLOCKED for 60 seconds!
+      4 Attack from IP 10.0.0.2 (00:00:00:00:00:02) to 10.0.0.4 BLOCKED for 60 seconds!

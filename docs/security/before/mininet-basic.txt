@@ -1,0 +1,27 @@
+# controller: 098e967, started with: /old/bin/osken-manager sdn_controller.py
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+== h5 sends 8 small packets, one every 2 seconds (no attack)
+   37s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:     6  blocked: h2->everyone, h5->everyone
+== SYN flood: h4 for 40 s, h6 for 10 s with the forged address of h1
+   53s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:     6  blocked: h1->everyone, h2->everyone, h4->everyone, h5->everyone
+   69s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:     6  blocked: h1->everyone, h2->everyone, h4->everyone, h5->everyone
+   86s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:     6  blocked: h1->everyone, h2->everyone, h4->everyone, h5->everyone
+== attacks are over
+  108s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:     6  blocked: h1->everyone, h2->everyone, h4->everyone, h5->everyone
+  130s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:     6  blocked: h1->everyone, h2->everyone, h4->everyone, h5->everyone
+  152s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:     6  blocked: h1->everyone, h2->everyone, h4->everyone, h5->everyone
+  174s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:     6  blocked: h1->everyone, h2->everyone, h4->everyone, h5->everyone
+  196s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:     6  blocked: h1->everyone, h2->everyone, h4->everyone, h5->everyone
+  218s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:     6  blocked: h1->everyone, h2->everyone, h4->everyone, h5->everyone
+  240s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:     6  blocked: h1->everyone, h2->everyone, h4->everyone, h5->everyone
+  262s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:     6  blocked: h1->everyone, h2->everyone, h4->everyone, h5->everyone
+  284s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:     6  blocked: h1->everyone, h2->everyone, h4->everyone, h5->everyone
+# rules installed by the controller
+      4 Attack from IP 10.0.0.1 BLOCKED!
+      3 Attack from IP 10.0.0.5 BLOCKED!
+      2 Attack from IP 10.0.0.4 BLOCKED!
+      1 Attack from IP 10.0.0.2 BLOCKED!
+      1 1 RLock(s) were not greened, to fix this error make sure you run eventlet.monkey_patch() before importing any other modules.

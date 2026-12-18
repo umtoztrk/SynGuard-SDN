@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { UserPlus, Trash2, ShieldCheck, User as UserIcon, AlertCircle, CheckCircle2, Key, X } from 'lucide-react';
+import { apiFetch, saveToken } from '../../api';
 
 export default function UserManagement() {
   const [users, setUsers] = useState([]);
@@ -17,24 +18,22 @@ export default function UserManagement() {
 
   const [feedback, setFeedback] = useState(null);
 
-  // GETTING THE LOGGED-IN USER'S INFO (If not in localStorage, assume admin)
-  const token = localStorage.getItem('token');
-  const currentUserRole = localStorage.getItem('role') || 'admin';
+  // Only decides what to show. The server checks the role from the token on every request.
+  const currentUserRole = localStorage.getItem('role') || 'user';
   const currentUsername = localStorage.getItem('username') || '';
 
   const fetchUsers = useCallback(async () => {
     try {
-      const res = await fetch('http://localhost:3001/api/users', {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
+      // Only admins may list every account; other users get just their own record.
+      const res = await apiFetch(currentUserRole === 'admin' ? '/api/users' : '/api/users/me');
       if (res.ok) {
         const data = await res.json();
-        setUsers(data);
+        setUsers(Array.isArray(data) ? data : [data]);
       }
     } catch (err) {
       console.error('Failed to fetch users', err);
     }
-  }, [token]);
+  }, [currentUserRole]);
 
   useEffect(() => {
     fetchUsers();
@@ -49,9 +48,8 @@ export default function UserManagement() {
     }
     setLoading(true);
     try {
-      const res = await fetch('http://localhost:3001/api/users', {
+      const res = await apiFetch('/api/users', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
         body: JSON.stringify({ username: username.trim(), password, role })
       });
       const data = await res.json();
@@ -75,10 +73,7 @@ export default function UserManagement() {
   const handleDeleteUser = async (id, uname) => {
     if (!window.confirm(`Are you sure you want to delete the user "${uname}"?`)) return;
     try {
-      const res = await fetch(`http://localhost:3001/api/users/${id}`, {
-        method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
+      const res = await apiFetch(`/api/users/${id}`, { method: 'DELETE' });
       const data = await res.json();
       if (res.ok) {
         setFeedback({ type: 'success', message: data.message || `"${uname}" has been deleted.` });
@@ -111,17 +106,16 @@ export default function UserManagement() {
 
     setPwdLoading(true);
     try {
-      const res = await fetch('http://localhost:3001/api/users/change-password', {
+      const res = await apiFetch('/api/users/change-password', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
         body: JSON.stringify({
-          username: pwdData.username,
           oldPassword: pwdData.oldPassword,
           newPassword: pwdData.newPassword
         })
       });
       const data = await res.json();
       if (res.ok) {
+        saveToken(data.token); // All older tokens stopped working with this change
         setFeedback({ type: 'success', message: data.message || 'Password successfully changed!' });
         setIsModalOpen(false);
       } else {
@@ -140,11 +134,6 @@ export default function UserManagement() {
       return () => clearTimeout(timer);
     }
   }, [feedback]);
-
-  // Users to display in the table: Normal user sees only themselves, Admin sees everyone.
-  const displayedUsers = currentUserRole === 'admin' 
-    ? users 
-    : users.filter(user => user.username === currentUsername);
 
   return (
     <div className="h-full flex flex-col gap-6 relative">
@@ -244,7 +233,7 @@ export default function UserManagement() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-800/50">
-                {displayedUsers.map(user => (
+                {users.map(user => (
                   <tr key={user.id} className="hover:bg-zinc-800/30 transition-colors group">
                     <td className="px-5 py-3.5 font-mono text-zinc-500">{user.id}</td>
                     <td className="px-5 py-3.5 font-medium text-slate-200">{user.username}</td>
@@ -257,7 +246,8 @@ export default function UserManagement() {
                     
                     {/* NEW ACTION COLUMN */}
                     <td className="px-5 py-3.5 text-right space-x-2">
-                      {/* Change Password Button (Key Icon) - Visible to everyone */}
+                      {/* Change Password Button: only on your own row, the server takes the user from the token */}
+                      {user.username === currentUsername && (
                       <button
                         onClick={() => openPasswordModal(user.username)}
                         className="opacity-0 group-hover:opacity-100 p-2 text-zinc-500 hover:text-amber-400 hover:bg-amber-500/10 rounded-lg transition-all border border-transparent hover:border-amber-500/20"
@@ -265,6 +255,7 @@ export default function UserManagement() {
                       >
                         <Key className="w-4 h-4" />
                       </button>
+                      )}
 
                       {/* Delete Button (Only Admin Can See) */}
                       {currentUserRole === 'admin' && (

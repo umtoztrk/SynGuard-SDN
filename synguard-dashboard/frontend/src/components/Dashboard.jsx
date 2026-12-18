@@ -8,6 +8,7 @@ import AttackGaugeWidget from './dashboard/AttackGaugeWidget';
 import IncidentTable from './dashboard/IncidentTable';
 import LiveTerminal from './dashboard/LiveTerminal';
 import UserManagement from './dashboard/UserManagement';
+import { API_URL, clearSession, endSession, getToken } from '../api';
 
 export default function Dashboard() {
   const [socket, setSocket] = useState(null);
@@ -21,8 +22,23 @@ export default function Dashboard() {
   const currentUsername = localStorage.getItem('username') || 'User';
 
   useEffect(() => {
-    const newSocket = io('http://localhost:3001');
+    // Asked for on every connection attempt, so a token renewed in the meantime is used.
+    let token;
+    const newSocket = io(API_URL, { auth: (send) => { token = getToken(); send({ token }); } });
     setSocket(newSocket);
+
+    // Only a rejected token ends the session. Socket.IO retries network errors by itself
+    // ("active"), but not when the server had a temporary problem, so do that here.
+    let retryTimer;
+    newSocket.on('connect_error', (err) => {
+      if (err.message === 'unauthorized') endSession(token);
+      else if (!newSocket.active) retryTimer = setTimeout(() => newSocket.connect(), 3000);
+    });
+    // The server closes the socket when the token expires, the password changes or the
+    // account is deleted. Log in again: if the token is no longer valid, this is rejected.
+    newSocket.on('disconnect', (reason) => {
+      if (reason === 'io server disconnect') newSocket.connect();
+    });
 
     newSocket.on('traffic-update', (data) => {
       setTrafficData(prev => {
@@ -45,13 +61,14 @@ export default function Dashboard() {
       setTerminalEvents(prev => [...prev, { id: Date.now() + Math.random(), text: event }]);
     });
 
-    return () => newSocket.close();
+    return () => {
+      clearTimeout(retryTimer);
+      newSocket.close();
+    };
   }, []);
 
   const handleLogout = () => {
-    localStorage.removeItem('token');
-    localStorage.removeItem('username');
-    localStorage.removeItem('role');
+    clearSession();
     navigate('/login');
   };
 

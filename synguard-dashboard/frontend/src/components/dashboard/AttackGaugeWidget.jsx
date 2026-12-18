@@ -46,7 +46,7 @@ export default function AttackGaugeWidget({ alert }) {
          <div className="flex justify-between items-center text-sm mb-2 border-t border-zinc-800/50 pt-2">
             <span className="text-zinc-500">Detection Speed</span>
             <span className="font-mono text-neonBlue">
-               {isDanger ? (Math.random() * 12 + 8).toFixed(1) + ' ms' : 'Standby'}
+               {isDanger ? alert.detection_time || 'Not measured' : 'Standby'}
             </span>
          </div>
          {/* ------------------------------- */}

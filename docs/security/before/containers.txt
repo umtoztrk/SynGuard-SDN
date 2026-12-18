@@ -1,0 +1,16 @@
+# What the original AI image contained (docker exec synguard_ai ls -a /app)
+. .. .git .github .gitignore Dockerfile README.md __pycache__ api_server_lstm.py api_server_xgboost.py attack_traffic.sh benign_traffic.sh best_model.keras custom_topo.py docker-compose.yml docs generate_traffic.sh mininet_run.py production_model production_model.keras requirements.txt scaler.pkl scenario.cli sdn_controller.py start.sh synguard-dashboard xgboost_model.json 
+
+git history readable inside the image:
+ref: refs/heads/security/hardening
+user: root
+
+# Published ports
+synguard_dashboard: 0.0.0.0:5173->5173/tcp, [::]:5173->5173/tcp
+synguard_ai: 0.0.0.0:8000->8000/tcp, [::]:8000->8000/tcp
+synguard_node_backend: 0.0.0.0:3001->3001/tcp, [::]:3001->3001/tcp
+
+# Container users
+synguard_ai: root
+synguard_node_backend: root
+synguard_dashboard: root

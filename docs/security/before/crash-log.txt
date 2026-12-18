@@ -1,0 +1,9 @@
+# docker logs synguard_node_backend: the two anonymous crashes (checks 6b and 13)
+[Error: SQLITE_CONSTRAINT: FOREIGN KEY constraint failed
+Emitted 'error' event on Statement instance at:
+Node.js v20.20.2
+        error = new Error('data and hash arguments required');
+Error: data and hash arguments required
+    at Statement.<anonymous> (/app/server.js:95:36)
+Node.js v20.20.2
+container restarts: 2

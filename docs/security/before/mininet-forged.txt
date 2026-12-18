@@ -1,0 +1,35 @@
+# controller: 098e967, started with: /old/bin/osken-manager sdn_controller.py
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+== h6 floods for 20 s from random forged addresses
+   17s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:   928  blocked: 88.67.131.182->everyone
+   28s  h1:ok  h3:ok  h5:--  h8:ok  h4:ok  rules/switch:  1729  blocked: 88.67.131.182->everyone
+   38s  h1:ok  h3:ok  h5:--  h8:ok  h4:ok  rules/switch:  2682  blocked: 88.67.131.182->everyone
+   48s  h1:ok  h3:ok  h5:--  h8:ok  h4:ok  rules/switch:  3018  blocked: 88.67.131.182->everyone
+   58s  h1:ok  h3:ok  h5:--  h8:ok  h4:ok  rules/switch:  3551  blocked: 88.67.131.182->everyone
+   68s  h1:ok  h3:ok  h5:--  h8:ok  h4:ok  rules/switch:  3575  blocked: 88.67.131.182->everyone
+== h4 floods for 25 s with 20 bytes of content per packet
+   84s  h1:ok  h3:--  h5:--  h8:--  h4:--  rules/switch:  3575  blocked: 88.67.131.182->everyone, h2->everyone, h4->everyone
+  103s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:  3575  blocked: 88.67.131.182->everyone, h2->everyone, h4->everyone
+  121s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:  3575  blocked: 88.67.131.182->everyone, h2->everyone, h4->everyone
+== h6 floods for 20 s from random MAC and IP addresses
+  138s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:  3739  blocked: 88.67.131.182->everyone, h2->everyone, h4->everyone
+  155s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:  3885  blocked: 10.47.223.139->everyone, 88.67.131.182->everyone, h2->everyone, h4->everyone
+  172s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:  3885  blocked: 10.212.152.111->everyone, 10.47.223.139->everyone, 88.67.131.182->everyone, h2->everyone, h4->everyone
+  190s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:  3885  blocked: 10.212.152.111->everyone, 10.47.223.139->everyone, 88.67.131.182->everyone, h2->everyone, h4->everyone
+== attacks are over
+  212s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:  3885  blocked: 10.212.152.111->everyone, 10.47.223.139->everyone, 88.67.131.182->everyone, h2->everyone, h4->everyone
+  234s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:  3885  blocked: 10.212.152.111->everyone, 10.47.223.139->everyone, 88.67.131.182->everyone, h2->everyone, h4->everyone
+  256s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:  3885  blocked: 10.212.152.111->everyone, 10.47.223.139->everyone, 88.67.131.182->everyone, h2->everyone, h4->everyone
+  278s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:  3885  blocked: 10.212.152.111->everyone, 10.47.223.139->everyone, 88.67.131.182->everyone, h2->everyone, h4->everyone
+  300s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:  3885  blocked: 10.212.152.111->everyone, 10.47.223.139->everyone, 88.67.131.182->everyone, h2->everyone, h4->everyone
+  323s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:  3885  blocked: 10.212.152.111->everyone, 10.47.223.139->everyone, 88.67.131.182->everyone, h2->everyone, h4->everyone
+# rules installed by the controller
+      5 Attack from IP 10.0.0.2 BLOCKED!
+      3 Attack from IP 10.0.0.4 BLOCKED!
+      1 Attack from IP 88.67.131.182 BLOCKED!
+      1 Attack from IP 10.47.223.139 BLOCKED!
+      1 Attack from IP 10.212.152.111 BLOCKED!
+      1 1 RLock(s) were not greened, to fix this error make sure you run eventlet.monkey_patch() before importing any other modules.

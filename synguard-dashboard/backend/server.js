@@ -1,46 +1,97 @@
+const crypto = require('crypto');
+const { finished } = require('stream');
 const express = require('express');
 const cors = require('cors');
+const helmet = require('helmet');
 const http = require('http');
 const { Server } = require('socket.io');
 const sqlite3 = require('sqlite3').verbose();
 const bcrypt = require('bcrypt');
-const jwt = require('jsonwebtoken');
+const { loadConfig, initialAdmin, ConfigError } = require('./config');
+const { createAuth, requireServiceKey, fail } = require('./auth');
+const { checkCredentials, checkNewPassword, checkNewUser, checkTrafficLog, isText } = require('./validation');
+const { loginLimits, passwordChangeLimit } = require('./rateLimits');
+
+// Configuration errors explain themselves; anything else is printed in full.
+function stopStartup(err) {
+    console.error('[FATAL]', err instanceof ConfigError ? err.message : err);
+    process.exit(1);
+}
+
+let config;
+try {
+    config = loadConfig();
+} catch (err) {
+    stopStartup(err);
+}
 
 const app = express();
-const PORT = 3001; 
-const JWT_SECRET = "synguard-super-secret-key-123"; // Password for security token
+app.set('trust proxy', config.trustProxy);
 
-app.use(cors());
+app.use(helmet());
+app.use(cors({ origin: config.corsOrigins }));
 app.use(express.json());
 
 const server = http.createServer(app);
 const io = new Server(server, {
-    cors: { origin: "*", methods: ["GET", "POST"] }
+    cors: { origin: config.corsOrigins, methods: ["GET", "POST"] },
+    // Browsers do not apply CORS to WebSocket, so check the Origin header here as well.
+    // Clients outside a browser send no Origin and still need a valid token.
+    allowRequest: (req, callback) => {
+        const { origin } = req.headers;
+        callback(null, !origin || config.corsOrigins.includes(origin));
+    }
 });
 
 // ==========================================
 // 1. DATABASE (SQLite) SETUP AND TABLES
 // ==========================================
-const db = new sqlite3.Database('./db_data/synguard.db', (err) => {
-    if (err) console.error("[-] Database Error:", err.message);
-    else console.log("[+] SQLite Database Connection Successful (synguard.db)");
+const db = new sqlite3.Database(config.dbPath, (err) => {
+    if (err) stopStartup(new ConfigError(`Cannot open the database ${config.dbPath}: ${err.message}`));
+    console.log("[+] SQLite Database Connection Successful (synguard.db)");
 });
 
-db.serialize(() => {
+// Promise versions of the sqlite3 calls. A failed query rejects, and Express 5 turns
+// that into an error response instead of crashing the process.
+const dbGet = (sql, params = []) => new Promise((resolve, reject) => {
+    db.get(sql, params, (err, row) => (err ? reject(err) : resolve(row)));
+});
+
+const dbAll = (sql, params = []) => new Promise((resolve, reject) => {
+    db.all(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
+});
+const dbRun = (sql, params = []) => new Promise((resolve, reject) => {
+    db.run(sql, params, function (err) { return err ? reject(err) : resolve(this); });
+});
+
+const { signToken, userFromToken, requireAuth, requireAdmin } = createAuth({
+    jwtSecret: config.jwtSecret,
+    findUserById: (id) => dbGet(`SELECT id, username, role, created_at, token_version FROM users WHERE id = ?`, [id]),
+});
+
+const PUBLISHED_ADMIN_PASSWORD = 'admin123';
+
+async function prepareDatabase() {
     // VERY CRITICAL: Forcefully enabling Relational Database (Foreign Key) feature!
-    db.run("PRAGMA foreign_keys = ON;");
+    await dbRun("PRAGMA foreign_keys = ON;");
 
     // Users (Admins) Table
-    db.run(`CREATE TABLE IF NOT EXISTS users (
+    await dbRun(`CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         username TEXT UNIQUE,
         password TEXT,
         role TEXT,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        token_version INTEGER NOT NULL DEFAULT 0
     )`);
+    // Databases from older versions do not have this column yet
+    const columns = await dbAll(`PRAGMA table_info(users)`);
+    if (!columns.some((column) => column.name === 'token_version')) {
+        await dbRun(`ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0`);
+    }
 
     // Incidents Table - 🔗 UPDATED WITH FOREIGN KEY
-    db.run(`CREATE TABLE IF NOT EXISTS incidents (
+    await dbRun(`CREATE TABLE IF NOT EXISTS incidents (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
         source_ip TEXT,
@@ -52,77 +103,128 @@ db.serialize(() => {
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
     )`);
 
-    // Create Default Admin Account (If no users exist)
-    db.get(`SELECT count(*) as count FROM users`, async (err, row) => {
-        if (row && row.count === 0) {
-            const hashedPw = await bcrypt.hash("admin123", 10);
-            db.run(`INSERT INTO users (username, password, role) VALUES (?, ?, ?)`, 
-                ["admin", hashedPw, "admin"]);
-            console.log("[!] Default Admin added to the system (Username: admin, Password: admin123)");
+    // Who did what, for later investigation. Names are stored as text on purpose, so that an
+    // entry stays readable after the account is deleted.
+    await dbRun(`CREATE TABLE IF NOT EXISTS audit_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        timestamp TEXT NOT NULL,
+        action TEXT NOT NULL,
+        actor TEXT,
+        target TEXT,
+        address TEXT
+    )`);
+
+    // Create the first admin from the environment (only if no users exist)
+    const { count } = await dbGet(`SELECT count(*) as count FROM users`);
+    if (count === 0) {
+        const admin = initialAdmin(process.env);
+        await dbRun(`INSERT INTO users (username, password, role) VALUES (?, ?, ?)`,
+            [admin.username, await bcrypt.hash(admin.password, 10), "admin"]);
+        console.log(`[+] First admin account created: ${admin.username}`);
+    }
+
+    // Databases from older versions keep their old default account. It is not blocked,
+    // because logging in is the only way to change its password.
+    for (const admin of await dbAll(`SELECT username, password FROM users WHERE role = 'admin'`)) {
+        if (await bcrypt.compare(PUBLISHED_ADMIN_PASSWORD, admin.password)) {
+            console.warn(`[SECURITY] Admin "${admin.username}" still uses the default password that is public in this repository. Change it now in the dashboard under User Management.`);
         }
-    });
+    }
+}
+
+// ID of the admin who most recently opened the dashboard. New incidents are assigned to
+// them. Set only from a verified token, never from a value sent by the client.
+let activeAdminId = null;
+
+// Reject the connection before any event is exchanged if the token is not valid.
+io.use(async (socket, next) => {
+    try {
+        socket.data.user = await userFromToken(socket.handshake.auth?.token);
+        next(socket.data.user ? undefined : new Error('unauthorized'));
+    } catch (err) {
+        // For example a locked database. The message is sent to the client, so keep it general.
+        console.error("[-] Socket login failed:", err);
+        next(new Error('unavailable'));
+    }
 });
 
-// Variable to hold the ID of the active admin currently viewing the screen
-let activeAdminId = null; 
-
 io.on('connection', (socket) => {
+    const { user } = socket.data;
     console.log(`🟢 Frontend Connected! Socket ID: ${socket.id}`);
 
-    // When the "I logged in, I'm looking at the screen" signal comes from the UI:
-    socket.on('admin-active', (userId) => {
-        activeAdminId = userId;
+    if (user.role === 'admin') {
+        activeAdminId = user.id;
         console.log(`[+] On-duty Admin is online. Active User ID: ${activeAdminId}`);
-    });
+    }
+
+    // A socket outlives the request that opened it, so end it when the token expires
+    // or the account is deleted (see DELETE /api/users/:id).
+    socket.join(`user:${user.id}`);
+    const expiry = setTimeout(() => socket.disconnect(true), user.tokenExpiresAt - Date.now());
 
     socket.on('disconnect', () => {
+        clearTimeout(expiry);
         console.log(`🔴 A user disconnected from the UI.`);
         // Note: We don't immediately set activeAdminId to null here to prevent data loss on page refreshes.
     });
 });
 
+// The action has already happened, so a problem here is logged but not shown to the user.
+function audit(req, action, { actor = req.user?.username, target } = {}) {
+    dbRun(`INSERT INTO audit_log (timestamp, action, actor, target, address) VALUES (?, ?, ?, ?, ?)`,
+        [new Date().toISOString(), action, actor, target, req.ip])
+        .catch((err) => console.error("[-] Audit entry could not be stored:", action, err.message));
+}
+
 // ==========================================
 // 2. SECURE LOGIN API
 // ==========================================
-const loginHandler = (req, res) => {
+// Compared when the username does not exist, so both cases take the same time.
+const UNKNOWN_USER_HASH = bcrypt.hashSync(crypto.randomBytes(32).toString('hex'), 10);
+
+// Runs before the rate limit, so that only real login attempts reach the counter.
+const requireCredentials = (req, res, next) => {
+    const problem = checkCredentials(req.body ?? {});
+    if (problem) return fail(res, 400, problem);
+    next();
+};
+
+const loginHandler = async (req, res) => {
     const { username, password } = req.body;
+    const user = await dbGet(`SELECT * FROM users WHERE username = ?`, [username]);
 
-    db.get(`SELECT * FROM users WHERE username = ?`, [username], async (err, user) => {
-        if (err) return res.status(500).json({ success: false, message: "Database error!" });
-        if (!user) return res.status(401).json({ success: false, message: "User not found!" });
+    // Cryptographically Compare Password
+    const match = await bcrypt.compare(password, user ? user.password : UNKNOWN_USER_HASH);
+    // One message for both cases, so the answer does not reveal which usernames exist
+    if (!user || !match) {
+        // People sometimes type their password into the username field, so unknown names are not stored.
+        audit(req, 'login_failed', { target: user ? user.username : '(unknown user)' });
+        return fail(res, 401, "Invalid username or password.");
+    }
+    audit(req, 'login', { actor: user.username });
 
-        // Cryptographically Compare Password
-        const match = await bcrypt.compare(password, user.password);
-        if (!match) return res.status(401).json({ success: false, message: "Incorrect password!" });
-
-        // Login Successful -> Generate JWT Token
-        const token = jwt.sign({ id: user.id, role: user.role, username: user.username }, JWT_SECRET, { expiresIn: '8h' });
-        
-        res.status(200).json({ 
-            success: true, 
-            message: "Login Successful", 
-            token: token,
-            role: user.role,
-            username: user.username,
-            user_id: user.id
-        });
+    // Login Successful -> Generate JWT Token
+    res.status(200).json({
+        success: true,
+        message: "Login Successful",
+        token: signToken(user),
+        role: user.role,
+        username: user.username,
+        user_id: user.id
     });
 };
 
 // CONNECTING ALL UI LOGIN TABS (User/Admin) TO THE SAME DATABASE!
-app.post('/api/login', loginHandler);
-app.post('/api/admin/login', loginHandler);
-app.post('/api/auth/login', loginHandler);
+app.post('/api/login', requireCredentials, loginLimits, loginHandler);
+app.post('/api/admin/login', requireCredentials, loginLimits, loginHandler);
+app.post('/api/auth/login', requireCredentials, loginLimits, loginHandler);
 
 // ==========================================
 // 3. PERSISTENT INCIDENT LOGS API
 // ==========================================
-app.get('/api/incidents', (req, res) => {
+app.get('/api/incidents', requireAuth, async (req, res) => {
     // Newest attacks on top (ORDER BY timestamp DESC)
-    db.all(`SELECT * FROM incidents ORDER BY timestamp DESC LIMIT 100`, [], (err, rows) => {
-        if (err) res.status(500).json({ error: err.message });
-        else res.json(rows);
-    });
+    res.json(await dbAll(`SELECT * FROM incidents ORDER BY timestamp DESC LIMIT 100`));
 });
 
 // ==========================================
@@ -130,8 +232,16 @@ app.get('/api/incidents', (req, res) => {
 // ==========================================
 const WHITE_LIST = ["10.0.0.2"]; 
 
-app.post('/api/traffic-log', (req, res) => {
-    const { src_ip, status, probability, detection_time } = req.body; 
+// Normal flows are reported all the time, also during an attack. Without a minimum time
+// the next one would remove the alert before anyone can see it.
+const ALERT_SECONDS = 10;
+let lastAttackAt = 0;
+
+app.post('/api/traffic-log', requireServiceKey(config.serviceApiKey), (req, res) => {
+    const { src_ip, status, probability, detection_time, packets_per_second } = req.body ?? {};
+    const problem = checkTrafficLog({ src_ip, status, probability, detection_time, packets_per_second });
+    if (problem) return fail(res, 400, problem);
+
     const logTime = new Date().toLocaleTimeString('en-US', { hour12: false });
     
     let dangerLevel = probability * 100;
@@ -140,25 +250,28 @@ app.post('/api/traffic-log', (req, res) => {
         dangerLevel = 2; 
     }
 
-    const isAttack = status.includes("DROP") || dangerLevel > 85;
+    // The AI service has already decided and the controller acts on that decision. A second
+    // threshold here would show flows as blocked that were allowed.
+    // The replies of an attacked server are often rated as an attack as well. They stay visible in
+    // the log view, but must not name the server as the attacker.
+    const isAttack = status.includes("DROP") && !WHITE_LIST.includes(src_ip);
 
     // A. GRAPHS AND RIGHT-SIDE PERCENTAGE GAUGE
-    const realisticTraffic = isAttack ? Math.floor(Math.random() * 1500 + 500) : Math.floor(Math.random() * 50 + 10);
-    
     io.emit('traffic-update', {
         src_ip: src_ip,
         status: isAttack ? "DROP" : "ALLOW", 
         probability: dangerLevel,  
         confidence: dangerLevel,   
-        packetFlow: realisticTraffic,
+        packetFlow: Math.round(packets_per_second),
         timestamp: Date.now()
     });
 
     // B. ON-SCREEN TERMINAL
-    io.emit('terminal-event', `[${logTime}] AI DETECTION | Target IP: ${src_ip} | Result: ${isAttack ? 'DDoS (DROP)' : 'Normal (ALLOW)'} | Probability: ${dangerLevel.toFixed(1)}%`);
+    io.emit('terminal-event', `[${logTime}] AI DETECTION | Target IP: ${src_ip} | Result: ${status} | Probability: ${(probability * 100).toFixed(1)}%`);
 
     // C. ATTACK STATUS -> PERSISTENT RECORD IN SQL DATABASE
     if (isAttack) {
+        lastAttackAt = Date.now();
         io.emit('xai-alert', {
             probability: dangerLevel.toFixed(0),
             reason: `High-frequency Anomaly / DDoS detected. IP: ${src_ip}`,
@@ -170,10 +283,12 @@ app.post('/api/traffic-log', (req, res) => {
 
         // 🚨 Writing directly to the SQL Database instead of RAM!
         const stmt = db.prepare(`INSERT INTO incidents (timestamp, source_ip, attack_type, severity, detection_time, probability, user_id) VALUES (?, ?, ?, ?, ?, ?, ?)`);
-        stmt.run(new Date().toISOString(), src_ip, "DDoS L4 Flood", "CRITICAL", detection_time, dangerLevel.toFixed(2), activeAdminId);
+        stmt.run([new Date().toISOString(), src_ip, "DDoS L4 Flood", "CRITICAL", detection_time, dangerLevel.toFixed(2), activeAdminId], (err) => {
+            if (err) console.error("[-] Incident could not be stored:", err.message);
+        });
         stmt.finalize();
 
-    } else {
+    } else if (Date.now() - lastAttackAt > ALERT_SECONDS * 1000) {
         io.emit('xai-alert', null);
     }
 
@@ -183,85 +298,106 @@ app.post('/api/traffic-log', (req, res) => {
 // ==========================================
 // 5. USER MANAGEMENT (Admins Only)
 // ==========================================
-app.get('/api/users', (req, res) => {
-    db.all(`SELECT id, username, role, created_at FROM users`, [], (err, rows) => {
-        if (err) res.status(500).json({ error: err.message });
-        else res.json(rows);
-    });
+// The logged-in user's own record (My Profile page)
+app.get('/api/users/me', requireAuth, (req, res) => {
+    const { id, username, role, created_at } = req.user;
+    res.json({ id, username, role, created_at });
 });
 
-app.post('/api/users', async (req, res) => {
-    const { username, password, role } = req.body;
+app.get('/api/users', requireAuth, requireAdmin, async (req, res) => {
+    res.json(await dbAll(`SELECT id, username, role, created_at FROM users`));
+});
+
+app.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
+    const { username, password, role } = req.body ?? {};
+    const problem = checkNewUser({ username, password, role });
+    if (problem) return fail(res, 400, problem);
+
     try {
         const hashedPw = await bcrypt.hash(password, 10);
-        db.run(`INSERT INTO users (username, password, role) VALUES (?, ?, ?)`, [username, hashedPw, role], function(err) {
-            if (err) return res.status(400).json({ error: "Username already exists or an error occurred." });
-            res.json({ id: this.lastID, username, role });
-        });
-    } catch (error) {
-        res.status(500).json({ error: "Encryption error" });
+        const { lastID } = await dbRun(`INSERT INTO users (username, password, role) VALUES (?, ?, ?)`, [username, hashedPw, role]);
+        audit(req, 'user_created', { target: `${username} (${role})` });
+        res.json({ id: lastID, username, role });
+    } catch (err) {
+        if (err.code !== 'SQLITE_CONSTRAINT') throw err;
+        fail(res, 400, "Username already exists.");
     }
 });
 
 // 🛡️ SECURE DELETE: The last admin in the system cannot be deleted!
-app.delete('/api/users/:id', (req, res) => {
-    const userId = req.params.id;
+app.delete('/api/users/:id', requireAuth, requireAdmin, async (req, res) => {
+    const userId = Number(req.params.id);
+    if (!Number.isInteger(userId)) return fail(res, 400, "Invalid user id.");
 
-    // First check the role of the user to be deleted
-    db.get(`SELECT role FROM users WHERE id = ?`, [userId], (err, user) => {
-        if (err || !user) return res.status(404).json({ error: "User not found!" });
+    const user = await dbGet(`SELECT username, role FROM users WHERE id = ?`, [userId]);
+    if (!user) return fail(res, 404, "User not found!");
 
-        if (user.role === 'admin') {
-            // If trying to delete an admin, count how many admins are left in the system
-            db.get(`SELECT count(*) as adminCount FROM users WHERE role = 'admin'`, (err, row) => {
-                if (row.adminCount <= 1) {
-                    return res.status(400).json({ error: "You cannot delete the LAST admin in the system! You cannot lock out the system." });
-                }
-                // If there are other admins, proceed with deletion
-                deleteUser(userId, res);
-            });
-        } else {
-            // If it's a normal user, delete directly without mercy
-            deleteUser(userId, res);
-        }
-    });
+    // Counting and deleting in one statement: two simultaneous requests cannot both pass the check.
+    const { changes } = await dbRun(
+        `DELETE FROM users WHERE id = ? AND (role <> 'admin' OR (SELECT count(*) FROM users WHERE role = 'admin') > 1)`,
+        [userId]
+    );
+    if (changes === 0) {
+        return fail(res, 400, "You cannot delete the LAST admin in the system! You cannot lock out the system.");
+    }
+
+    audit(req, 'user_deleted', { target: `${user.username} (${user.role})` });
+
+    // A deleted id would break the foreign key of every new incident.
+    if (activeAdminId === userId) activeAdminId = null;
+    io.in(`user:${userId}`).disconnectSockets(true);
+    res.json({ deleted: changes, message: "User successfully deleted." });
 });
 
-function deleteUser(id, res) {
-    db.run(`DELETE FROM users WHERE id = ?`, id, function(err) {
-        if (err) res.status(500).json({ error: err.message });
-        else res.json({ deleted: this.changes, message: "User successfully deleted." });
-    });
-}
+// 🔐 PASSWORD CHANGE: always for the logged-in user, never for a name sent by the client
+app.post('/api/users/change-password', requireAuth, passwordChangeLimit, async (req, res) => {
+    const { oldPassword, newPassword } = req.body ?? {};
+    if (!isText(oldPassword, 1024)) return fail(res, 400, "Please enter your current password.");
+    const problem = checkNewPassword(newPassword);
+    if (problem) return fail(res, 400, problem);
 
-// 🔐 NEW FEATURE: PASSWORD CHANGE API
-app.post('/api/users/change-password', async (req, res) => {
-    const { username, oldPassword, newPassword } = req.body;
+    const { password: currentHash } = await dbGet(`SELECT password FROM users WHERE id = ?`, [req.user.id]);
+    if (!(await bcrypt.compare(oldPassword, currentHash))) {
+        audit(req, 'password_change_failed');
+        return fail(res, 400, "You entered your current password incorrectly!");
+    }
 
-    db.get(`SELECT * FROM users WHERE username = ?`, [username], async (err, user) => {
-        if (err) return res.status(500).json({ success: false, message: "Database error!" });
-        if (!user) return res.status(404).json({ success: false, message: "User not found!" });
+    // Also ends every session of this account, in case someone else knew the old password.
+    const { changes } = await dbRun(
+        `UPDATE users SET password = ?, token_version = token_version + 1 WHERE id = ? AND token_version = ?`,
+        [await bcrypt.hash(newPassword, 10), req.user.id, req.user.token_version]
+    );
+    if (changes === 0) return fail(res, 409, "Your password was changed at the same moment somewhere else. Please log in again.");
+    audit(req, 'password_changed');
+    const token = signToken({ ...req.user, token_version: req.user.token_version + 1 });
 
-        // Is the old password correct?
-        const match = await bcrypt.compare(oldPassword, user.password);
-        if (!match) return res.status(400).json({ success: false, message: "You entered your current password incorrectly!" });
-
-        // Encrypt and save the new password
-        try {
-            const hashedNewPw = await bcrypt.hash(newPassword, 10);
-            db.run(`UPDATE users SET password = ? WHERE username = ?`, [hashedNewPw, username], function(err) {
-                if (err) return res.status(500).json({ success: false, message: "Password could not be updated!" });
-                res.status(200).json({ success: true, message: "Your password has been successfully changed!" });
-            });
-        } catch (error) {
-            res.status(500).json({ success: false, message: "Encryption error" });
-        }
-    });
+    // Sockets have to log in again. Wait until the answer is sent, because this browser needs
+    // the new token from it to reconnect, or until the browser has left without reading it.
+    finished(res, () => io.in(`user:${req.user.id}`).disconnectSockets(true));
+    res.status(200).json({ success: true, message: "Your password has been successfully changed!", token });
 });
 
-server.listen(PORT, () => {
-    console.log(`=========================================`);
-    console.log(`🚀 SYNGUARD Backend Started on Port ${PORT}`);
-    console.log(`🔐 SQL Database and Encryption Active!`);
-    console.log(`=========================================`);
+// Newest entries first, 200 at a time. For older ones add ?before=<id of the last entry>.
+// Only admins may see who did what.
+app.get('/api/audit-log', requireAuth, requireAdmin, async (req, res) => {
+    const before = Number(req.query.before ?? Number.MAX_SAFE_INTEGER);
+    if (!Number.isInteger(before)) return fail(res, 400, "Invalid entry id.");
+    res.json(await dbAll(`SELECT * FROM audit_log WHERE id < ? ORDER BY id DESC LIMIT 200`, [before]));
 });
+
+// Last middleware: details go to the server log, the client gets only a short text.
+app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    const status = err.status >= 400 && err.status < 500 ? err.status : 500;
+    if (status === 500) console.error("[-] Unexpected error:", err);
+    fail(res, status, status === 500 ? "Internal server error." : "Invalid request.");
+});
+
+prepareDatabase().then(() => {
+    server.listen(config.port, () => {
+        console.log(`=========================================`);
+        console.log(`🚀 SYNGUARD Backend Started on Port ${config.port}`);
+        console.log(`🔐 SQL Database and Encryption Active!`);
+        console.log(`=========================================`);
+    });
+}).catch(stopStartup);

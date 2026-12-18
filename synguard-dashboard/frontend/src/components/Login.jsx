@@ -1,10 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ShieldAlert, ShieldCheck, User } from 'lucide-react';
-import { io } from 'socket.io-client'; // 🟢 NEWLY ADDED
-
-// 🟢 NEWLY ADDED: Defining the socket connection outside so it doesn't disconnect on page change
-const socket = io('http://localhost:3001');
+import { API_URL, saveSession } from '../api';
 
 export default function Login() {
   const [username, setUsername] = useState('');
@@ -16,7 +13,7 @@ export default function Login() {
   const handleLogin = async (e) => {
     e.preventDefault();
     try {
-      const res = await fetch('http://localhost:3001/api/auth/login', {
+      const res = await fetch(`${API_URL}/api/auth/login`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'
@@ -31,18 +28,11 @@ export default function Login() {
           setError('This account does not have admin privileges.');
           return;
         }
-        localStorage.setItem('token', data.token);
-        localStorage.setItem('username', data.username);
-        localStorage.setItem('role', data.role);
-        
-        localStorage.setItem('user_id', data.user_id);
-        
-        // 🚀 CRITICAL FIX: Changed to 'admin-active' to match the backend!
-        socket.emit('admin-active', data.user_id);
-        
+        // The dashboard opens the socket with this token; the server reads the user from it.
+        saveSession(data);
         navigate('/');
       } else {
-        setError(data.error || 'Login failed');
+        setError(data.message || 'Login failed');
       }
     } catch (err) {
       setError('Cannot connect to server');
