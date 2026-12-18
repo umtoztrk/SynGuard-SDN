@@ -40,38 +40,38 @@ Severity reflects the effect on this application. "Manual" means found by readin
 
 | # | Severity | Finding | Found by | Fixed in |
 | --- | --- | --- | --- | --- |
-| 1 | Critical | User management works without logging in | Manual | 8798ac5 |
-| 2 | High | JWT signing key published in the source | Manual, SAST | f045656 |
-| 3 | High | Default account `admin` / `admin123` | Manual | a8eb538 |
+| 1 | Critical | User management works without logging in | Manual | ad5d2e0 |
+| 2 | High | JWT signing key published in the source | Manual, SAST | 23bdcc1 |
+| 3 | High | Default account `admin` / `admin123` | Manual | 5d47f61 |
 | 4 | High | User database with password hashes in public git history | Manual | Action needed |
-| 5 | High | Anyone can post fake detections | Manual | 84d9e6c |
-| 6 | High | Open inference API makes the service key useless | Manual | c46c615 |
-| 7 | High | Socket.IO trusts a user ID from the client | Manual | 6fb6744 |
-| 8 | High | One anonymous login request stops the server | Manual | 5a43e4a |
-| 9 | High | Vite development server exposed to the network | Manual, dependency scan | 9928b64 |
-| 10 | High | Git history and secrets copied into the AI image | Manual | 510c275, 9590f39 |
-| 11 | Medium | Incidents readable without logging in | Manual | 5daa9aa |
-| 12 | Medium | Password change is open and trusts a username | Manual | dba026d |
-| 13 | Medium | Unlimited password guessing | Manual | b401ae0 |
-| 14 | Medium | Every website may read responses (CORS) | Manual, DAST | dfc72ed |
-| 15 | Medium | Dependencies with known vulnerabilities | Dependency scan | f2a7852 |
-| 16 | Medium | Unsupported base images, builds ignore the lockfile | Manual | d0966b5, 9590f39 |
-| 17 | Medium | No input validation | Manual | 5a43e4a, 7acf941 |
-| 18 | Low | Login reveals which usernames exist | Manual | ead0fbe |
-| 19 | Low | Misspelled package `brcypt` | Manual | 63d810f |
-| 20 | Low | Stack traces, SQL errors and missing security headers | Manual, DAST | 394b4fc, 9928b64, 1633d91 |
-| 21 | Low | Containers run as root | SAST | d0966b5, 9590f39, 9928b64 |
-| 22 | Low | Two simultaneous requests can delete the last admins | Manual | 566fa3c |
-| 23 | Low | CI actions can be changed by others, token not restricted | SAST | 1e2c7d6 |
-| 24 | Low | Dead code that would add `admin` / `admin` | Manual | c4fc381 |
-| 25 | High | The defence cuts off the attacked server and innocent hosts for good | Mininet | 419b171, 8b83b0d, e26edbc, 292937b, ff7cb2b, 27a510c, 3c32c5c |
-| 26 | High | One flood from forged addresses ends the detection on a switch | Mininet, review | a59c21d, 862abcb, b92584d, b06a316, 24d070b, 63843f4 |
-| 27 | High | The controller does not start with current os-ken versions | Mininet | b52598f |
-| 28 | Medium | Floods with content and UDP floods are never detected | Review | ec1e1c4 |
-| 29 | Medium | A stolen session survives a password change | Manual | 14f1c31, 619fede |
-| 30 | Low | No record of who added or deleted users | Manual | d67ff57, 8e3f6c4 |
-| 31 | Low | The dashboard shows invented numbers and hides its alerts | Manual, Mininet | b8926de, dbfa01f, de9eac1, 9c7b7c8 |
-| 32 | Low | The LSTM service does not start and has no protections | Manual | ff6a954, b40c789 |
+| 5 | High | Anyone can post fake detections | Manual | 8bdc8e7 |
+| 6 | High | Open inference API makes the service key useless | Manual | fc70159 |
+| 7 | High | Socket.IO trusts a user ID from the client | Manual | 84b0dcd |
+| 8 | High | One anonymous login request stops the server | Manual | 7f0846d |
+| 9 | High | Vite development server exposed to the network | Manual, dependency scan | 6468abe |
+| 10 | High | Git history and secrets copied into the AI image | Manual | 37a9df9, 47cdb11 |
+| 11 | Medium | Incidents readable without logging in | Manual | e0e4780 |
+| 12 | Medium | Password change is open and trusts a username | Manual | a4564a0 |
+| 13 | Medium | Unlimited password guessing | Manual | 703a706 |
+| 14 | Medium | Every website may read responses (CORS) | Manual, DAST | 54fd62e |
+| 15 | Medium | Dependencies with known vulnerabilities | Dependency scan | cbf0859 |
+| 16 | Medium | Unsupported base images, builds ignore the lockfile | Manual | 1861614, 47cdb11 |
+| 17 | Medium | No input validation | Manual | 7f0846d, b07eb18 |
+| 18 | Low | Login reveals which usernames exist | Manual | 1dbe754 |
+| 19 | Low | Misspelled package `brcypt` | Manual | d77f24e |
+| 20 | Low | Stack traces, SQL errors and missing security headers | Manual, DAST | b2dd737, 6468abe, 37c87f3 |
+| 21 | Low | Containers run as root | SAST | 1861614, 47cdb11, 6468abe |
+| 22 | Low | Two simultaneous requests can delete the last admins | Manual | 9e2d1b6 |
+| 23 | Low | CI actions can be changed by others, token not restricted | SAST | fcefa2e |
+| 24 | Low | Dead code that would add `admin` / `admin` | Manual | c8d64f4 |
+| 25 | High | The defence cuts off the attacked server and innocent hosts for good | Mininet | 99eb85c, 85ee99d, 49d97bd, a78ad79, 77add2a, ef098e2, 631891b |
+| 26 | High | One flood from forged addresses ends the detection on a switch | Mininet, review | 5d2f1ab, 9719338, 3445952, c8bbd41, 13ba6c6, 7352e6f |
+| 27 | High | The controller does not start with current os-ken versions | Mininet | c2fee08 |
+| 28 | Medium | Floods with content and UDP floods are never detected | Review | d680063 |
+| 29 | Medium | A stolen session survives a password change | Manual | 423bfdf, 176a168 |
+| 30 | Low | No record of who added or deleted users | Manual | 79e0a18, 7c2a10f |
+| 31 | Low | The dashboard shows invented numbers and hides its alerts | Manual, Mininet | 8f695a4, b415024, b5d528b, e807566 |
+| 32 | Low | The LSTM service does not start and has no protections | Manual | c6806c4, c223c59 |
 
 "Check" numbers below refer to [before/exploit-check.txt](before/exploit-check.txt) and
 [after/exploit-check.txt](after/exploit-check.txt). Tests are in
@@ -234,16 +234,16 @@ below. Each one was reproduced by the reviewer, by the author, or by both before
 
 | Severity | Problem | Origin | Fixed in |
 | --- | --- | --- | --- |
-| Medium | Malformed requests counted as failed logins. Ten locked one account and fifty locked everyone out for 15 minutes. A website the admin visits could send them. | First round | 536ec15, bcae873 |
-| Medium | The server did not mention that an old database still accepts `admin123`. | `main` | 5d28396 |
-| Low | An IPv6 address may carry any text after a `%`, which allowed forged log lines. This report had claimed that such text was rejected. | First round | f3ab548 |
-| Low | An expired tab logged out a newer session in another tab. | First round | d185e69 |
-| Low | `JWT_SECRET` and `SERVICE_API_KEY` could be identical, so the AI service's key could sign admin tokens. | First round | 658bcad |
-| Low | After a short database lock the live view never reconnected, and the raw SQLite error was sent to the client. | First round | eab3a2a |
-| Low | Startup problems were hidden: exit code 0 without a database, a failed first admin reported as created, invalid `PORT` and `CORS_ORIGIN` accepted. | Both | 9936b13, 8bb38f8 |
-| Low | The dashboard no longer worked at `http://127.0.0.1:5173`. | First round | f69aeae |
-| Low | The database file was readable by other users of the host. | `main` | 872e7a9 |
-| Low | Eight protections had no test, and one broken protection would have made the tests hang. | First round | 2d68a9f, 89e0375 |
+| Medium | Malformed requests counted as failed logins. Ten locked one account and fifty locked everyone out for 15 minutes. A website the admin visits could send them. | First round | 7fc87b6, 485a754 |
+| Medium | The server did not mention that an old database still accepts `admin123`. | `main` | 9af3a6a |
+| Low | An IPv6 address may carry any text after a `%`, which allowed forged log lines. This report had claimed that such text was rejected. | First round | 8e7a3b6 |
+| Low | An expired tab logged out a newer session in another tab. | First round | f5ef587 |
+| Low | `JWT_SECRET` and `SERVICE_API_KEY` could be identical, so the AI service's key could sign admin tokens. | First round | d7a8e7b |
+| Low | After a short database lock the live view never reconnected, and the raw SQLite error was sent to the client. | First round | a305f99 |
+| Low | Startup problems were hidden: exit code 0 without a database, a failed first admin reported as created, invalid `PORT` and `CORS_ORIGIN` accepted. | Both | d6c90c8, fe38fea |
+| Low | The dashboard no longer worked at `http://127.0.0.1:5173`. | First round | 6a09cf4 |
+| Low | The database file was readable by other users of the host. | `main` | 082e5cf |
+| Low | Eight protections had no test, and one broken protection would have made the tests hang. | First round | a949172, f07c8cd |
 
 ### Second review
 
@@ -253,10 +253,10 @@ sessions are part of findings 25-29 above. These were mistakes in the second rou
 
 | Severity | Problem | Fixed in |
 | --- | --- | --- |
-| Medium | With many rules, a switch answers in several messages, and the controller asked again after the first one. It worked on counters up to 22 seconds old, although commit 862abcb claims it cannot fall behind. | b92584d, e6a3b65 |
-| Low | If the browser left during a password change, other live connections of the account stayed open. | 619fede |
-| Medium | A host whose address was forged was cut off for a minute, although commit 8b83b0d claims everyone else keeps their connection. The same wrong claim in b06a316 was found later, when the scenario was run again. | b06a316, ff7cb2b, 27a510c |
-| Low | After a block expired, the first measurement was averaged over the whole pause, so the attack ran longer each time. | c83f87d |
+| Medium | With many rules, a switch answers in several messages, and the controller asked again after the first one. It worked on counters up to 22 seconds old, although commit 9719338 claims it cannot fall behind. | 3445952, c653505 |
+| Low | If the browser left during a password change, other live connections of the account stayed open. | 176a168 |
+| Medium | A host whose address was forged was cut off for a minute, although commit 85ee99d claims everyone else keeps their connection. The same wrong claim in c8bbd41 was found later, when the scenario was run again. | c8bbd41, 77add2a, ef098e2 |
+| Low | After a block expired, the first measurement was averaged over the whole pause, so the attack ran longer each time. | 303f441 |
 
 ### Third review
 
@@ -265,9 +265,9 @@ against pushing them as they were.
 
 | Severity | Problem | Fixed in |
 | --- | --- | --- |
-| High | The echo logic of ff7cb2b could take the real attack for an echo of the server's answers and ignore it, even in an ordinary flood. In one of ten test floods this took 12.9 seconds. | 3c32c5c |
-| Medium | Every forged MAC address was remembered for ever, and removing old notes made each packet about 20 times slower to handle. | 63843f4 |
-| Low | Notes about installed rules were kept when a switch reconnected, although it may have lost the rules. | 63843f4 |
+| High | The echo logic of 77add2a could take the real attack for an echo of the server's answers and ignore it, even in an ordinary flood. In one of ten test floods this took 12.9 seconds. | 631891b |
+| Medium | Every forged MAC address was remembered for ever, and removing old notes made each packet about 20 times slower to handle. | 7352e6f |
+| Low | Notes about installed rules were kept when a switch reconnected, although it may have lost the rules. | 7352e6f |
 
 The reviewer tried to fix the first problem by comparing packet rates and found that rates cannot tell an
 attack from an innocent host's reaction. The fix compares the MAC addresses of both sides instead.
@@ -317,7 +317,7 @@ this list may still be incomplete.
 
 ## What was not tested
 
-- **The corrections after the third review** (3c32c5c, 63843f4) were tested, but not reviewed by anyone else.
+- **The corrections after the third review** (631891b, 7352e6f) were tested, but not reviewed by anyone else.
 - **The GitHub Actions run.** The branch was not pushed. Its test jobs were reproduced in Linux containers.
 - **`start.sh` on a Linux desktop.** It opens terminal windows. The controller command and the topology it
   uses were tested in the Mininet container instead.
