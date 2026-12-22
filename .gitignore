@@ -7,3 +7,7 @@ db_data/
 __pycache__/
 *.swo
 *.swp
+*.key
+*.pem
+*.p12
+*.pfx

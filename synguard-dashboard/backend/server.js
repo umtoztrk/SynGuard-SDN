@@ -46,7 +46,9 @@ const io = new Server(server, {
 // ==========================================
 // 1. DATABASE (SQLite) SETUP AND TABLES
 // ==========================================
-const db = new sqlite3.Database(config.dbPath, (err) => {
+const recovering = process.argv[2] === 'recover-account';
+const dbMode = sqlite3.OPEN_READWRITE | sqlite3.OPEN_FULLMUTEX | (recovering ? 0 : sqlite3.OPEN_CREATE);
+const db = new sqlite3.Database(config.dbPath, dbMode, (err) => {
     if (err) stopStartup(new ConfigError(`Cannot open the database ${config.dbPath}: ${err.message}`));
     console.log("[+] SQLite Database Connection Successful (synguard.db)");
 });
@@ -66,7 +68,8 @@ const dbRun = (sql, params = []) => new Promise((resolve, reject) => {
 
 const { signToken, userFromToken, requireAuth, requireAdmin } = createAuth({
     jwtSecret: config.jwtSecret,
-    findUserById: (id) => dbGet(`SELECT id, username, role, created_at, token_version FROM users WHERE id = ?`, [id]),
+    findUserById: (id) => dbGet(`SELECT id, username, role, created_at, token_version
+        FROM users WHERE id = ? AND reset_required = 0`, [id]),
 });
 
 const PUBLISHED_ADMIN_PASSWORD = 'admin123';
@@ -82,12 +85,33 @@ async function prepareDatabase() {
         password TEXT,
         role TEXT,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        token_version INTEGER NOT NULL DEFAULT 0
+        token_version INTEGER NOT NULL DEFAULT 0,
+        reset_required INTEGER NOT NULL DEFAULT 0
     )`);
-    // Databases from older versions do not have this column yet
-    const columns = await dbAll(`PRAGMA table_info(users)`);
-    if (!columns.some((column) => column.name === 'token_version')) {
-        await dbRun(`ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0`);
+    // Before token_version, accounts could be created without authentication.
+    // Require local verification of each legacy account. Migrate atomically so
+    // an interrupted upgrade cannot skip the reset on the next start.
+    await dbRun('BEGIN IMMEDIATE');
+    try {
+        const columns = new Set((await dbAll('PRAGMA table_info(users)')).map(c => c.name));
+        if (!columns.has('reset_required')) {
+            await dbRun('ALTER TABLE users ADD COLUMN reset_required INTEGER NOT NULL DEFAULT 0');
+        }
+        if (!columns.has('token_version')) {
+            await dbRun('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0');
+            await dbRun('UPDATE users SET reset_required = 1, token_version = token_version + 1');
+        }
+        // Already upgraded databases can still have the published default.
+        const admins = await dbAll("SELECT id, password FROM users WHERE role = 'admin' AND reset_required = 0");
+        for (const admin of admins) {
+            if (await bcrypt.compare(PUBLISHED_ADMIN_PASSWORD, admin.password)) {
+                await dbRun('UPDATE users SET reset_required = 1, token_version = token_version + 1 WHERE id = ?', [admin.id]);
+            }
+        }
+        await dbRun('COMMIT');
+    } catch (err) {
+        await dbRun('ROLLBACK');
+        throw err;
     }
 
     // Incidents Table - 🔗 UPDATED WITH FOREIGN KEY
@@ -123,12 +147,8 @@ async function prepareDatabase() {
         console.log(`[+] First admin account created: ${admin.username}`);
     }
 
-    // Databases from older versions keep their old default account. It is not blocked,
-    // because logging in is the only way to change its password.
-    for (const admin of await dbAll(`SELECT username, password FROM users WHERE role = 'admin'`)) {
-        if (await bcrypt.compare(PUBLISHED_ADMIN_PASSWORD, admin.password)) {
-            console.warn(`[SECURITY] Admin "${admin.username}" still uses the default password that is public in this repository. Change it now in the dashboard under User Management.`);
-        }
+    for (const user of await dbAll('SELECT id, username, role FROM users WHERE reset_required = 1')) {
+        console.warn('[SECURITY] Locked legacy account. Verify ownership before local recovery:', JSON.stringify(user));
     }
 }
 
@@ -196,7 +216,7 @@ const loginHandler = async (req, res) => {
     // Cryptographically Compare Password
     const match = await bcrypt.compare(password, user ? user.password : UNKNOWN_USER_HASH);
     // One message for both cases, so the answer does not reveal which usernames exist
-    if (!user || !match) {
+    if (!user || user.reset_required || !match) {
         // People sometimes type their password into the username field, so unknown names are not stored.
         audit(req, 'login_failed', { target: user ? user.username : '(unknown user)' });
         return fail(res, 401, "Invalid username or password.");
@@ -305,7 +325,7 @@ app.get('/api/users/me', requireAuth, (req, res) => {
 });
 
 app.get('/api/users', requireAuth, requireAdmin, async (req, res) => {
-    res.json(await dbAll(`SELECT id, username, role, created_at FROM users`));
+    res.json(await dbAll(`SELECT id, username, role, created_at, reset_required FROM users`));
 });
 
 app.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
@@ -334,7 +354,8 @@ app.delete('/api/users/:id', requireAuth, requireAdmin, async (req, res) => {
 
     // Counting and deleting in one statement: two simultaneous requests cannot both pass the check.
     const { changes } = await dbRun(
-        `DELETE FROM users WHERE id = ? AND (role <> 'admin' OR (SELECT count(*) FROM users WHERE role = 'admin') > 1)`,
+        `DELETE FROM users WHERE id = ? AND (role <> 'admin' OR reset_required = 1 OR
+         (SELECT count(*) FROM users WHERE role = 'admin' AND reset_required = 0) > 1)`,
         [userId]
     );
     if (changes === 0) {
@@ -393,11 +414,20 @@ app.use((err, req, res, next) => {
     fail(res, status, status === 500 ? "Internal server error." : "Invalid request.");
 });
 
-prepareDatabase().then(() => {
+async function start() {
+    if (recovering) {
+        const { recoverAccount } = require('./recovery');
+        await recoverAccount(process.argv.slice(3), { dbGet, dbRun });
+        db.close();
+        return;
+    }
+    await prepareDatabase();
     server.listen(config.port, () => {
         console.log(`=========================================`);
         console.log(`🚀 SYNGUARD Backend Started on Port ${config.port}`);
         console.log(`🔐 SQL Database and Encryption Active!`);
         console.log(`=========================================`);
     });
-}).catch(stopStartup);
+}
+
+start().catch(stopStartup);

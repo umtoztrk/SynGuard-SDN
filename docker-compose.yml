@@ -3,10 +3,10 @@ services:
     build: .
     container_name: synguard_ai
     ports:
-      # Only for the SDN controller on this machine. Anyone who can reach this port can
-      # create incidents, because the service forwards results with a valid key.
+      # Host controller only. The API also authenticates every request.
       - "127.0.0.1:8000:8000"
     environment:
+      CONTROLLER_API_KEY: ${CONTROLLER_API_KEY:?Set CONTROLLER_API_KEY in .env, see .env.example}
       SERVICE_API_KEY: ${SERVICE_API_KEY:?Set SERVICE_API_KEY in .env, see .env.example}
     restart: unless-stopped
 

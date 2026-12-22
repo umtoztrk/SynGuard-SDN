@@ -10,3 +10,7 @@ db_data
 **/__pycache__
 docs
 synguard-dashboard
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx

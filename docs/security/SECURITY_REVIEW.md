@@ -1,5 +1,11 @@
 # Security review of the SynGuard dashboard
 
+> **Upgrade note.** The scan results and findings below describe the December 17 review.
+> The current controller uses one loopback OpenFlow listener by default and requires
+> mutual TLS for remote switches. Prediction now requires a separate controller key.
+> Legacy accounts can be locked during migration. Follow the [current recovery instructions](#upgrading-an-existing-installation)
+> instead of logging in with the old default password.
+
 **Date:** 17 December 2026 · **Compared:** `main` (098e967) and branch `security/hardening`
 **Scope:** Node.js backend, React dashboard, FastAPI inference services, SDN controller, Docker files, CI workflow
 
@@ -327,19 +333,35 @@ this list may still be incomplete.
 
 ## Upgrading an existing installation
 
-The old secret and password are public, so both must be replaced.
+1. Stop the old services and take a protected backup of the SQLite directory. Keep the panel on
+   localhost while checking the accounts. Do not run an older server against the upgraded database.
+2. Follow the [configuration guide](../../README.md#installation). Generate three independent keys.
+   Rotate any previously exposed JWT and service keys. Changing `JWT_SECRET` invalidates old tokens.
+   Add the unquoted `CONTROLLER_API_KEY` to the project `.env`. Restart the host controller after changing it.
+3. Start the new services with `docker compose up -d --build` and check `docker compose logs node-backend`.
+   The first migration locks **all existing accounts on databases without token_version** because
+   those installations allowed unauthenticated account creation. On previously upgraded databases,
+   admins still using the known default password are locked. Other users on those databases keep
+   their passwords. Review them separately, including any credentials exposed in Git history.
+4. Match the numeric ID, name and role in each `[SECURITY]` line to a verified account owner.
+   Recover a trusted administrator first. Replace `1` below with that account's **verified ID**.
 
-1. Create `.env` (see the README) with **new** values. The new `JWT_SECRET` ends all old sessions.
-2. Keep the dashboard on localhost and start it: `docker compose up -d --build`.
-3. Look for `[SECURITY]` in `docker compose logs node-backend`. If it appears, log in as `admin`, open
-   **User Management**, and change the password with the key icon on your own row. This also ends every
-   session that someone else opened with `admin123`. A database that already has users ignores `ADMIN_PASSWORD`.
-4. Delete every account you do not recognise. Anyone could have added one.
-5. Update the packages on the Mininet machine: `pip install -r requirements.txt`.
-6. Do not rely on old incidents as evidence. Anyone could have written them.
+   ```bash
+   docker compose exec --user node node-backend node server.js recover-account 1
+   ```
 
-If the old data is not needed, stop the stack and delete `db_data/` instead. The next start creates a
-new database with the admin from `.env`. Steps 1-3 were tested with a database made by the old version.
+   On a native installation run `node server.js recover-account 1` from the backend directory
+   with the same configuration and database path as the server. Use an interactive terminal.
+   Enter a new password twice at the hidden prompts. Never put a password in a command argument.
+   The local command accepts locked accounts only. It updates the password, invalidates old
+   sessions and records the recovery in the audit log in one transaction. No restart is required.
+   `ADMIN_PASSWORD` applies to an empty database only.
+5. Review the account list, remove unrecognized entries and recover only known users.
+   Change any exposed password everywhere it was reused. Account recovery does not remove
+   historical copies of the database or change credentials outside SynGuard.
+6. Update the Mininet host with `pip install -r requirements.txt -c constraints.txt`.
+   See [OpenFlow configuration](../../README.md#remote-openflow-switches) for remote switches.
+   Keep pre-upgrade incident data separate from trusted evidence.
 
 ## Repeating the checks
 

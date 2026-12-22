@@ -47,11 +47,14 @@ def flow(packets, age, src=4, dst=SERVER, size=54, priority=FORWARD_PRIORITY, ma
 
 class ControllerTest(unittest.TestCase):
     def setUp(self):
-        with mock.patch.object(sdn_controller.hub, "spawn"):  # no background threads
+        with mock.patch.object(sdn_controller.hub, "spawn"), mock.patch.dict(
+            os.environ, {"CONTROLLER_API_KEY": "c" * 48}, clear=True
+        ), mock.patch("builtins.print"):
             self.controller = sdn_controller.DDoSDetectionController()
         self.rates, self.decision = [], "allow"
 
-        def ask_ai(url, json, timeout):
+        def ask_ai(url, json, timeout, allow_redirects):
+            self.assertFalse(allow_redirects)
             self.rates.append(round(json["features"]["Flow_Pkts_per_s"]))
             return SimpleNamespace(status_code=200, json=lambda: {"action": self.decision})
 

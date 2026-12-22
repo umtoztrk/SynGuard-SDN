@@ -4,6 +4,9 @@ echo "=================================================="
 echo "🚀 SYNGUARD SDN-IDS LAUNCH SEQUENCE"
 echo "=================================================="
 
+# Check the controller key before touching the current Mininet network.
+python3 -c 'from control_channel import host_key; host_key()' || exit 1
+
 # 0. Cleanup
 echo "[*] Cleaning up Mininet artifacts..."
 sudo mn -c > /dev/null 2>&1
@@ -16,7 +19,7 @@ sleep 3
 
 # 2. Mininet Topology
 echo "[+] 2. Building Mininet Topology..."
-gnome-terminal --title="Mininet Topology" -- bash -c "sudo mn --topo tree,depth=3,fanout=2 --mac --controller remote --switch ovs,protocols=OpenFlow13; exec bash"
+gnome-terminal --title="Mininet Topology" -- bash -c "sudo mn --topo tree,depth=3,fanout=2 --mac --controller remote,ip=127.0.0.1,port=6653 --switch ovs,protocols=OpenFlow13; exec bash"
 
 # 3. AI API Server
 #sleep 3

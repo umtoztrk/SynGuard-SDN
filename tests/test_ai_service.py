@@ -10,9 +10,9 @@ from pydantic import ValidationError
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 os.chdir(ROOT)  # the service loads its model from the current directory
-os.environ["SERVICE_API_KEY"] = "only-for-tests"
-
-import api_server_xgboost as service
+TEST_KEY = "c" * 48
+with mock.patch.dict(os.environ, SERVICE_API_KEY="s" * 48, CONTROLLER_API_KEY=TEST_KEY):
+    import api_server_xgboost as service
 
 
 def payload(packets_per_second, packet_size, src_ip="10.0.0.4"):
@@ -22,6 +22,33 @@ def payload(packets_per_second, packet_size, src_ip="10.0.0.4"):
         "Pkt_Size_Avg": packet_size,
         "Flow_IAT_Mean": 1 / packets_per_second if packets_per_second else 0,
     })
+
+
+class InferenceAuth(unittest.IsolatedAsyncioTestCase):
+    async def request(self, keys):
+        # Exercise FastAPI's actual middleware stack without opening a port.
+        scope = {
+            "type": "http", "asgi": {"spec_version": "2.4"}, "method": "POST",
+            "path": "/predict", "query_string": b"", "http_version": "1.1",
+            "headers": [(b"content-type", b"application/json")] +
+                       [(b"x-controller-key", key.encode()) for key in keys],
+        }
+        body = payload(12, 720).model_dump_json().encode()
+        receive = mock.AsyncMock(return_value={"type": "http.request", "body": body})
+        send = mock.AsyncMock()
+        await service.app(scope, receive, send)
+        return send.await_args_list[0].args[0]["status"], receive.await_count
+
+    async def test_authentication_precedes_body_parsing(self):
+        with mock.patch.object(service.model, "predict") as predict:
+            for keys in ([], ["wrong"], ["s" * 48], [TEST_KEY, TEST_KEY]):
+                self.assertEqual(await self.request(keys), (401, 0))
+            predict.assert_not_called()
+
+    async def test_controller_can_request_a_prediction(self):
+        with mock.patch.object(service, "send_to_dashboard"), mock.patch("builtins.print"):
+            status, _ = await self.request([TEST_KEY])
+            self.assertEqual(status, 200)
 
 
 class Decisions(unittest.TestCase):

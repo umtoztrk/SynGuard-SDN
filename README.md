@@ -98,15 +98,17 @@ cd SynGuard-SDN
 **2. Configure the secrets**
 
 ```bash
+umask 077
 cp .env.example .env
 ```
 
-Open `.env` and fill in the four empty values. The services do not start without them.
+On a new installation fill in the five empty values in `.env`. On an upgrade keep the existing file and add a new `CONTROLLER_API_KEY`.
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `JWT_SECRET` | Yes | Signs the login tokens. At least 32 characters. Changing it logs everyone out. |
 | `SERVICE_API_KEY` | Yes | Lets the AI service send results to the backend. At least 32 characters, different from `JWT_SECRET`. |
+| `CONTROLLER_API_KEY` | Yes | Authenticates the SDN controller to both prediction engines. Use a separate, unquoted random value of 32–128 letters, digits, underscores or hyphens. |
 | `ADMIN_USERNAME` | First start | Name of the first admin. Ignored once the database has users. |
 | `ADMIN_PASSWORD` | First start | Password of the first admin. At least 12 characters. |
 | `CORS_ORIGIN` | No | Addresses the dashboard is opened from, separated by commas, without a trailing slash. Default `http://localhost:5173,http://127.0.0.1:5173`. |
@@ -114,9 +116,9 @@ Open `.env` and fill in the four empty values. The services do not start without
 | `BIND_ADDRESS` | No | Network address of the dashboard and backend ports. Default `127.0.0.1` (this computer only). |
 | `TRUST_PROXY` | No | Number of reverse proxies in front of the backend. Default `0`. |
 
-Generate each secret separately, for example with `openssl rand -hex 48`. Never commit `.env`.
+Generate each secret separately, for example with `openssl rand -hex 48`. Never commit `.env`. Remove the bootstrap admin credentials from the file after provisioning and recreate the backend container. The host controller checks for duplicate keys in the adjacent `.env` and uses only its own key. An exported `CONTROLLER_API_KEY` takes precedence. Do not source the file into a shell.
 
-**Upgrading from a version with the `admin` / `admin123` account?** That account stays in your existing database. Follow the [upgrade steps](docs/security/SECURITY_REVIEW.md#upgrading-an-existing-installation).
+**Upgrading an existing database?** Accounts from before login enforcement and admins still using the published default are locked. Verify ownership before [recovering a locked account locally](docs/security/SECURITY_REVIEW.md#upgrading-an-existing-installation).
 
 **3. Start the Dockerized Services (Backend, AI, UI, Database)**
 
@@ -127,7 +129,7 @@ docker compose up -d --build
 
 The controller runs on the host and needs its Python packages:
 ```bash
-pip install -r requirements.txt
+pip install -r requirements.txt -c constraints.txt
 ```
 
 Open a new terminal on your host machine and run the initialization script. This will clean up previous artifacts and automatically spawn separate terminal windows for the SDN Controller and Mininet Topology:
@@ -156,11 +158,25 @@ Log in with the admin account from `.env`. Admins can add more users under **Use
 
 ## 🔒 Security
 
-* Every API request and the live connection need a login. User management is limited to admins.
-* The AI service authenticates with its own key.
+* Dashboard data and live connections require a login. User management is limited to admins.
+* The controller sends `X-Controller-Key` to the local inference service. The inference service sends a separate `X-Service-Key` to the dashboard backend. Both the XGBoost and optional LSTM services require their two keys in the process environment. Compose supplies them to XGBoost.
 * An attack is blocked for 60 seconds per conversation, so a forged address cannot cut off a host for good.
 * Logins and account changes are recorded. Admins can read them at `GET /api/audit-log`.
-* All ports are open to this computer only. To use the dashboard over a network, put a TLS reverse proxy in front.
+* Compose publishes ports on loopback by default. Use an HTTPS reverse proxy for remote dashboard access. The default local OpenFlow listener is `127.0.0.1:6653`. Use this plaintext profile on a trusted, single-user lab host only.
+
+### Remote OpenFlow switches
+
+The host controller reads these four **exported process variables**. Use a dedicated management interface, restrict inbound TCP 6653 to enrolled switches, and keep all private keys outside the repository. Run the controller directly for remote switches. The Mininet launcher uses the local profile.
+
+```bash
+export OPENFLOW_HOST=192.0.2.10  # replace with the controller's management IPv4 address
+export OPENFLOW_CERT=/etc/synguard/controller.crt
+export OPENFLOW_KEY=/etc/synguard/controller.key
+export OPENFLOW_CA=/etc/synguard/switch-ca.crt
+python3 sdn_controller.py
+```
+
+Use a dedicated switch CA and a controller certificate with its matching PEM key, readable only by the controller account. Configure each switch to use TLS, present its own certificate and trust the controller CA. See the [Open vSwitch TLS guide](https://docs.openvswitch.org/en/latest/howto/ssl/). An explicit non-loopback address requires mutual TLS. Partial TLS settings and wildcard addresses stop startup. Setting the certificate variables on loopback also enables mutual TLS. Only port 6653 is selected. Certificate trust does not bind each certificate to a specific switch ID.
 
 The [security review](docs/security/SECURITY_REVIEW.md) lists the issues found, the evidence, and the remaining risks. Run the tests with:
 
@@ -169,7 +185,7 @@ python -m unittest discover -s tests        # controller and AI service
 cd synguard-dashboard/backend && npm ci && npm test
 ```
 
-To try the whole system without installing Mininet, start the Docker services and run `docs/security/mininet/run.sh HEAD basic`. It creates the network and the attacks inside a container.
+The optional lab helper runs a privileged container. Use a disposable Linux lab VM, a trusted committed revision matching the AI service, and test credentials only. Start the Docker services and run `bash docs/security/mininet/run.sh HEAD basic`. The helper reads the controller key using host Python 3.
 
 ## 📂 Folder Structure
 ```text
@@ -177,6 +193,7 @@ SYNGUARD/
 ├── api_server_xgboost.py       # AI Engine (XGBoost prediction API)
 ├── api_server_lstm.py          # Alternative AI Engine (LSTM, not part of the Docker setup)
 ├── sdn_controller.py           # OS-Ken SDN Manager/Controller script
+├── control_channel.py          # Controller credential and inference authentication
 ├── start.sh                    # Automated Launch sequence (SDN & Mininet)
 ├── generate_traffic.sh         # Mininet Traffic Generator setup
 ├── attack_traffic.sh           # DDoS attack simulation script
@@ -196,6 +213,7 @@ SYNGUARD/
     ├── backend/                # Node.js Server & SQLite DB Logic
     │   ├── server.js           # Main API and WebSocket server
     │   ├── auth.js             # JWT, role and service key checks
+    │   ├── recovery.js         # Local recovery of locked legacy accounts
     │   ├── config.js           # Reads and checks the environment variables
     │   ├── validation.js       # Input validation
     │   ├── rateLimits.js       # Login and password change limits
@@ -213,7 +231,8 @@ SYNGUARD/
 * **"required variable ... is missing a value":** Create `.env` from `.env.example` and fill in the empty values.
 * **AI results do not reach the dashboard:** Check `docker compose logs ai-backend`. A `401` means `SERVICE_API_KEY` differs between the services. Run `docker compose up -d` after changing `.env`.
 * **"Cannot connect to server" on the login page:** The address in the browser must be listed in `CORS_ORIGIN`.
-* **`[SECURITY]` in the backend log:** An admin still uses the old default password. Change it under **User Management**.
+* **`[SECURITY]` in the backend log:** Follow the [local account recovery steps](docs/security/SECURITY_REVIEW.md#upgrading-an-existing-installation). Changing `ADMIN_PASSWORD` alone does not reset an existing account.
+* **Inference rejects the controller:** Ensure `CONTROLLER_API_KEY` matches in the controller and AI environments, recreate the AI container after changing `.env`, and restart the host controller.
 * **"Too many failed attempts":** Wait 15 minutes or restart the backend.
 * **Permission denied when launching a script:** Run `chmod +x start.sh generate_traffic.sh attack_traffic.sh benign_traffic.sh` from the repository directory.
 * **No simulated traffic:** Verify that the controller and Mininet started successfully and that `source scenario.cli` was entered in the Mininet CLI, not the host shell.

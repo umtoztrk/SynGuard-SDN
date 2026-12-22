@@ -1,4 +1,4 @@
-from fastapi import FastAPI
+from control_channel import inference_app
 from ipaddress import IPv4Address
 from pydantic import BaseModel, Field
 import numpy as np
@@ -11,7 +11,7 @@ import uvicorn
 import requests
 import threading
 
-app = FastAPI()
+app = inference_app()
 
 # Proves to the dashboard backend that detection results come from this service.
 SERVICE_API_KEY = os.environ.get("SERVICE_API_KEY")

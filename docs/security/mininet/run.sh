@@ -11,12 +11,20 @@ REF="${1:?git ref required}"; SCENARIO="${2:?basic or forged}"; AI="${3:-synguar
 ROOT="$(git rev-parse --show-toplevel)"
 SRC="$(mktemp -d)"; command -v cygpath >/dev/null && SRC="$(cygpath -m "$SRC")"
 git -C "$ROOT" archive "$REF" sdn_controller.py | tar -x -C "$SRC"
+AUTH=()
+if git -C "$ROOT" cat-file -e "$REF:control_channel.py" 2>/dev/null; then
+  git -C "$ROOT" archive "$REF" control_channel.py | tar -x -C "$SRC"
+  # Pass only the controller credential, never the full .env or a secret in argv.
+  CONTROLLER_API_KEY="$(cd "$ROOT" && python3 -c 'from control_channel import host_key; print(host_key())')"
+  export CONTROLLER_API_KEY
+  AUTH=(-e CONTROLLER_API_KEY)
+fi
 cp "$ROOT/constraints.txt" "$ROOT"/docs/security/mininet/{Dockerfile,scenario.py} "$SRC/"
 docker build -q -t synguard-mininet "$SRC" >/dev/null
 
 # The controller calls 127.0.0.1:8000, so the lab shares the network of the AI service
 LAB="$(docker run -d --rm --privileged --network "container:$AI" -v /lib/modules:/lib/modules:ro \
-  -v "$SRC:/lab:ro" -e PYTHONUNBUFFERED=1 -e PYTHONDONTWRITEBYTECODE=1 synguard-mininet sleep infinity)"
+  -v "$SRC:/lab:ro" "${AUTH[@]}" -e PYTHONUNBUFFERED=1 -e PYTHONDONTWRITEBYTECODE=1 synguard-mininet sleep infinity)"
 # Virtual links live in the network of the AI container and would survive the lab
 trap 'docker exec "$LAB" mn -c >/dev/null 2>&1; docker rm -f "$LAB" >/dev/null; rm -rf "${SRC:?}"' EXIT
 docker exec "$LAB" sh -c 'modprobe openvswitch; mkdir -p /var/run/openvswitch; /usr/share/openvswitch/scripts/ovs-ctl --system-id=random start; mn -c' >/dev/null 2>&1

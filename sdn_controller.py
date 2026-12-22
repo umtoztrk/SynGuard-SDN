@@ -7,6 +7,36 @@ from os_ken.lib.packet import packet, ethernet, ipv4  # Used to open and read ne
 from os_ken.lib import hub  # Used to run infinite loops (threads) in the background.
 import time  # Used to notice when a switch does not answer.
 import requests  # Used to send data to the AI API (FastAPI).
+from ipaddress import IPv4Address
+import os
+import ssl
+from os_ken.controller.controller import CONF
+from control_channel import host_key
+
+
+def configure_openflow(env):
+    """Enable exactly one listener. Only a loopback lab may use plaintext."""
+    host = IPv4Address(env.get("OPENFLOW_HOST", "127.0.0.1"))
+    if host.is_unspecified or host.is_multicast or host.is_reserved:
+        raise ValueError("OPENFLOW_HOST must be a specific management or loopback IPv4 address")
+    cert, key, ca = (env.get(name) for name in ("OPENFLOW_CERT", "OPENFLOW_KEY", "OPENFLOW_CA"))
+    tls = not host.is_loopback or any(value is not None for value in (cert, key, ca))
+    if tls:
+        if not all((cert, key, ca)):
+            raise ValueError("Mutual TLS requires OPENFLOW_CERT, OPENFLOW_KEY and OPENFLOW_CA")
+        # Validate files before OS-Ken spawns its listener. Never fall back to TCP.
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key, password=b"")
+        context.load_verify_locations(cafile=ca)
+
+    # OS-Ken also listens on legacy port 6633 when both port options are unset.
+    CONF.set_override("ofp_listen_host", str(host))
+    CONF.set_override("ofp_tcp_listen_port", None if tls else 6653)
+    CONF.set_override("ofp_ssl_listen_port", 6653 if tls else None)
+    CONF.set_override("ctl_cert", cert)
+    CONF.set_override("ctl_privkey", key)
+    CONF.set_override("ca_certs", ca)
+    print(f"[OpenFlow] {host}:6653 ({'mutual TLS' if tls else 'local TCP'})")
 
 # How long an attack stays blocked. Source addresses can be forged, so a permanent rule
 # would let an attacker cut off an innocent host for good. If the attack is still running
@@ -54,6 +84,8 @@ class DDoSDetectionController(app_manager.OSKenApp):
 
     def __init__(self, *args, **kwargs):
         super(DDoSDetectionController, self).__init__(*args, **kwargs)
+        key = host_key()
+        configure_openflow(os.environ)
         self.datapaths = {}  # Stores active switches (datapaths) connected to the network.
         self.flow_stats = {}  # Per switch: previous counter values (packets/bytes/age) of each flow.
         self.new_flow_stats = {}  # Per switch: the values of the answer now being evaluated.
@@ -74,6 +106,8 @@ class DDoSDetectionController(app_manager.OSKenApp):
         self.stats_queue = hub.Queue()
         self.stats_requested = {}  # Per switch: when its counters were requested, or EVALUATING.
         self.ai_session = requests.Session()  # Reuses one connection to the AI API.
+        self.ai_session.trust_env = False
+        self.ai_session.headers["X-Controller-Key"] = key
 
         # Starts the background threads to collect and evaluate intelligence upon controller startup.
         self.monitor_thread = hub.spawn(self._monitor)
@@ -425,7 +459,11 @@ class DDoSDetectionController(app_manager.OSKenApp):
         # SEND TO API!
         try:
             # Query the Python FastAPI AI running on port 8000.
-            response = self.ai_session.post("http://127.0.0.1:8000/predict", json=payload, timeout=2)
+            response = self.ai_session.post("http://127.0.0.1:8000/predict", json=payload, timeout=2,
+                                            allow_redirects=False)
+            if response.status_code == 401:
+                print("[!] Inference rejected the controller. Check CONTROLLER_API_KEY.")
+                return
             if response.status_code == 200:
                 data = response.json()
                 # If AI says "DROP" (detected DDoS)...

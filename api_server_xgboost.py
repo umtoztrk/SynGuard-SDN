@@ -1,4 +1,4 @@
-from fastapi import FastAPI
+from control_channel import inference_app
 from ipaddress import IPv4Address
 from pydantic import BaseModel, Field
 import pandas as pd
@@ -9,7 +9,7 @@ import time  # ⏱️ ADDED FOR TIMING
 import requests
 import threading
 
-app = FastAPI()
+app = inference_app()
 
 # Proves to the dashboard backend that detection results come from this service.
 SERVICE_API_KEY = os.environ.get("SERVICE_API_KEY")
@@ -126,4 +126,4 @@ async def predict(data: Payload):
     return {"action": action, "label": label}
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8000, log_level="warning")
+    uvicorn.run(app, host="127.0.0.1", port=8000, log_level="warning")
