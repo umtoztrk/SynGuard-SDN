@@ -1,5 +1,8 @@
 from mininet.topo import Topo
 
+# This network contains a loop (s1, s2, s4, s3). The controller has no protection against loops, so every broadcast
+# would circle in it. Do not use it with this controller before that is solved. start.sh uses a tree.
+
 class DiamondTopo(Topo):
     def build(self):
         # 1. Create Switches (Nodes)

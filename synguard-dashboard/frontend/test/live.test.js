@@ -100,5 +100,5 @@ test('the model is named only for its own decisions', () => {
   const cases = [['Model', 0.97], ['Model', 0.4], ['Above the fixed limit of 50000 packets/s', 0.7], ['Causes 20000 small answers/s', 0.9], ['Model', null]];
   assert.deepEqual(cases.map(([reason, probability]) => decidedByModel({ reason, probability })), [true, true, false, false, false]);
   assert.equal(decidedByModel(undefined), false);
-  assert.equal(describeSender({ kind: 'overload', attacker_ip: null, attacker_mac: '00:00:00:00:00:04' }).name, '00:00:00:00:00:04');
+  assert.equal(describeSender({ kind: 'overload', attacker_ip: null, attacker_mac: null }).name, 'Unknown');
 });

@@ -99,6 +99,7 @@ export const decidedByModel = (attack) => attack?.reason === 'Model' && typeof a
 export function describeSender({ kind, attacker_ip, attacker_mac }) {
   if (kind === 'forged') return { name: 'Unknown', detail: `Uses the network card address ${attacker_mac}` };
   if (kind === 'new_hosts') return { name: 'Unknown', detail: 'Uses many network card addresses' };
+  if (kind === 'overload') return { name: 'Unknown', detail: 'Keeps the controller busy' };
   return { name: attacker_ip ?? attacker_mac, detail: attacker_ip ? attacker_mac : '' };
 }
 

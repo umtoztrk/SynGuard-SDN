@@ -1,8 +1,9 @@
-"""Four scenarios with normal users and attackers:
+"""Five scenarios with normal users and attackers:
 
 basic   a slow client, a SYN flood, and a flood with the forged address of another host
 forged  floods from random IP addresses, with content in the packets, and from random MAC addresses
 misuse  attackers use the addresses of the server to have it blocked or to hide, and share one flood
+hide    attackers use forged network cards to look like the victim of somebody else
 control a broken packet, broadcasts and thousands of new conversations against the controller itself
 
 Uses the topology of start.sh (tree, depth 3, fanout 2) and the tools of the traffic scripts.
@@ -22,7 +23,8 @@ SERVER = "10.0.0.2"
 # hping3 cannot forge MAC addresses. Sends SYN packets with random IP addresses, and either random MAC
 # addresses for 20 s, or 15 packets every 10 s with the MAC address of the server for 40 s.
 # broken: one packet with a TCP option of length 0. storm and spray: 20 s of packets of the own network
-# card to a host that does not exist, or to a new IP address with every packet.
+# card to a host that does not exist, or to a new IP address with every packet. helper: 30 packets every 2 s
+# for 30 s with the own IP address and a new MAC address. cards: 20 s from two MAC addresses with the IP of h1.
 RAW_PACKETS = '''
 import os, socket, struct, sys, time
 card, mode = sys.argv[1:3]; steal = mode == "steal"; me = int(card[1:card.index("-")])
@@ -39,7 +41,14 @@ own = dict(sender=bytes([0, 0, 0, 0, 0, me]), source=bytes([10, 0, 0, me]))
 if mode == "broken":
     for target in (2, 3, 99): send(target, options=bytes([99, 0, 0, 0]), **own)
     sys.exit()
+if mode == "helper":
+    for n in range(15):
+        for _ in range(30): send(2, bytes([2, 0, 0, 0, 0, n]), own["source"])
+        time.sleep(2)
+    sys.exit()
 end, sent = time.time() + (40 if steal else 20), 0
+while mode == "cards" and time.time() < end:
+    send(2, bytes([2, 0, 0, 0, 1, 100 + sent % 2]), bytes([10, 0, 0, 1])); sent += 1
 while mode in ("storm", "spray") and time.time() < end:
     send(99, **own) if mode == "storm" else send(2, address=bytes([10, 50]) + struct.pack("!H", sent % 65536), **own)
     sent += 1
@@ -181,6 +190,30 @@ def misuse():
         report(everyone)
 
 
+def arriving():
+    return int(run("h2", "cat /sys/class/net/h2-eth0/statistics/rx_packets").split()[-1])
+
+
+def hide():
+    for what, commands in (
+        ("h4 floods the server for 30 s, and sends some packets from other network cards with its own IP address",
+         (("h4", f"timeout 30 hping3 -S -p 8080 --flood {SERVER} >/dev/null 2>&1 &"), ("h4", "python3 /tmp/raw.py h4-eth0 helper >/tmp/raw.log 2>&1 &"))),
+        ("h6 floods the server for 20 s with the IP address of h1, from two forged network cards",
+         (("h6", "python3 /tmp/raw.py h6-eth0 cards >/tmp/raw.log 2>&1 &"),)),
+    ):
+        print(f"== {what}", flush=True)
+        for host, command in commands:
+            run(host, command)
+        for _ in range(7):
+            before, since = arriving(), time.time()
+            time.sleep(4)
+            print(f"      the server receives {(arriving() - before) / (time.time() - since):7.0f} packets/s", flush=True)
+            report()
+        time.sleep(35)  # the blocks end
+    print("== attacks are over", flush=True)
+    report()
+
+
 # Hosts that have never talked to each other need the controller for their first packet
 strangers = iter([(a, b) for a in (5, 8, 6, 3, 7, 1) for b in (1, 3, 5, 6, 7, 8) if a < b or a - b > 2])
 
@@ -227,7 +260,7 @@ try:
     print("h2 is the web server. ok = host reaches it, -- = it does not.\n\n== normal traffic", flush=True)
     time.sleep(8)
     report()
-    {"basic": basic, "forged": forged, "misuse": misuse, "control": control}[sys.argv[1]]()
+    {"basic": basic, "forged": forged, "misuse": misuse, "hide": hide, "control": control}[sys.argv[1]]()
 finally:
     for host in net.hosts:
         host.cmd("kill %while; pkill -P $$")

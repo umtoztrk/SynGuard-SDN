@@ -295,7 +295,7 @@ in the fixes, which are corrected. Each problem was reproduced before it was fix
 | --- | --- | --- |
 | High | **The defence could be turned against any host.** About 11 packets with the MAC address of the server and random IP addresses had the server blocked for 60 seconds. | The block names the switch port of the forger. The first IP address of a host, and those it has used for longer than 10 seconds, keep working. That protects it between switches, where both share a port. What the forger taught the switches is forgotten. |
 | High | **An attack could hide.** The dashboard ignored everything with the source 10.0.0.2, so a flood with that address was blocked but raised no alert and left no incident. | No address is exempt. The controller notes who opened a conversation, and the answers of a victim are stored as "Reply to a Flood". |
-| High | **A second MAC address hid a flood.** A short burst from it, with the same source address, made the real flood look like an echo, and echoes were never blocked. With a new address every 4 seconds everything reached the target. | An echo must be explained by a flood at least half as fast, for at most 2.5 seconds and five times per minute. A host that has just been blocked may not use a new IP address. |
+| High | **A second MAC address hid a flood.** A short burst from it, with the same source address, made the real flood look like an echo, and echoes were never blocked. With a new address every 4 seconds everything reached the target. | An echo must be explained by a flood that is at least half as fast and comes from another port, for at most 2.5 seconds and five times per minute. A host that has just been blocked may not use a new IP address. |
 | High | **Ordinary SYN packets hid a flood.** Up to 70 bytes counted as "empty", but a SYN with its usual options has 74. A few large packets had the same effect. | The limit is 128 bytes. Small packets to one target are also added up over all senders, except the confirmations of downloads. |
 | High | **Incidents were confirmed but not stored.** While the database was locked, the backend answered 200 and lost the row. Waiting for the result was not enough: SQLite rolled back rows it had reported as written. | One statement at a time and one per report, 200 only after all are stored, and the controller sends an incident again under the same ID until then. |
 | Medium | **The server was blocked and accused instead of the attacker**, if the flood carried content: the model does not know such floods, but it takes the answers of the server for one. | Whoever causes many small answers is the attacker. |
@@ -319,6 +319,8 @@ removed one at a time, and the tests failed for all of them.
 Two models reviewed the version `checkpoint-2026-12-23` independently of each other: Claude Opus 5.6 and Gemini
 Carbon. Each finding was checked with own tests before it was accepted.
 
+**First round**
+
 | Severity | Problem | Found by | State |
 | --- | --- | --- | --- |
 | Critical | **One TCP packet stopped the controller.** The packet parser of OS-Ken never ends if a TCP option has the length 0. Present since the first version, also in monitor mode. | Opus | Fixed: only the Ethernet, VLAN, ARP and IPv4 headers are read. |
@@ -338,11 +340,34 @@ attacked for 10 seconds:
 | --- | --- | --- | --- |
 | Packets to a host that does not exist | First correction | Up to 506 ms | No answer until 8 s after the attack |
 | | Limit on the switch | Up to 503 ms | No answer at 3 s, then up to 627 ms |
+| | Final version: 500 instead of 2,000 in 10 seconds, counted once per port | Up to 136 ms | Up to 629 ms, mostly about 10 ms |
 | A new IP address with every packet | Limit on the switch | Mostly no answer until 21 s after the attack | No answer until 21 s after the attack |
-| | Also a limit for new conversations | Up to 86 ms | Up to 37 ms |
+| | Final version: also a limit for new conversations | Up to 14 ms | Up to 15 ms |
+
+**Second round**, after these fixes. The first two problems were caused by them.
+
+| Severity | Problem | Found by | State |
+| --- | --- | --- | --- |
+| High | **A flood passed as an "echo"** of a few packets that the attacker sent with a second network card address, without an alert (222 of 300 seconds). | Opus | Fixed: an excuse must come from another port. The same attack now gets through for 31 of 300 seconds, as much as without the trick. |
+| High | **An attacker could use up the limit of another host** for new conversations, because switches share a port. Of 360 conversations of the host, none arrived. | Opus | Fixed: counted only at the port where a packet enters the network. All 360 arrive. |
+| High | **A flood from two or more forged cards** got the owner of the address and the server blocked, and the attacker went free. | Gemini | Fixed: whoever uses the address of another host is looked for first, and all of them count together. |
+| High | **Rules to a forger stayed** although the real host was heard again. | Both | Fixed for new conversations. One packet can still redirect them until the host is heard. |
+| High | Many forged cards on one port bypassed all limits for one card (30,000 rules without an event). | Both | Fixed for the load on the controller. Floods that change the card stay possible, see [Remaining risks](#remaining-risks). |
+| High | Many forged cards, each slower than an honest client, get the client blocked. | Opus | **Open**, needs ports with a known role |
+| High | Floods of larger packets below 50,000 per second are not seen, also if there are several at the same time. | Both | Open, known since 22 December. Small packets to several addresses of one target are now added up. |
+| High | A flood below 50,000 packets per second can hide behind a fast download from the same server. | Gemini | **Open**, needs a separate counter for SYN packets |
+| Medium | A host that copies both addresses of another one gets it blocked. | Opus | **Open**, needs ports with a known role |
+| Medium | A server that had answered a flood could not use a second address for a minute. A longer block could be replaced by a shorter one. A refused measurement took an incident with it. Multicast was cut. | Both | Fixed |
+| Low | A sender with a broadcast address received all broadcasts (found while checking). An invalid length in the IPv4 header skipped the address check. The port of the switch itself got an invalid meter. | Both | Fixed |
+
+One claim could not be confirmed: lost updates or errors when several threads use the same notes. A test with four
+threads, attacks and reconnects shows none.
 
 **Evidence:** [mininet-control.txt](after/mininet-control.txt) for the attacks on the controller,
-[mininet-misuse.txt](after/mininet-misuse.txt) for the forged addresses, and controller tests for every row.
+[mininet-misuse.txt](after/mininet-misuse.txt) and [mininet-hide.txt](after/mininet-hide.txt) for the forged addresses,
+and controller tests for every row. The numbers of seconds and conversations in the second round come from a simulated
+switch, which the reviewer wrote. In a copy, 55 of the new protections were removed one at a time, and the tests failed
+for all of them.
 
 **Still open:** the accuracy of the model needs independent data (see [Remaining risks](#remaining-risks)). The LSTM
 service was tested without TensorFlow, which is replaced in its tests. Hardware switches were not tested.
@@ -371,8 +396,8 @@ service was tested without TensorFlow, which is replaced in its tests. Hardware 
    a cache or DNS server with more than about 16,500 small packets per second for one client is blocked, and so is
    a transfer of more than about 600 Mbit/s in normal 1,500 byte frames.
 3. **A copied identity is not recognised.** One packet with the MAC address of another host makes the switches
-   send that host's traffic to the attacker, until the owner sends something new. An attacker who copies both the
-   MAC and the IP address cannot be told apart from the owner. While a port is flooded with random MAC addresses,
+   send that host's new conversations to the attacker, until the controller sees a packet of the owner again. An
+   attacker who copies both the MAC and the IP address cannot be told apart from the owner. While a port is flooded with random MAC addresses,
    real new hosts behind the same port are ignored too. An attacker who changes both addresses every second is
    blocked each time, but only after about a second.
 4. **The controller expects one address per host.** Behind a router, at most 10 clients keep working while a
@@ -437,7 +462,7 @@ cd synguard-dashboard/backend && npm ci && npm test   # backend tests
 python -m unittest discover -s tests                  # controller and AI tests
 docs/security/scan.sh after HEAD all                  # scans, stack must be running
 node docs/security/exploit-check.mjs                  # attacks, writes test data
-docs/security/mininet/run.sh HEAD basic               # real traffic, about 4 minutes, also: forged, misuse, control
+docs/security/mininet/run.sh HEAD basic               # real traffic, about 4 minutes, also: forged, misuse, hide, control
 ```
 
 Screenshots from the running system: [live alert](after/ui-live-alert.jpg),

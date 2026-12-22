@@ -3,11 +3,11 @@
 # The network traffic, including the attacks, stays inside the lab container. The AI service
 # reports its results to the dashboard as usual, so the attacks are stored there as incidents.
 #
-# Usage: docs/security/mininet/run.sh <git-ref> <basic|forged|misuse|control> [ai-container]   (default: synguard_ai)
+# Usage: docs/security/mininet/run.sh <git-ref> <basic|forged|misuse|hide|control> [ai-container]   (default: synguard_ai)
 #   docker compose up -d --build && docs/security/mininet/run.sh HEAD basic
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
-REF="${1:?git ref required}"; SCENARIO="${2:?basic, forged, misuse or control}"; AI="${3:-synguard_ai}"
+REF="${1:?git ref required}"; SCENARIO="${2:?basic, forged, misuse, hide or control}"; AI="${3:-synguard_ai}"
 ROOT="$(git rev-parse --show-toplevel)"
 SRC="$(mktemp -d)"; command -v cygpath >/dev/null && SRC="$(cygpath -m "$SRC")"
 git -C "$ROOT" archive "$REF" sdn_controller.py | tar -x -C "$SRC"

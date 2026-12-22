@@ -15,16 +15,22 @@ independent reviews and a local commit. The starting point is the tag `checkpoin
 ## Stage 2: reliability
 
 In this order, because each step uses the one before. The letters in brackets are findings of the stage 1 reviews
-(G: Gemini, O: Opus) that were confirmed but need a design decision or the lab, so they were not fixed in stage 1.
+(G: Gemini, O: Opus, 1 or 2: the round) that were confirmed but need a design decision or the lab, so they were not
+fixed in stage 1.
 
 1. **Know the ports.** A policy file says which switch port leads to a single host, a router or another switch.
    Most open problems come from guessing this. With it, a MAC address can be bound to its port, a host port can be
    closed after several floods from new MAC addresses, and a router may use many addresses.
-   Closes: a copied identity by ARP (G F-02.1), changing MAC addresses (G F-05.1), changing between addresses that were
-   prepared before (G F-02.3), gateways that are blocked (O L2), a switch that claims the ID of another one (G F-06).
-2. **Finish the protection of the control channel.** Since stage 1 each port has a rate limit on the switch, and each
-   network card a limit for new conversations. Open: ports that lead to another switch share one limit, a switch without
-   meters has none, and the total number of rules is not limited (rest of O M3). The dashboard shows dropped packets.
+   The port then becomes part of every measured rule and every block, instead of addresses that the sender chooses.
+   Closes: a copied identity (G1 F-02.1, O2 F5), changing MAC addresses (G1 F-05.1, G2 F-02), many cards that get an
+   honest client blocked (O2 F3), changing between addresses that were prepared before (G1 F-02.3), gateways that are
+   blocked (O1 L2), a switch that claims the ID of another one (G1 F-06), hosts that move without a link change
+   (O2 F6), VLANs (G2 F-06).
+   *Done when* the attacks of these findings run in the lab, and the honest host keeps at least 95 % of its packets.
+   The tests get a switch with a real rule table for this (O2 F14, G2 F-11).
+2. **Finish the protection of the control channel.** Since stage 1 each port has a rate limit on the switch and a
+   limit for new conversations. Open: a switch without meters has only the second one, and the total number of rules is
+   not limited (rest of O1 M3, O2 F16). The dashboard shows dropped packets.
 3. **Know what a block does.** The barrier only proves that the switch has processed the rule. The statistics answers
    already contain the block rules and their counters, so no extra requests are needed.
    States: pending, installed, dropping (its packet counter grows), expired, failed, missing.
@@ -32,15 +38,17 @@ In this order, because each step uses the one before. The letters in brackets ar
 4. **Keep incidents on disk.** A SQLite file next to the controller, written only by the reporter thread. It is in the
    Python standard library, and the event ID already prevents doubles. Backoff with a limit, a maximum size, and a
    count of waiting and lost incidents in the dashboard. The backend database gets WAL mode, a limit for old rows, and
-   does not lose audit entries while it is locked (G F-11).
+   does not lose audit entries while it is locked (G1 F-11, G2 F-12).
    *Done when* incidents survive a killed controller and a backend that is away for longer than a test run, and the
    packet handler is not slower than before.
 5. **Separate forwarding from security.** Monitor mode must not drop anything because of a security decision. Today the
-   packet backlog and IPv6 are exceptions. IPv6 needs a decision, see [Decisions](#decisions-for-the-owner).
+   packet backlog and IPv6 are exceptions (O2 F10). IPv6 needs a decision, see [Decisions](#decisions-for-the-owner).
    *Done when* the same traffic arrives completely in monitor mode and with a plain learning switch.
 6. **Block less, and find more.** Forwarding rules get the IP protocol, so that a UDP flood no longer blocks TCP between
    the same hosts, and large UDP packets cannot hide small TCP ones. The limits are given per link speed and service in
-   the policy file, and also cover the sum of large packets to one target (G F-05.2, O M2).
+   the policy file, and also cover the sum of large packets to one target (G1 F-05.2, O1 M2, O2 F2 and F9). SYN
+   packets need a counter of their own, so that they do not pass as the confirmations of a download (G2 F-03).
+   OpenFlow 1.3 cannot match them, but Open vSwitch can.
    *Done when* DNS, backup, video and download profiles run in the lab, with the rate of wrong blocks written down.
 7. **Run for a long time.** A soak test with reconnecting switches and services that stop, with memory and queue sizes
    recorded, and a health answer for each service.
@@ -55,6 +63,8 @@ models. The script that trained them has not been found.
 - The same sessions for all four methods: rules, XGBoost, XGBoost with rules, and LSTM.
 - A second test set with sessions recorded in the lab, because the columns of the data set are calculated in a different
   way than the live values. It is always reported separately.
+- The rule "below 128 bytes and more than 16,529 packets/s" is the baseline. A model is worth its effort only if it
+  is better (O2 F8, G2 F-08).
 - The present model files stay unchanged. No new model is activated without the approval of the owner.
 - The data set stays out of Git until its source and licence are known.
 
@@ -63,17 +73,17 @@ models. The script that trained them has not been found.
 Split into parts that are finished one by one:
 
 - **4a** Incident work: state, assignment, notes, timeline, filters, CSV. Roles admin, analyst and viewer, checked by the
-  server at the login of each area (G F-14). Audit log page. Buttons without a function are removed (G F-15).
+  server at the login of each area (G1 F-14). Audit log page. Buttons without a function are removed (G1 F-15).
 - **4b** Modes: monitor, approval, automatic. Manual block and safe undo, both in the audit log.
 - **4c** Metrics for Prometheus, a Grafana dashboard, health page.
 - **4d** Real topology with link state, and the reason of each decision. The chart counts all flows, not only the 20
-  fastest (G F-12.2).
+  fastest (G1 F-12.2, G2 F-13).
 - **4e** Two-factor login, list of sessions, notifications, HTTPS setup, model versions.
 
 ## Stage 5: tests
 
 Besides the tests of each stage: a real mutual TLS connection, the controller with its real threads, the LSTM service
-with TensorFlow, and starting all containers in the CI (G F-13).
+with TensorFlow, and starting all containers in the CI (G1 F-13).
 
 ## Suggestions that are changed, and why
 

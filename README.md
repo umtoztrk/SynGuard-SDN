@@ -52,6 +52,8 @@ The project evaluation reports the following XGBoost results. These are dataset-
 
 ![XGBoost model evaluation: classification metrics, confusion matrix, feature importance, ROC and precision-recall curves](https://github.com/user-attachments/assets/b50c8e15-0525-4d49-91b7-5d893ef51f52)
 
+**What this means for the running system:** with the values that the controller measures, the model decides exactly like one rule: an attack has packets below 128 bytes on average and more than about 16,529 packets per second. The two agreed for all of 400,000 random combinations. The table above was measured with other inputs, so it does not describe the detection in the network.
+
 ### Evaluation context
 
 The evaluation script uses `TCP-SYNC DATASET.csv`, removes infinite and missing values, and selects four flow features: `Flow Pkts/s`, `Flow Byts/s`, `Pkt Size Avg`, and `Flow IAT Mean`. Labels containing `DDOS` are mapped to the attack class. It reserves 15% of rows with `random_state=42` and evaluates a previously saved model.
@@ -64,14 +66,17 @@ A split made when evaluating a saved model does not by itself establish an indep
 * **Busy services and fast networks.** A service that exchanges more than about 16,500 small packets per second with one client, such as a cache or a DNS server, looks like a flood and is blocked. The confirmations of downloads are recognised. The limits were measured in Mininet, where one packet can carry 64 KB. With normal 1,500 byte frames, a transfer of more than about 600 Mbit/s exceeds 50,000 packets per second and is blocked as well.
 * **Changing identities.** Each new combination of MAC and IP address gets about a second until it is measured. A host that is blocked for a flood cannot go on with a new IP address, but it can with a new MAC address.
 * **IPv4 only.** The switches drop IPv6 packets, so IPv6 does not work in this network.
-* **Broadcasts and new conversations.** They have no rule on the switch, so each of these packets goes to the controller. A switch passes on at most 1,000 per second from each port. From one network card, the controller accepts 2,000 broadcasts or packets to unknown targets and 300 new conversations within 10 seconds, and reports more as "Controller Overload". During such a flood, new conversations of other hosts behind the same port can fail. The limit on the switch needs OpenFlow meters, which Open vSwitch supports. Without them, or in monitor mode, such a flood delays new conversations in the whole network.
+* **Broadcasts and new conversations.** They have no rule on the switch, so each of these packets goes to the controller. A switch passes on at most 1,000 per second from each port. From the port where they enter the network, the controller accepts 500 broadcasts or packets to unknown targets and 300 new conversations within 10 seconds, and reports more as "Controller Overload". Everything behind a router, or behind a switch without OpenFlow, shares these limits. During such a flood, new conversations of other hosts behind the same port can fail. The limit on the switch needs OpenFlow meters, which Open vSwitch supports. Without them, or in monitor mode, such a flood delays new conversations in the whole network.
 * **A block covers all services** between the two addresses for 60 seconds, not only the attacked port.
-* **Copied addresses.** One packet with the MAC address of another host makes the switches send the traffic for that host to the wrong port, until the real one sends something new. A host that also uses its IP address cannot be told apart from it.
+* **Copied addresses.** One packet with the MAC address of another host makes the switches send the traffic of new conversations with that host to the wrong port, until the controller sees a packet of the real one again. A host that also uses its IP address cannot be told apart from it.
+* **Floods from many network cards.** An attacker who uses many forged cards, each slower than an honest client, can get the client blocked instead: the sum of small packets to one target is limited, and the fastest sender is stopped first.
+* **Floods behind a download.** Small packets count as confirmations of a download if the other side sends at least 1,000 bytes for each of them. Up to 50,000 packets per second of a flood can hide behind a fast download from the same server.
+* **Loops and VLANs.** The network must not contain loops, because broadcasts would circle in them. `custom_topo.py` has one. VLANs are not kept apart.
 * **Routers.** The controller expects one address per host. Behind a router, at most 10 clients keep working while a block for forged addresses is active.
 
 ### Monitor mode
 
-Try the detection in a new network without letting it interrupt anyone: start the controller with `MITIGATION=monitor`. It measures and reports as usual, but installs no block. The dashboard marks every incident as "Monitor only, not blocked".
+Try the detection in a new network without letting it interrupt anyone: start the controller with `MITIGATION=monitor`. It measures and reports as usual, but installs no block. Two things are still dropped: IPv6, and the packets of a new conversation after the 20th one that arrive before its rule works. The dashboard marks every incident as "Monitor only, not blocked".
 
 ## 📸 Screenshots
 

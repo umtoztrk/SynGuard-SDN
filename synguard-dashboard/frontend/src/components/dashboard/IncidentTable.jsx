@@ -60,7 +60,7 @@ export default function IncidentTable({ changes }) {
                 </div>
               </td>
               <td className="px-4 py-3 font-mono text-neonBlue">
-                {incident.source_ip ?? 'Many addresses'}
+                {incident.source_ip ?? 'Unknown'}
                 {incident.source_mac && <span className="block text-xs text-zinc-500">{incident.source_mac}</span>}
               </td>
               <td className="px-4 py-3 font-mono text-zinc-300">{incident.target_ip ?? '–'}</td>
