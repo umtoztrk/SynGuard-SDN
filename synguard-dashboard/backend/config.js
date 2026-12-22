@@ -63,6 +63,8 @@ function loadConfig(env = process.env) {
 
     return {
         port: parsePort(env.PORT || 3001),
+        // Without Docker the server must not be open to the network by accident
+        host: env.LISTEN_ADDRESS || '127.0.0.1',
         trustProxy: parseProxyCount(env.TRUST_PROXY || 0),
         dbPath: env.DB_PATH || './db_data/synguard.db',
         jwtSecret,

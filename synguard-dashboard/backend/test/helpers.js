@@ -12,6 +12,17 @@ const SERVER = path.join(__dirname, '..', 'server.js');
 const ADMIN = { username: 'root', password: crypto.randomBytes(12).toString('hex') };
 const secret = () => crypto.randomBytes(32).toString('hex');
 
+// What the controller reports about an attack, and about a normal flow
+const attack = (change = {}) => ({
+    event_id: crypto.randomBytes(16).toString('hex'), kind: 'flood', reason: 'Model', age: 0.4, seen_ago: 0.2,
+    src_mac: '00:00:00:00:00:04', src_ip: '10.0.0.4', dst_ip: '10.0.0.2', packets_per_second: 45000,
+    probability: 0.97, decision_ms: 5.12, block: 'pending', switches: ['1'], ...change,
+});
+const measurement = (change = {}) => ({
+    switch: '1', src_ip: '10.0.0.1', dst_ip: '10.0.0.2', result: 'ALLOW', packets_per_second: 12, probability: 0.01, ...change,
+});
+const CONTROLLER = { switches: 7, oldest_measurement: 0.8, ai_works: true, mitigation: 'block' };
+
 const freePort = () => new Promise((resolve) => {
     const probe = net.createServer().listen(0, '127.0.0.1', () => {
         const { port } = probe.address();
@@ -57,7 +68,7 @@ async function startServer(env = {}) {
         ...env,
     };
     const { child, exited, dbPath, log } = spawnServer(settings);
-    const url = `http://127.0.0.1:${port}`;
+    const url = `http://${env.LISTEN_ADDRESS || '127.0.0.1'}:${port}`;
 
     for (let i = 0; ; i += 1) {
         try { await fetch(url); break; } catch {
@@ -82,9 +93,12 @@ async function startServer(env = {}) {
         return { status: res.status, headers: res.headers, text, json };
     }
 
+    // Sends a report like the AI service does
+    const report = ({ measurements = [], events = [], controller = CONTROLLER } = {}, headers = { 'X-Service-Key': settings.SERVICE_API_KEY }) =>
+        request('POST', '/api/traffic-log', { body: { measurements, events, controller }, headers });
     const login = (credentials) => request('POST', '/api/login', { body: credentials });
     return {
-        url, log, request, login,
+        url, log, request, login, report,
         jwtSecret: settings.JWT_SECRET,
         serviceKey: settings.SERVICE_API_KEY,
         // Holds an exclusive lock on the database while fn runs, so every query fails.
@@ -106,4 +120,4 @@ async function startServer(env = {}) {
     };
 }
 
-module.exports = { ADMIN, secret, runUntilExit, startServer };
+module.exports = { ADMIN, CONTROLLER, attack, measurement, secret, runUntilExit, startServer };

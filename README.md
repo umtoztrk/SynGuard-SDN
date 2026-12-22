@@ -25,7 +25,9 @@ The backend, inference service, and dashboard use Docker Compose. Mininet and th
 flowchart TB
     A[Mininet Network Emulation] -->|OpenFlow traffic and statistics| B[OS-Ken SDN Controller]
     B -->|Extracted flow features| C[Python / XGBoost Inference API]
-    C -->|DDoS prediction results| D[Node.js Backend]
+    C -->|Decisions| B
+    B -->|Blocks, confirmed by the switches| A
+    B -->|Measurements and incidents, passed on by the API| D[Node.js Backend]
     D -->|Persist and query incidents| E[(SQLite Database)]
     D -->|WebSocket and REST updates| F[React Dashboard]
 ```
@@ -33,7 +35,7 @@ flowchart TB
 1. **Network Layer:** Mininet generates realistic benign and malicious traffic.
 2. **Control Layer:** OS-Ken SDN Controller captures flow statistics and routes them to the AI engine.
 3. **AI Layer:** The Python API classifies extracted flow features using the XGBoost model.
-4. **Backend & Database:** Node.js logs the incidents into a persistent SQLite volume and broadcasts WebSocket alerts.
+4. **Backend & Database:** Node.js logs the incidents into a persistent SQLite volume and broadcasts WebSocket alerts. The controller sends an incident again until it is stored. It keeps up to 1,000 of them while the dashboard cannot be reached.
 5. **Presentation Layer:** The React dashboard visualizes the data for the on-duty admin.
 
 ## 📊 Model Performance
@@ -58,7 +60,17 @@ A split made when evaluating a saved model does not by itself establish an indep
 
 ### Known limits
 
-Tests with real Mininet traffic showed that the model itself recognises SYN floods only from about 16,750 packets per second, and only if the packets are empty. A fixed rule therefore treats more than 50,000 packets per second as an attack, whatever the packets contain, and less than 10 as normal. Floods between these limits can be missed.
+* **Slow floods.** The model recognises floods of small packets (below 128 bytes on average) from about 16,500 packets per second. A fixed limit treats more than 50,000 packets per second as an attack, whatever the packets contain, and less than 10 as normal. Small packets from several hosts to one target are added up and may not exceed 50,000 per second together. A flood of larger packets below that limit is found only if the target answers it with small ones, as it does with SYN packets. Others, such as UDP floods, are missed. This needs a model trained on such attacks.
+* **Busy services and fast networks.** A service that exchanges more than about 16,500 small packets per second with one client, such as a cache or a DNS server, looks like a flood and is blocked. The confirmations of downloads are recognised. The limits were measured in Mininet, where one packet can carry 64 KB. With normal 1,500 byte frames, a transfer of more than about 600 Mbit/s exceeds 50,000 packets per second and is blocked as well.
+* **Changing identities.** Each new combination of MAC and IP address gets about a second until it is measured. A host that is blocked for a flood cannot go on with a new IP address, but it can with a new MAC address.
+* **IPv4 only.** The controller drops IPv6 packets, so IPv6 does not work in this network.
+* **A block covers all services** between the two addresses for 60 seconds, not only the attacked port.
+* **Copied addresses.** One packet with the MAC address of another host makes the switches send the traffic for that host to the wrong port, until the real one sends something new. A host that also uses its IP address cannot be told apart from it.
+* **Routers.** The controller expects one address per host. Behind a router, at most 10 clients keep working while a block for forged addresses is active.
+
+### Monitor mode
+
+Try the detection in a new network without letting it interrupt anyone: start the controller with `MITIGATION=monitor`. It measures and reports as usual, but installs no block. The dashboard marks every incident as "Monitor only, not blocked".
 
 ## 📸 Screenshots
 
@@ -159,10 +171,13 @@ Log in with the admin account from `.env`. Admins can add more users under **Use
 ## 🔒 Security
 
 * Dashboard data and live connections require a login. User management is limited to admins.
-* The controller sends `X-Controller-Key` to the local inference service. The inference service sends a separate `X-Service-Key` to the dashboard backend. Both the XGBoost and optional LSTM services require their two keys in the process environment. Compose supplies them to XGBoost.
-* An attack is blocked for 60 seconds per conversation, so a forged address cannot cut off a host for good.
+* The controller sends `X-Controller-Key` to the local inference service. The inference service passes the reports of the controller on with a separate `X-Service-Key`, which only it and the dashboard backend know. Both the XGBoost and optional LSTM services require their two keys in the process environment. Compose supplies them to XGBoost.
+* An attack is blocked for 60 seconds per pair of addresses. A host that forges many addresses is blocked on its own switch port only, and addresses that were in use before keep working. If a flood uses the address of another host, that host loses the connection to the target for 5 seconds.
+* Every block is confirmed by the switch. The dashboard shows whether an attack is really blocked, and says so when the detection is not running.
+* If the AI service does not answer, the controller still applies the fixed limit of 50,000 packets per second.
+* A logout ends the session on the server and in all tabs of the browser. The login page says so if the server could not be reached.
 * Logins and account changes are recorded. Admins can read them at `GET /api/audit-log`.
-* Compose publishes ports on loopback by default. Use an HTTPS reverse proxy for remote dashboard access. The default local OpenFlow listener is `127.0.0.1:6653`. Use this plaintext profile on a trusted, single-user lab host only.
+* Compose publishes ports on loopback by default. Use an HTTPS reverse proxy for remote dashboard access. Without Docker the backend listens on `127.0.0.1` unless `LISTEN_ADDRESS` is set. The default local OpenFlow listener is `127.0.0.1:6653`. Use this plaintext profile on a trusted, single-user lab host only.
 
 ### Remote OpenFlow switches
 
@@ -182,7 +197,8 @@ The [security review](docs/security/SECURITY_REVIEW.md) lists the issues found, 
 
 ```bash
 python -m unittest discover -s tests        # controller and AI service
-cd synguard-dashboard/backend && npm ci && npm test
+(cd synguard-dashboard/backend && npm ci && npm test)
+(cd synguard-dashboard/frontend && npm ci && npm run lint && npm test)
 ```
 
 The optional lab helper runs a privileged container. Use a disposable Linux lab VM, a trusted committed revision matching the AI service, and test credentials only. Start the Docker services and run `bash docs/security/mininet/run.sh HEAD basic`. The helper reads the controller key using host Python 3.
@@ -193,7 +209,8 @@ SYNGUARD/
 ├── api_server_xgboost.py       # AI Engine (XGBoost prediction API)
 ├── api_server_lstm.py          # Alternative AI Engine (LSTM, not part of the Docker setup)
 ├── sdn_controller.py           # OS-Ken SDN Manager/Controller script
-├── control_channel.py          # Controller credential and inference authentication
+├── inference_api.py            # Web API shared by both AI engines
+├── control_channel.py          # Controller key and fixed limits
 ├── start.sh                    # Automated Launch sequence (SDN & Mininet)
 ├── generate_traffic.sh         # Mininet Traffic Generator setup
 ├── attack_traffic.sh           # DDoS attack simulation script
@@ -213,6 +230,9 @@ SYNGUARD/
     ├── backend/                # Node.js Server & SQLite DB Logic
     │   ├── server.js           # Main API and WebSocket server
     │   ├── auth.js             # JWT, role and service key checks
+    │   ├── incidents.js        # Incident archive
+    │   ├── liveState.js        # Current alert and state of the detection
+    │   ├── passwords.js        # Limits simultaneous password checks
     │   ├── recovery.js         # Local recovery of locked legacy accounts
     │   ├── config.js           # Reads and checks the environment variables
     │   ├── validation.js       # Input validation
@@ -221,6 +241,7 @@ SYNGUARD/
     │   └── Dockerfile          # Backend container setup
     └── frontend/               # React/Vite User Interface
         ├── src/                # UI source code and components
+        ├── test/               # Tests of the calculations behind the live views
         ├── nginx.conf          # Web server and security headers
         └── Dockerfile          # Frontend container setup
 ```
@@ -229,7 +250,8 @@ SYNGUARD/
 
 * **Dashboard unavailable:** Check `docker compose ps` and `docker compose logs --tail=100`. Confirm the application services are running before opening the dashboard.
 * **"required variable ... is missing a value":** Create `.env` from `.env.example` and fill in the empty values.
-* **AI results do not reach the dashboard:** Check `docker compose logs ai-backend`. A `401` means `SERVICE_API_KEY` differs between the services. Run `docker compose up -d` after changing `.env`.
+* **"No reports from the controller" in the dashboard:** The controller is not running, or its reports do not arrive because the AI service or the backend has a problem. The controller may still block attacks, and it sends the incidents later. Check its terminal and `docker compose logs ai-backend`. A `401` from the backend means `SERVICE_API_KEY` differs between the services. Run `docker compose up -d` after changing `.env`.
+* **"AI service not available":** The AI service answers, but not to predictions. See `docker compose logs ai-backend`. Controller and services must come from the same revision.
 * **"Cannot connect to server" on the login page:** The address in the browser must be listed in `CORS_ORIGIN`.
 * **`[SECURITY]` in the backend log:** Follow the [local account recovery steps](docs/security/SECURITY_REVIEW.md#upgrading-an-existing-installation). Changing `ADMIN_PASSWORD` alone does not reset an existing account.
 * **Inference rejects the controller:** Ensure `CONTROLLER_API_KEY` matches in the controller and AI environments, recreate the AI container after changing `.env`, and restart the host controller.

@@ -1,8 +1,7 @@
-"""Credentials for the controller → inference link."""
+"""What the SDN controller and the inference services share: the key and the fixed limits."""
 import os
 from pathlib import Path
 import re
-import secrets
 
 
 def controller_key(env, env_file=None):
@@ -30,20 +29,25 @@ def host_key():
     return controller_key(os.environ, Path(__file__).with_name(".env"))
 
 
-def inference_app():
-    # Keep FastAPI off the Mininet controller's dependency path.
-    from fastapi import FastAPI
-    from fastapi.responses import JSONResponse
+# Below this rate nothing can be a flood. The model is not reliable there: it rates single
+# empty packets (less than one per second) as an attack, which got normal hosts blocked.
+MIN_FLOOD_PKTS_PER_S = 10
 
-    key = controller_key(os.environ).encode("ascii")
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+# Above this rate everything is a flood. The model only knows floods of empty packets: with
+# 20 bytes of content or with UDP, it allowed more than 100,000 packets per second. A download
+# at full speed reached 21,000 in the Mininet lab.
+MAX_NORMAL_PKTS_PER_S = 50000
 
-    @app.middleware("http")
-    async def authenticate(request, call_next):
-        # Check the caller before FastAPI parses the request body or starts inference.
-        supplied = request.headers.getlist("X-Controller-Key")
-        if len(supplied) != 1 or not secrets.compare_digest(supplied[0].encode("latin-1"), key):
-            return JSONResponse({"detail": "Unauthorized"}, status_code=401)
-        return await call_next(request)
+# Up to this average size a flow counts as "without content". The model was trained on flows
+# whose size is exactly 0, but a SYN packet has 54 to 74 bytes on the wire. With the old limit of
+# 70 bytes, ordinary SYN options or 1 % of large packets were enough to hide a flood.
+SMALL_PACKET_BYTES = 128
 
-    return app
+
+def apply_limits(rate, model_says_attack):
+    """The fixed limits overrule the model. Returns (is an attack, who decided)."""
+    if rate < MIN_FLOOD_PKTS_PER_S:
+        return False, f"Below {MIN_FLOOD_PKTS_PER_S} packets/s"
+    if rate > MAX_NORMAL_PKTS_PER_S:
+        return True, f"Above the fixed limit of {MAX_NORMAL_PKTS_PER_S} packets/s"
+    return model_says_attack, "Model"

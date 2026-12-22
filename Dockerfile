@@ -11,7 +11,7 @@ COPY requirements.txt constraints.txt ./
 RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt
 
 # Copy only what the API needs, so nothing else can end up in the image by accident
-COPY api_server_xgboost.py control_channel.py xgboost_model.json ./
+COPY api_server_xgboost.py inference_api.py control_channel.py xgboost_model.json ./
 
 RUN useradd --no-create-home --shell /usr/sbin/nologin app
 USER app

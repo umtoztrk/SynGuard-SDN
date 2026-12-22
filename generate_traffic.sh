@@ -4,7 +4,9 @@
 rm -f scenario.cli
 
 # 1. Start H2 Server (This runs in Python)
-echo "h2 xterm -title 'H2-Server' -hold -e 'python3 -m http.server 8080' &" > scenario.cli
+# Its own empty folder: in the current one it would hand out the .env file with all keys
+echo "sh mkdir -p /tmp/synguard-www" > scenario.cli
+echo "h2 xterm -title 'H2-Server' -hold -e 'python3 -m http.server 8080 --directory /tmp/synguard-www' &" >> scenario.cli
 echo "sh sleep 1" >> scenario.cli
 
 # 2. Benign Traffic (4 Random Hosts)

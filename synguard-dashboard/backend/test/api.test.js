@@ -4,7 +4,6 @@ const jwt = require('jsonwebtoken');
 const { ADMIN, secret, startServer } = require('./helpers');
 
 const USER = { username: 'operator', password: 'operator-password-1' };
-const DETECTION = { src_ip: '10.0.0.4', status: 'DDoS (DROP)', probability: 0.97, detection_time: '5.1 ms', packets_per_second: 45000.4 };
 
 let server, adminToken, userToken, userId;
 
@@ -26,6 +25,7 @@ const PROTECTED = [
     ['GET', '/api/users/me'],
     ['POST', '/api/users/change-password', { username: 'root', oldPassword: 'x', newPassword: 'another-password' }],
     ['GET', '/api/incidents'],
+    ['POST', '/api/logout'],
 ];
 const ADMIN_ONLY = PROTECTED.slice(0, 4);
 
@@ -235,37 +235,36 @@ describe('audit log', () => {
     });
 });
 
-describe('service key on /api/traffic-log', () => {
-    const post = (headers, body = DETECTION) => server.request('POST', '/api/traffic-log', { body, headers });
+describe('logout', () => {
+    const me = async (token) => (await server.request('GET', '/api/users/me', { token })).status;
+    const logout = async (token) => (await server.request('POST', '/api/logout', { token })).status;
 
-    test('a missing or wrong key is rejected, and so is an admin token', async () => {
-        assert.equal((await post({})).status, 401);
-        assert.equal((await post({ 'X-Service-Key': secret() })).status, 401);
-        assert.equal((await post({ Authorization: `Bearer ${adminToken}` })).status, 401);
-        assert.deepEqual((await server.request('GET', '/api/incidents', { token: adminToken })).json, []);
+    test('ends this login on the server, but no other login of the account', async () => {
+        // Logged in within the same second, so only the ID of the login tells the two tokens apart
+        const [here, elsewhere] = await Promise.all([server.tokenFor(USER), server.tokenFor(USER)]);
+        assert.equal(await logout(here), 200);
+        assert.deepEqual([await me(here), await me(elsewhere), await logout(here)], [401, 200, 401]);
+        const { json } = await server.request('GET', '/api/audit-log', { token: adminToken });
+        assert.ok(json.some((e) => e.action === 'logout' && e.actor === USER.username));
     });
 
-    test('the right key stores an incident', async () => {
-        assert.equal((await post({ 'X-Service-Key': server.serviceKey })).status, 200);
-        const { json } = await server.request('GET', '/api/incidents', { token: userToken });
-        assert.equal(json[0].source_ip, DETECTION.src_ip);
+    test('also works with a token from an older version', async () => {
+        const old = jwt.sign({ id: 1, v: 0 }, server.jwtSecret, { expiresIn: '1h' });
+        const other = jwt.sign({ id: 1, v: 0 }, server.jwtSecret, { expiresIn: '2h' });
+        assert.deepEqual([await me(old), await logout(old), await me(old)], [200, 200, 401]);
+        assert.deepEqual([await me(other), await me(adminToken)], [200, 200], 'only this one has ended');
     });
 
-    test('the decision of the AI service is shown, whatever the probability', async () => {
-        const headers = { 'X-Service-Key': server.serviceKey };
-        const count = async () => (await server.request('GET', '/api/incidents', { token: adminToken })).json.length;
-        const before = await count();
-        await post(headers, { ...DETECTION, status: 'Normal (ALLOW)', probability: 0.87 });
-        assert.equal(await count(), before);
-        await post(headers, { ...DETECTION, status: 'DDoS (DROP)', probability: 0.6 });
-        assert.equal(await count(), before + 1);
+    test('a second logout does not revive the first one', async () => {
+        const tokens = await Promise.all([1, 2, 3].map(() => server.tokenFor(USER)));
+        assert.deepEqual(await Promise.all(tokens.slice(0, 2).map(logout)), [200, 200]);
+        assert.deepEqual(await Promise.all(tokens.map(me)), [401, 401, 200]);
     });
 
-    test('malformed detections are rejected even with the right key', async () => {
-        const headers = { 'X-Service-Key': server.serviceKey };
-        for (const change of [{ src_ip: 'not-an-ip' }, { src_ip: 'fe80::1' }, { src_ip: `fe80::1%${'a'.repeat(1000)}` }, { status: undefined }, { probability: 5 }, { probability: '1' }, { detection_time: {} }, { packets_per_second: undefined }, { packets_per_second: -1 }, { packets_per_second: '5' }]) {
-            assert.equal((await post(headers, { ...DETECTION, ...change })).status, 400, JSON.stringify(change));
-        }
+    test('forgets ended logins when their token has expired anyway', async () => {
+        await server.sql("INSERT INTO ended_sessions VALUES ('long-gone', 1000)");
+        await logout(await server.tokenFor(USER));
+        await server.sql("INSERT INTO ended_sessions VALUES ('long-gone', 1000)"); // fails if it is still there
     });
 });
 

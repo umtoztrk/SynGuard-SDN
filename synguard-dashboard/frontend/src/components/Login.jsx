@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { ShieldAlert, ShieldCheck, User } from 'lucide-react';
 import { API_URL, saveSession } from '../api';
 
@@ -9,6 +9,7 @@ export default function Login() {
   const [error, setError] = useState('');
   const [loginMode, setLoginMode] = useState('admin'); // 'admin' | 'user'
   const navigate = useNavigate();
+  const { state } = useLocation();
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -34,7 +35,7 @@ export default function Login() {
       } else {
         setError(data.message || 'Login failed');
       }
-    } catch (err) {
+    } catch {
       setError('Cannot connect to server');
     }
   };
@@ -96,6 +97,13 @@ export default function Login() {
             Admin Login
           </button>
         </div>
+
+        {state?.logoutFailed && (
+          <div role="alert" className="mb-4 p-3 bg-amber-500/10 border border-amber-500/50 rounded-lg text-amber-400 text-sm text-center">
+            You are logged out in this browser, but the server did not confirm it. If somebody else may have
+            access to your session, log in and change your password.
+          </div>
+        )}
 
         {error && (
           <div className="mb-4 p-3 bg-red-500/10 border border-red-500/50 rounded-lg text-red-400 text-sm text-center">

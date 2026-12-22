@@ -62,7 +62,7 @@ export default function UserManagement() {
       } else {
         setFeedback({ type: 'error', message: data.error || 'Could not add user.' });
       }
-    } catch (err) {
+    } catch {
       setFeedback({ type: 'error', message: 'Could not connect to the server.' });
     } finally {
       setLoading(false);
@@ -81,7 +81,7 @@ export default function UserManagement() {
       } else {
         setFeedback({ type: 'error', message: data.error || 'Could not delete.' });
       }
-    } catch (err) {
+    } catch {
       setFeedback({ type: 'error', message: 'Could not connect to the server.' });
     }
   };
@@ -121,7 +121,7 @@ export default function UserManagement() {
       } else {
         setFeedback({ type: 'error', message: data.message || 'Could not change password.' });
       }
-    } catch (err) {
+    } catch {
       setFeedback({ type: 'error', message: 'Could not connect to the server.' });
     } finally {
       setPwdLoading(false);

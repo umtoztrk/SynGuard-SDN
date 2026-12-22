@@ -7,7 +7,7 @@ const path = require('node:path');
 const sqlite3 = require('sqlite3');
 const { spawnSync } = require('node:child_process');
 const jwt = require('jsonwebtoken');
-const { ADMIN, secret, runUntilExit, startServer } = require('./helpers');
+const { ADMIN, attack, secret, runUntilExit, startServer } = require('./helpers');
 
 const valid = () => ({
     JWT_SECRET: secret(), SERVICE_API_KEY: secret(), ADMIN_USERNAME: ADMIN.username, ADMIN_PASSWORD: ADMIN.password,
@@ -129,6 +129,36 @@ test('published default stays locked on previously upgraded DBs and cannot count
         assert.equal((await server.request('DELETE', '/api/users/1', { token })).status, 400);
         assert.equal((await server.request('DELETE', '/api/users/2', { token })).status, 200);
     } finally { await server.stop(); }
+});
+
+test('incidents of an older database stay readable and new ones can be added', async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'synguard-old-incidents-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const env = { ...valid(), DB_PATH: path.join(dir, 'test.db') };
+    const old = await startServer(env);
+    try {
+        await old.sql(`DROP TABLE incidents; CREATE TABLE incidents (id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp DATETIME DEFAULT CURRENT_TIMESTAMP, source_ip TEXT, attack_type TEXT, severity TEXT, detection_time TEXT,
+            probability REAL, user_id INTEGER, FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL);
+            INSERT INTO incidents (source_ip) VALUES ('10.0.0.6'), ('10.0.0.7');`);
+    } finally { await old.stop(); }
+    const server = await startServer(env);
+    try {
+        assert.equal((await server.report({ events: [attack()] })).status, 200);
+        const rows = (await server.request('GET', '/api/incidents', { token: await server.tokenFor(ADMIN) })).json;
+        assert.deepEqual(rows.map((r) => r.source_ip), ['10.0.0.4', '10.0.0.7', '10.0.0.6']);
+    } finally { await server.stop(); }
+});
+
+test('listens on one address only, which can be chosen', async () => {
+    // The whole network 127.0.0.0/8 belongs to this computer, so nothing is opened to the outside
+    const reachable = (server, address) => fetch(`http://${address}:${new URL(server.url).port}`, { signal: AbortSignal.timeout(2000) })
+        .then(() => true, () => false);
+    const [byDefault, chosen] = await Promise.all([startServer(), startServer({ LISTEN_ADDRESS: '127.0.0.2' })]);
+    try {
+        assert.deepEqual([await reachable(byDefault, '127.0.0.1'), await reachable(byDefault, '127.0.0.2')], [true, false]);
+        assert.deepEqual([await reachable(chosen, '127.0.0.1'), await reachable(chosen, '127.0.0.2')], [false, true]);
+    } finally { await Promise.all([byDefault.stop(), chosen.stop()]); }
 });
 
 test('creates the first admin without printing the password', async () => {

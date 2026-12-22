@@ -3,6 +3,7 @@
 > **Upgrade note.** The scan results and findings below describe the December 17 review.
 > The current controller uses one loopback OpenFlow listener by default and requires
 > mutual TLS for remote switches. Prediction now requires a separate controller key.
+> Problems found since then are listed under [Follow-up of 22 December](#follow-up-of-22-december).
 > Legacy accounts can be locked during migration. Follow the [current recovery instructions](#upgrading-an-existing-installation)
 > instead of logging in with the old default password.
 
@@ -100,9 +101,8 @@ Severity reflects the effect on this application. "Manual" means found by readin
 ### 3. Default account `admin` / `admin123` (High)
 - **Impact:** Full access with a password that is in the public source and was printed to the log.
 - **Fix:** `ADMIN_USERNAME` and `ADMIN_PASSWORD` create the first admin, only in an empty database.
-- **Evidence:** Check 3, startup tests. **Existing databases keep the old account.** The server prints a
-  `[SECURITY]` warning at every start until its password is changed, see
-  [Upgrading](#upgrading-an-existing-installation).
+- **Evidence:** Check 3, startup tests. In existing databases the old account is locked until it is
+  recovered locally, see [Upgrading](#upgrading-an-existing-installation).
 
 ### 4. User database in public git history (High, action needed)
 - **Impact:** The first commit (6cf13d8) contains `synguard-dashboard/backend/synguard.db` with the
@@ -191,7 +191,8 @@ Severity reflects the effect on this application. "Manual" means found by readin
   - The model rates single empty packets, less than one per second, as an attack with 75-100% probability.
 - **Fix:** Only the attacking conversation is blocked, for 60 seconds. Rules name the MAC address, so a host
   that forges an address is told apart from its owner. If a flood with a forged address makes the server and
-  the real owner send traffic to each other, this echo gets 5 seconds to stop by itself. Counters are kept per switch and use the switch's own clock. Below 10 packets per second
+  the real owner send traffic to each other, this echo gets 5 seconds to stop by itself (changed later, see
+  [Follow-up](#follow-up-of-22-december)). Counters are kept per switch and use the switch's own clock. Below 10 packets per second
   nothing is a flood.
 - **Evidence:** [Before](before/mininet-basic.txt) and [after](after/mininet-basic.txt) with the same scenario, controller
   tests. In two runs of the final version only the attackers' conversations were blocked, and no other host
@@ -284,6 +285,39 @@ In a temporary copy, 103 protections were removed one at a time: 64 in the backe
 the XGBoost service. The tests failed for all 103. The reviews had found gaps with the same method, so
 this list may still be incomplete.
 
+## Follow-up of 22 December
+
+A review of the findings report and seven AI agents that tried to refute it found the problems below. Two more
+agents then attacked the fixes themselves. They found the second MAC address, the accused server, and several mistakes
+in the fixes, which are corrected. Each problem was reproduced before it was fixed. "Tests" are `tests/` and `synguard-dashboard/*/test`.
+
+| Severity | Problem | Fix |
+| --- | --- | --- |
+| High | **The defence could be turned against any host.** About 11 packets with the MAC address of the server and random IP addresses had the server blocked for 60 seconds. | The block names the switch port of the forger. The first IP address of a host, and those it has used for longer than 10 seconds, keep working. That protects it between switches, where both share a port. What the forger taught the switches is forgotten. |
+| High | **An attack could hide.** The dashboard ignored everything with the source 10.0.0.2, so a flood with that address was blocked but raised no alert and left no incident. | No address is exempt. The controller notes who opened a conversation, and the answers of a victim are stored as "Reply to a Flood". |
+| High | **A second MAC address hid a flood.** A short burst from it, with the same source address, made the real flood look like an echo, and echoes were never blocked. With a new address every 4 seconds everything reached the target. | Echoes are blocked too, first for 5 seconds and twice as long each time. A host that has just been blocked may not use a new IP address. |
+| High | **Ordinary SYN packets hid a flood.** Up to 70 bytes counted as "empty", but a SYN with its usual options has 74. A few large packets had the same effect. | The limit is 128 bytes. Small packets to one target are also added up over all senders, except the confirmations of downloads. |
+| High | **Incidents were confirmed but not stored.** While the database was locked, the backend answered 200 and lost the row. Waiting for the result was not enough: SQLite rolled back rows it had reported as written. | One statement at a time and one per report, 200 only after all are stored, and the controller sends an incident again under the same ID until then. |
+| Medium | **The server was blocked and accused instead of the attacker**, if the flood carried content: the model does not know such floods, but it takes the answers of the server for one. | Whoever causes many small answers is the attacker. |
+| Medium | **A block was never checked.** A switch with a full table refused it, and the dashboard still showed success. | Each block is followed by a barrier request. The dashboard shows pending, confirmed or failed. |
+| Medium | **Without the AI service there was no protection and no warning.** | The controller applies the fixed limit itself. The page shows that the AI does not work, or that no reports arrive. |
+| Medium | **One host could delay the detection for everyone.** Traffic to 500 addresses raised it from 1 to 14 seconds, because each flow needed its own request. | One request per switch, with up to 500 flows. |
+| Medium | **Half an answer of a switch ended its monitoring** until it reconnected. | Parts are matched by transaction ID and given up after 10 seconds. |
+| Medium | **Silence looked healthy.** The page always showed "System Online" and 2%. | The controller reports every 2 seconds. Without reports the page shows "UNKNOWN". |
+| Medium | **A logout did not end the session.** A copied token stayed valid for 8 hours. | `POST /api/logout` ends it on the server and closes all tabs. |
+| Medium | **The lab web server handed out `.env`**, because it ran in the repository folder. | It serves an empty folder of its own. |
+| Low | The switches of `start.sh` accepted OpenFlow commands on ports 6654 to 6660 without a login. | `--nolistenport` |
+| Low | Without Docker the backend listened on all interfaces. | `LISTEN_ADDRESS`, default `127.0.0.1` |
+| Low | The LSTM service kept measurements of finished connections and loaded any `scaler.pkl`. | They expire after 30 seconds. The file is checked against its SHA-256. |
+
+**Evidence:** [mininet-misuse.txt](after/mininet-misuse.txt) shows the attacks of the first two rows on real Open
+vSwitch switches, together with the incidents that were stored. No host lost the server because of a forged address,
+except for the 5 seconds of an echo. The other rows are covered by tests. In a copy, 34 of the new protections were
+removed one at a time, and the tests failed for all of them.
+
+**Still open:** the accuracy of the model needs independent data (see [Remaining risks](#remaining-risks)). The LSTM
+service was tested without TensorFlow, which is replaced in its tests. Hardware switches were not tested.
+
 ## False positives and accepted results
 
 | Tool | Result | Assessment |
@@ -292,31 +326,35 @@ this list may still be incomplete.
 | Semgrep | Backend image has no `USER` | Accepted. It starts as root to take ownership of the mounted database folder, then drops to `node`. Verified: process user 1000. |
 | Semgrep | `http` server without TLS | Accepted for localhost. See remaining risks. |
 | Semgrep | Unencrypted request to the backend | Accepted. The request stays inside the Docker network. |
-| Semgrep | `pickle` in `api_server_lstm.py` | Accepted. The file is part of this repository and not in the image. Never load one from elsewhere. |
+| Semgrep | `pickle` in `api_server_lstm.py` | Accepted. Only the file of this repository is loaded, its SHA-256 is checked, and it is not in the image. |
 | ZAP | Private IP disclosure | False positive. These are the Mininet addresses drawn in the topology map. |
 | ZAP | Suspicious comments | False positive. The word "query" in minified library code. |
-| ZAP | Warnings on the AI service | Accepted. They concern the Swagger page, reachable only from this computer. |
+| ZAP | Warnings on the AI service | Accepted. They concern the Swagger page, which has been removed since. |
 | ZAP | Remaining header and caching notes | Informational. |
 
 ## Remaining risks
 
 1. **Leaked passwords** (finding 4) stay valid wherever they were reused until someone changes them.
-2. **The model misses slower floods.** SYN floods of empty packets are detected from about 16,750 packets per
-   second, floods with content or UDP from 50,000. Below that the model sees normal traffic. This needs a
-   model trained on such attacks. The accuracy in the README is valid for its own dataset only.
-   The limit works in both directions: the confirmations of a very fast download are empty packets as well. The
-   lab reached 12,000 per second; a faster network could reach the limit and have a download blocked.
-3. **A copied identity is not recognised.** An attacker who copies both the MAC and the IP address of another
-   host cannot be told apart from it. The switches then also send that host's traffic to the attacker. While
-   a port is flooded with random MAC addresses, real new hosts behind the same port are ignored too.
-4. **The controller expects one address per host.** A router behind a switch port would be blocked as a
-   forger. Raise `MAX_SOURCES_PER_HOST` if you add one. Such blocks appear only in the controller's terminal,
-   not in the dashboard.
+2. **The model misses slower floods.** Floods of small packets (below 128 bytes on average) are detected from
+   about 16,500 packets per second. Larger packets are detected from 50,000, or if the target answers them with
+   small ones. Below that, for example with UDP, the model sees normal traffic. This needs a model trained on such
+   attacks. The accuracy in the README is valid for its own dataset only. The limits work in both directions:
+   a cache or DNS server with more than about 16,500 small packets per second for one client is blocked, and so is
+   a transfer of more than about 600 Mbit/s in normal 1,500 byte frames.
+3. **A copied identity is not recognised.** One packet with the MAC address of another host makes the switches
+   send that host's traffic to the attacker, until the owner sends something new. An attacker who copies both the
+   MAC and the IP address cannot be told apart from the owner. While a port is flooded with random MAC addresses,
+   real new hosts behind the same port are ignored too. An attacker who changes both addresses every second is
+   blocked each time, but only after about a second.
+4. **The controller expects one address per host.** Behind a router, at most 10 clients keep working while a
+   block for forged addresses is active, and one client that floods keeps new ones out for a minute. Raise
+   `MAX_SOURCES_PER_HOST` if you add one.
 5. **The token is in `localStorage`**, where a cross-site scripting bug could read it. None was found
    and the CSP reduces the risk. An `HttpOnly` cookie would be stronger, but needs CSRF protection.
 6. **No TLS.** Before opening the dashboard to a network, put a reverse proxy with HTTPS on the same
    machine, keep the ports on `127.0.0.1`, and set `TRUST_PROXY=1`.
-7. **Any program on the host can call port 8000** and create incidents.
+7. **Any program on the host can pretend to be a switch** in the default profile, because the local OpenFlow
+   port has no login. Use the profile on a trusted, single-user host only.
 8. **Login limits can still be used against others.** Ten wrong passwords block one account and fifty
    block every login from that address for 15 minutes. Behind Docker, clients can share one address. Open
    sessions keep working, and a restart clears the limits.
@@ -370,7 +408,7 @@ cd synguard-dashboard/backend && npm ci && npm test   # backend tests
 python -m unittest discover -s tests                  # controller and AI tests
 docs/security/scan.sh after HEAD all                  # scans, stack must be running
 node docs/security/exploit-check.mjs                  # attacks, writes test data
-docs/security/mininet/run.sh HEAD basic               # real traffic, about 4 minutes
+docs/security/mininet/run.sh HEAD basic               # real traffic, about 4 minutes, also: forged, misuse
 ```
 
 Screenshots from the running system: [live alert](after/ui-live-alert.jpg),

@@ -1,0 +1,87 @@
+{
+  "measurements": [
+    {
+      "switch": "1",
+      "src_ip": "10.0.0.4",
+      "dst_ip": "10.0.0.2",
+      "result": "DROP",
+      "packets_per_second": 60000,
+      "probability": 0.9
+    },
+    {
+      "switch": "1",
+      "src_ip": "10.0.0.2",
+      "dst_ip": "10.0.0.4",
+      "result": "DROP",
+      "packets_per_second": 30000,
+      "probability": 0.9
+    },
+    {
+      "switch": "1",
+      "src_ip": "10.0.0.3",
+      "dst_ip": "10.0.0.2",
+      "result": "ALLOW",
+      "packets_per_second": 12,
+      "probability": 0.9
+    }
+  ],
+  "events": [
+    {
+      "event_id": "00000000000000000000000000000000",
+      "kind": "flood",
+      "reason": "Model",
+      "age": 3.0,
+      "seen_ago": 3.0,
+      "src_mac": "00:00:00:00:00:04",
+      "src_ip": "10.0.0.4",
+      "dst_ip": "10.0.0.2",
+      "packets_per_second": 60000,
+      "probability": 0.9,
+      "decision_ms": 0.0,
+      "block": "installed",
+      "switches": [
+        "1"
+      ]
+    },
+    {
+      "event_id": "00000000000000000000000000000001",
+      "kind": "reply",
+      "reason": "Model",
+      "age": 3.0,
+      "seen_ago": 3.0,
+      "src_mac": "00:00:00:00:00:02",
+      "src_ip": "10.0.0.2",
+      "dst_ip": "10.0.0.4",
+      "packets_per_second": 30000,
+      "probability": 0.9,
+      "decision_ms": 0.0,
+      "block": "installed",
+      "switches": [
+        "1"
+      ]
+    },
+    {
+      "event_id": "00000000000000000000000000000002",
+      "kind": "forged",
+      "reason": "More than 10 IP addresses from one network card on switch 1, port 5",
+      "age": 3.0,
+      "seen_ago": 3.0,
+      "src_mac": "00:00:00:00:00:05",
+      "src_ip": null,
+      "dst_ip": null,
+      "packets_per_second": null,
+      "probability": null,
+      "decision_ms": null,
+      "block": "installed",
+      "switches": [
+        "1"
+      ]
+    }
+  ],
+  "controller": {
+    "switches": 2,
+    "oldest_measurement": 3.0,
+    "ai_works": true,
+    "mitigation": "block"
+  }
+}

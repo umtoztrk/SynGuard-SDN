@@ -71,5 +71,28 @@ jobs:
     - name: Install Frontend Dependencies
       run: npm ci
         
+    - name: Check the Code
+      run: npm run lint
+
+    - name: Test the Calculations of the Live Views
+      run: npm test
+
     - name: Build Frontend
       run: npm run build
+
+  # Finds files that an image needs but does not contain
+  build-images:
+    runs-on: ubuntu-latest
+    env:
+      JWT_SECRET: only-for-the-build
+      SERVICE_API_KEY: only-for-the-build
+      CONTROLLER_API_KEY: only-for-the-build
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Build the Images
+      run: docker compose build
+
+    - name: Start the AI Service
+      run: docker compose run --rm -e SERVICE_API_KEY=s -e CONTROLLER_API_KEY=${{ github.sha }} ai-backend python -c "import api_server_xgboost"

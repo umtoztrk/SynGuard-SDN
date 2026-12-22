@@ -30,16 +30,57 @@ function checkCredentials({ username, password }) {
     return isText(username, 256) && isText(password, 1024) ? null : 'Username and password are required.';
 }
 
-function checkTrafficLog({ src_ip, status, probability, detection_time, packets_per_second }) {
-    // IPv4 only, like the controller. IPv6 would allow free text of any length after a "%".
-    if (typeof src_ip !== 'string' || !net.isIPv4(src_ip)) return 'src_ip must be an IPv4 address.';
-    if (!isText(status, 64)) return 'status is required.';
-    if (typeof probability !== 'number' || !(probability >= 0 && probability <= 1)) {
-        return 'probability must be a number between 0 and 1.';
-    }
-    if (detection_time !== undefined && !isText(detection_time, 32)) return 'detection_time must be a short text.';
-    if (!Number.isFinite(packets_per_second) || packets_per_second < 0) return 'packets_per_second must be a number of 0 or more.';
-    return null;
+const optional = (check) => (value) => value === undefined || value === null || check(value);
+const isNumber = (max) => (value) => typeof value === 'number' && value >= 0 && value <= max;
+// IPv4 only, like the controller. IPv6 would allow free text of any length after a "%".
+const isIp = (value) => typeof value === 'string' && net.isIPv4(value);
+const isSwitch = (value) => typeof value === 'string' && /^\d{1,20}$/.test(value);
+const isOneOf = (...values) => (value) => values.includes(value);
+const isList = (max, check) => (value) => Array.isArray(value) && value.length <= max && value.every(check);
+const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+// What a report of the controller may contain (see as_report and _chart in sdn_controller.py)
+const MEASUREMENT = {
+    switch: isSwitch,
+    src_ip: isIp,
+    dst_ip: isIp,
+    result: isOneOf('ALLOW', 'DROP', 'ECHO'),
+    packets_per_second: isNumber(1e12),
+    probability: optional(isNumber(1)),
+};
+const EVENT = {
+    event_id: (value) => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value),
+    kind: isOneOf('flood', 'distributed', 'forged', 'new_hosts', 'reply', 'echo'),
+    reason: (value) => typeof value === 'string' && /^[\x20-\x7e]{1,200}$/.test(value),
+    age: isNumber(1e9),
+    seen_ago: isNumber(1e9),
+    src_mac: optional((value) => typeof value === 'string' && /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(value)),
+    src_ip: optional(isIp),
+    dst_ip: optional(isIp),
+    packets_per_second: optional(isNumber(1e12)),
+    probability: optional(isNumber(1)),
+    decision_ms: optional(isNumber(1e9)),
+    block: isOneOf('pending', 'installed', 'failed', 'monitor', 'none'),
+    switches: isList(1000, isSwitch),
+};
+const CONTROLLER = {
+    switches: isNumber(1e6),
+    oldest_measurement: isNumber(1e9),
+    ai_works: isOneOf(true, false),
+    mitigation: isOneOf('block', 'monitor'),
+};
+
+function checkReport({ measurements, events, controller }) {
+    const problemIn = (name, rules, value) => {
+        if (!isObject(value)) return `${name} must be an object.`;
+        const wrong = Object.keys(rules).find((key) => !rules[key](value[key]));
+        return wrong ? `${name}.${wrong} is not valid.` : null;
+    };
+    if (!isList(500, isObject)(measurements)) return 'measurements must be a list of at most 500 objects.';
+    if (!isList(100, isObject)(events)) return 'events must be a list of at most 100 objects.';
+    return problemIn('controller', CONTROLLER, controller)
+        || measurements.reduce((problem, m) => problem || problemIn('measurement', MEASUREMENT, m), null)
+        || events.reduce((problem, e) => problem || problemIn('event', EVENT, e), null);
 }
 
-module.exports = { checkNewPassword, checkNewUser, checkCredentials, checkTrafficLog, isText };
+module.exports = { checkNewPassword, checkNewUser, checkCredentials, checkReport, isText };

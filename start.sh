@@ -6,6 +6,7 @@ echo "=================================================="
 
 # Check the controller key before touching the current Mininet network.
 python3 -c 'from control_channel import host_key; host_key()' || exit 1
+command -v gnome-terminal > /dev/null || { echo "[!] gnome-terminal is missing. Run the two commands of this script in your own terminals."; exit 1; }
 
 # 0. Cleanup
 echo "[*] Cleaning up Mininet artifacts..."
@@ -18,8 +19,9 @@ gnome-terminal --title="SDN Controller" -- bash -c "python3 sdn_controller.py; e
 sleep 3
 
 # 2. Mininet Topology
+# --nolistenport: otherwise every switch accepts OpenFlow commands from the network without a login
 echo "[+] 2. Building Mininet Topology..."
-gnome-terminal --title="Mininet Topology" -- bash -c "sudo mn --topo tree,depth=3,fanout=2 --mac --controller remote,ip=127.0.0.1,port=6653 --switch ovs,protocols=OpenFlow13; exec bash"
+gnome-terminal --title="Mininet Topology" -- bash -c "sudo mn --nolistenport --topo tree,depth=3,fanout=2 --mac --controller remote,ip=127.0.0.1,port=6653 --switch ovs,protocols=OpenFlow13; exec bash"
 
 # 3. AI API Server
 #sleep 3
