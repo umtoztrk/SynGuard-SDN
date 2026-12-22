@@ -53,14 +53,10 @@ export default function Dashboard() {
       if (reason === 'io server disconnect') newSocket.connect();
     });
 
-    newSocket.on('traffic-update', (data) => {
+    newSocket.on('traffic-updates', (measurements) => {
       const arrived = Date.now();
-      setTrafficData(prev => {
-        const newData = [...prev, { ...data, arrived }];
-        if (newData.length > 200) newData.shift();
-        return newData;
-      });
-      setChart(prev => addToChart(prev, data, arrived));
+      setTrafficData(prev => [...prev, ...measurements.map((m) => ({ ...m, arrived }))].slice(-200));
+      setChart(prev => measurements.reduce((points, m) => addToChart(points, m, arrived), prev));
     });
     newSocket.on('system-status', setStatus);
     newSocket.on('incidents-changed', () => setIncidentChanges(prev => prev + 1));

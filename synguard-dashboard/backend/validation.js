@@ -50,7 +50,7 @@ const MEASUREMENT = {
 };
 const EVENT = {
     event_id: (value) => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value),
-    kind: isOneOf('flood', 'distributed', 'forged', 'new_hosts', 'reply', 'echo'),
+    kind: isOneOf('flood', 'distributed', 'forged', 'new_hosts', 'overload', 'reply', 'echo'),
     reason: (value) => typeof value === 'string' && /^[\x20-\x7e]{1,200}$/.test(value),
     age: isNumber(1e9),
     seen_ago: isNumber(1e9),

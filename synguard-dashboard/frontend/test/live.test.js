@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  addLines, addPage, addToChart, canSeeAttacks, describeBlock, describeSender, describeStatus, sendsAttack, topFlows,
+  addLines, addPage, addToChart, canSeeAttacks, decidedByModel, describeBlock, describeSender, describeStatus, sendsAttack, topFlows,
 } from '../src/live.js';
 
 // One measurement that arrives in the given second
@@ -88,4 +88,17 @@ test('the owner of a forged address is not named as the attacker', () => {
   const second = { kind: 'distributed', attacker_ip: '10.0.0.4', attacker_mac: '00:00:00:00:00:04' };
   assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 8].filter((n) => sendsAttack([flood, forged, second], n)), [4, 6]);
   assert.deepEqual([flood, forged, second, { kind: 'new_hosts' }].map((a) => describeSender(a).name), ['10.0.0.1', 'Unknown', '10.0.0.4', 'Unknown']);
+});
+
+test('late incidents are sorted into the list by their time', () => {
+  const row = (id, time) => ({ id, timestamp: `2026-12-23T10:00:${String(time).padStart(2, '0')}.000Z` });
+  const shown = { rows: [row(1, 50), row(2, 40)], hasOlder: false };
+  assert.deepEqual(addPage(shown, [row(1, 50), row(3, 45), row(2, 40)]).rows.map((r) => r.id), [1, 3, 2]);
+});
+
+test('the model is named only for its own decisions', () => {
+  const cases = [['Model', 0.97], ['Model', 0.4], ['Above the fixed limit of 50000 packets/s', 0.7], ['Causes 20000 small answers/s', 0.9], ['Model', null]];
+  assert.deepEqual(cases.map(([reason, probability]) => decidedByModel({ reason, probability })), [true, true, false, false, false]);
+  assert.equal(decidedByModel(undefined), false);
+  assert.equal(describeSender({ kind: 'overload', attacker_ip: null, attacker_mac: '00:00:00:00:00:04' }).name, '00:00:00:00:00:04');
 });

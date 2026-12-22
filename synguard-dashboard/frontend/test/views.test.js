@@ -37,7 +37,7 @@ test('an attack that is not blocked or not stored is clearly marked', () => {
 
 test('a decision of a fixed limit does not show the probability of the model', () => {
   const page = gauge({ attacks: [{ ...attack, probability: 0.056, reason: 'Above the fixed limit of 50000 packets/s' }] });
-  assert.match(page, /RULE Fixed limit/);
+  assert.match(page, /RULE No model decision/);
   assert.doesNotMatch(page, /6%/);
 });
 

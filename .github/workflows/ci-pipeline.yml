@@ -95,4 +95,4 @@ jobs:
       run: docker compose build
 
     - name: Start the AI Service
-      run: docker compose run --rm -e SERVICE_API_KEY=s -e CONTROLLER_API_KEY=${{ github.sha }} ai-backend python -c "import api_server_xgboost"
+      run: docker compose run --rm -e SERVICE_API_KEY=service-${{ github.sha }} -e CONTROLLER_API_KEY=${{ github.sha }} ai-backend python -c "import api_server_xgboost"

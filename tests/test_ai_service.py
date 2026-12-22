@@ -116,6 +116,14 @@ class ReportsToTheDashboard(unittest.TestCase):
         self.assertFalse(request.kwargs["allow_redirects"])
 
 
+class Startup(unittest.TestCase):
+    def test_a_weak_service_key_stops_the_startup(self):
+        for key in (None, "", "s" * 31, "s" * 40 + "\n", "\u0131" * 40):
+            keys = {"CONTROLLER_API_KEY": TEST_KEY, **({"SERVICE_API_KEY": key} if key is not None else {})}
+            with mock.patch.dict(os.environ, keys, clear=True), self.assertRaises(RuntimeError, msg=repr(key)):
+                inference_api.create_app(lambda ids, inputs: [], 0.5, "http://127.0.0.1:1")
+
+
 class InputChecks(unittest.TestCase):
     def test_only_ipv4_addresses_are_accepted(self):
         for address in ("not-an-ip", "fe80::1", "fe80::1%\x1b[31mtext", "10.0.0.4\n", ""):

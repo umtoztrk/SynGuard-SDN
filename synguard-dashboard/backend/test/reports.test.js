@@ -64,21 +64,22 @@ describe('reports on /api/traffic-log', () => {
     test('the same event sent again updates its row instead of adding one', async () => {
         const event = attack();
         const before = (await incidents()).length;
-        for (const change of [{}, {}, { block: 'installed', switches: ['1', '2'] }]) {
+        for (const change of [{}, {}, { block: 'installed', switches: ['1', '2'], packets_per_second: 90000 }]) {
             assert.equal((await server.report({ events: [{ ...event, ...change }] })).status, 200);
         }
         const rows = await incidents();
         assert.equal(rows.length, before + 1);
-        assert.deepEqual([rows[0].block, rows[0].switches], ['installed', '1, 2']);
+        assert.deepEqual([rows[0].block, rows[0].switches, rows[0].packets_per_second], ['installed', '1, 2', 90000]);
     });
 
     test('no source address is exempt, not even the one of the lab server', async () => {
-        const kinds = ['flood', 'reply', 'echo', 'distributed', 'forged', 'new_hosts'];
+        const kinds = ['flood', 'reply', 'echo', 'distributed', 'forged', 'new_hosts', 'overload'];
+        // All at the same moment, so that the order of the report decides
         const events = kinds.map((kind) => attack({ kind, src_ip: '10.0.0.2' }));
         assert.equal((await server.report({ events })).status, 200);
-        const rows = (await incidents()).slice(0, 6).reverse();
+        const rows = (await incidents()).slice(0, 7).reverse();
         assert.deepEqual(rows.map((r) => [r.event_id, r.source_ip]), events.map((e) => [e.event_id, '10.0.0.2']));
-        assert.deepEqual(rows.map((r) => r.severity), ['CRITICAL', 'INFO', 'INFO', 'CRITICAL', 'CRITICAL', 'CRITICAL']);
+        assert.deepEqual(rows.map((r) => r.severity), ['CRITICAL', 'INFO', 'INFO', 'CRITICAL', 'CRITICAL', 'CRITICAL', 'CRITICAL']);
     });
 
     test('normal measurements are not incidents', async () => {
@@ -87,10 +88,22 @@ describe('reports on /api/traffic-log', () => {
         assert.equal((await incidents()).length, before);
     });
 
-    test('an incident that arrives late keeps its time', async () => {
-        for (const hours of [0.2, 3, 60]) {
-            await server.report({ events: [attack({ age: hours * 3600, seen_ago: hours * 3600 })] });
-            assert.ok(Math.abs(Date.parse((await incidents())[0].timestamp) - (Date.now() - hours * 3600_000)) < 2000);
+    test('incidents that arrive late are sorted by their own time', async () => {
+        const own = await startServer();
+        try {
+            const token = await own.tokenFor(ADMIN);
+            const read = async (query = '') => (await own.request('GET', `/api/incidents${query}`, { token })).json;
+            // After an outage the controller sends the newest first: number 51 to 150, then 1 to 50
+            const events = (from, to) => Array.from({ length: to - from + 1 }, (_, i) =>
+                attack({ reason: String(from + i), age: 3600 - from - i, seen_ago: 3600 - from - i }));
+            for (const batch of [events(51, 150), events(1, 50)]) assert.equal((await own.report({ events: batch })).status, 200);
+            const first = await read();
+            const second = await read(`?before=${first.at(-1).id}`);
+            assert.deepEqual([...first, ...second].map((r) => Number(r.reason)), Array.from({ length: 150 }, (_, i) => 150 - i));
+            assert.ok(Math.abs(Date.parse(first[0].timestamp) - (Date.now() - 3450_000)) < 3000);
+            assert.deepEqual(await read('?before=999999'), [], 'an unknown entry');
+        } finally {
+            await own.stop();
         }
     });
 
@@ -112,9 +125,9 @@ describe('reports on /api/traffic-log', () => {
             { controller: null }, { controller: { ...CONTROLLER, switches: -1 } }, { controller: { ...CONTROLLER, ai_works: 1 } }, { controller: { ...CONTROLLER, oldest_measurement: null } }, { controller: { ...CONTROLLER, mitigation: 'off' } },
             { events: {} }, { events: [null] }, { measurements: 'none' }, { events: Array(101).fill(attack()) },
         ];
-        const before = (await incidents())[0].id;
+        const before = Math.max(...(await incidents()).map((r) => r.id));
         for (const body of bad) assert.equal((await server.report(body)).status, 400, JSON.stringify(body).slice(0, 200));
-        assert.equal((await incidents())[0].id, before);
+        assert.equal(Math.max(...(await incidents()).map((r) => r.id)), before);
         assert.ok(server.isRunning());
     });
 

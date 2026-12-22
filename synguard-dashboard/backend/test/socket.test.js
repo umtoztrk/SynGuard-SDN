@@ -75,9 +75,7 @@ test('a logged-in user receives live alerts', async () => {
     const update = next(socket, 'incidents-changed');
     assert.equal((await server.report({ events: [event], measurements })).status, 200);
     await update;
-    const { timestamp, ...traffic } = seen['traffic-update'][0];
-    assert.deepEqual(traffic, measurements[0], 'the measured values, with target and switch');
-    assert.ok(timestamp);
+    assert.deepEqual(seen['traffic-updates'], [measurements], 'the measured values, with target and switch, in one message');
     const shown = seen.attacks.at(-1).find((a) => a.event_id === event.event_id);
     assert.deepEqual([shown.attacker_ip, shown.attacker_mac, shown.target_ip], ['10.0.0.4', '00:00:00:00:00:04', '10.0.0.2']);
     assert.deepEqual([shown.probability, shown.reason, shown.decision_time], [event.probability, event.reason, '5.1 ms']);

@@ -4,6 +4,9 @@ from pathlib import Path
 import re
 
 
+KEY = re.compile(r"[A-Za-z0-9_-]{32,128}")
+
+
 def controller_key(env, env_file=None):
     key = env.get("CONTROLLER_API_KEY")
     others = {env.get("SERVICE_API_KEY"), env.get("JWT_SECRET")}
@@ -18,7 +21,7 @@ def controller_key(env, env_file=None):
                 others.add(value.strip().strip("'\""))
         if key is None and len(values) == 1:
             key = values[0]
-    if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", key or ""):
+    if not KEY.fullmatch(key or ""):
         raise RuntimeError("Set CONTROLLER_API_KEY to a new unquoted random key (see .env.example)")
     if key in others:
         raise RuntimeError("CONTROLLER_API_KEY must be separate from other secrets")

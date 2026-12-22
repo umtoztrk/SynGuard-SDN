@@ -54,8 +54,8 @@ def create_app(score, threshold, dashboard_url, forget=None):
     key = controller_key(os.environ).encode("ascii")
     # Proves to the dashboard backend that the results come from this service.
     service_key = os.environ.get("SERVICE_API_KEY")
-    if not service_key:
-        raise RuntimeError("SERVICE_API_KEY is not set. Use the same value as the Node.js backend, see .env.example")
+    if len(service_key or "") < 32 or not service_key.isascii() or not service_key.isprintable():
+        raise RuntimeError("SERVICE_API_KEY must have at least 32 characters. Use the same value as the Node.js backend, see .env.example")
 
     dashboard = requests.Session()
     dashboard.trust_env = False  # Results must not take a detour through a proxy

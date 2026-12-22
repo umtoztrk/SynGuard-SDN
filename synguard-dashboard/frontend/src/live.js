@@ -49,11 +49,17 @@ const PAGE = 100; // Rows per answer of GET /api/incidents
 export function addPage({ rows, hasOlder }, page, before) {
   if (before && rows.at(-1)?.id !== before) return { rows, hasOlder }; // The list has started again since
   // More than one page of new incidents: starting again is better than a hidden gap
-  if (rows.length > 0 && page.length > 0 && page.at(-1).id > rows[0].id) return { rows: page, hasOlder: true };
+  if (rows.length > 0 && page.length > 0 && newestFirst(page.at(-1), rows[0]) < 0) return { rows: page, hasOlder: true };
   const byId = new Map([...rows, ...page].map((row) => [row.id, row]));
-  const merged = [...byId.values()].sort((a, b) => b.id - a.id);
+  const merged = [...byId.values()].sort(newestFirst);
   if (page.length < PAGE) return { rows: merged, hasOlder: false }; // It reaches down to the first incident
   return { rows: merged, hasOlder: hasOlder || merged.at(-1).id === page.at(-1).id };
+}
+
+// The same order as on the server
+function newestFirst(a, b) {
+  if (a.timestamp !== b.timestamp) return a.timestamp < b.timestamp ? 1 : -1;
+  return b.id - a.id;
 }
 
 // What the state of the detection means. "level" selects the colour. Only "live" is good news:
@@ -84,12 +90,16 @@ const BLOCKS = {
 };
 export const describeBlock = (block) => BLOCKS[block] ?? { good: false, text: 'Not recorded' };
 
+// The probability is the reason of a decision only if the model has decided. Fixed limits and rules of
+// the controller overrule it in both directions.
+export const decidedByModel = (attack) => attack?.reason === 'Model' && typeof attack.probability === 'number';
+
 // Who sends the attack, as far as it is known. The sender chooses both addresses. For forged ones
 // they only tell who was impersonated, so nobody must be named as the attacker.
 export function describeSender({ kind, attacker_ip, attacker_mac }) {
   if (kind === 'forged') return { name: 'Unknown', detail: `Uses the network card address ${attacker_mac}` };
   if (kind === 'new_hosts') return { name: 'Unknown', detail: 'Uses many network card addresses' };
-  return { name: attacker_ip, detail: attacker_mac };
+  return { name: attacker_ip ?? attacker_mac, detail: attacker_ip ? attacker_mac : '' };
 }
 
 // Mininet numbers the network cards like the hosts, so h4 has 00:00:00:00:00:04. The card tells more

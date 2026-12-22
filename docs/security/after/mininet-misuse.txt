@@ -1,4 +1,4 @@
-# controller: 1e8766e with the fixes of 22 December, images built from the same files
+# controller: checkpoint-2026-12-23 with the fixes of 23 December, images built from the same files
 h2 is the web server. ok = host reaches it, -- = it does not.
 
 == normal traffic
@@ -6,66 +6,63 @@ h2 is the web server. ok = host reaches it, -- = it does not.
 == h1 (on the switch of the server) uses the MAC address of the server with random IP addresses
    14s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: new addresses with the MAC of h2 on one port
    19s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: new addresses with the MAC of h2 on one port
-   25s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: new addresses with the MAC of h2 on one port
-   30s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: new addresses with the MAC of h2 on one port
+   24s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: new addresses with the MAC of h2 on one port
+   29s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: new addresses with the MAC of h2 on one port
    35s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: new addresses with the MAC of h2 on one port
    40s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: new addresses with the MAC of h2 on one port
 == h6 (far away) uses the MAC address of the server with random IP addresses
    55s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: new addresses with the MAC of h2 on one port
    60s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: new addresses with the MAC of h2 on one port
    65s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: new addresses with the MAC of h2 on one port
-   71s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: new addresses with the MAC of h2 on one port
-   76s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: new addresses with the MAC of h2 on one port
-   81s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: new addresses with the MAC of h2 on one port
+   70s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: new addresses with the MAC of h2 on one port
+   75s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: new addresses with the MAC of h2 on one port
+   80s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: new addresses with the MAC of h2 on one port
 == h4 floods h3 for 15 s with the IP address of the server
-   98s  h1:ok  h3:--  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: h4 as h2->h3, new addresses with the MAC of h2 on one port
-  103s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: h4 as h2->h3, new addresses with the MAC of h2 on one port
-  108s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: h4 as h2->h3, new addresses with the MAC of h2 on one port
+   95s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: h4 as h2->h3, new addresses with the MAC of h2 on one port
+  100s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: h4 as h2->h3, new addresses with the MAC of h2 on one port
+  105s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: h4 as h2->h3, new addresses with the MAC of h2 on one port
 == h4 floods the server for 10 s with 100 bytes of content and the IP address of h1
-  113s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: h4 as h2->h3, new addresses with the MAC of h4 on one port
-  118s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: h4 as h2->h3, new addresses with the MAC of h4 on one port
-  123s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: h4 as h2->h3, new addresses with the MAC of h4 on one port
+  110s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: h4 as h2->h3, new addresses with the MAC of h4 on one port
+  115s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: h4 as h2->h3, new addresses with the MAC of h4 on one port
+  120s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: h4 as h2->h3, new addresses with the MAC of h4 on one port
 == seven hosts flood the server together for 25 s, each below the limit of the model
-  129s    rules/switch:     7  blocked: h1->h2, h3->h2, h4 as h2->h3, h4->h2, h5->h2, h6->h2 and 3 more
-  134s    rules/switch:     7  blocked: h1->h2, h3->h2, h4 as h2->h3, h4->h2, h5->h2, h6->h2 and 3 more
-  139s    rules/switch:     7  blocked: h1->h2, h3->h2, h4 as h2->h3, h4->h2, h5->h2, h6->h2 and 3 more
-  144s    rules/switch:     7  blocked: h1->h2, h3->h2, h4 as h2->h3, h4->h2, h5->h2, h6->h2 and 3 more
-  149s    rules/switch:     7  blocked: h1->h2, h3->h2, h4 as h2->h3, h4->h2, h5->h2, h6->h2 and 3 more
-   packets sent: 226848 packets transmitted, 229985 packets transmitted, 230049 packets transmitted, 224165 packets transmitted, 224756 packets transmitted, 224292 packets transmitted, 224129 packets transmitted,
+  125s    rules/switch:     7  blocked: h1->h2, h3->h2, h4 as h2->h3, h4->h2, h5->h2, h6->h2 and 3 more
+  130s    rules/switch:     7  blocked: h1->h2, h3->h2, h4 as h2->h3, h4->h2, h5->h2, h6->h2 and 3 more
+  136s    rules/switch:     7  blocked: h1->h2, h3->h2, h4 as h2->h3, h4->h2, h5->h2, h6->h2 and 3 more
+  141s    rules/switch:     7  blocked: h1->h2, h3->h2, h4 as h2->h3, h4->h2, h5->h2, h6->h2 and 3 more
+  146s    rules/switch:     7  blocked: h1->h2, h3->h2, h4 as h2->h3, h4->h2, h5->h2, h6->h2 and 3 more
+   packets sent: 250161 packets transmitted, 249761 packets transmitted, 249277 packets transmitted, 247250 packets transmitted, 247361 packets transmitted, 248532 packets transmitted, 248456 packets transmitted,
 == attacks are over
-  171s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:     1  blocked: h1->h2, h3->h2, h4->h2, h5->h2, h6->h2, h7->h2 and 1 more
-  188s  h1:--  h3:ok  h5:--  h8:ok  h4:ok  rules/switch:     5  blocked: -
-  200s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
-  212s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
-  224s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
-  236s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
-# rules installed by the controller
-      5 Attack from IP 10.0.0.8 (00:00:00:00:00:08) to 10.0.0.2 BLOCKED for 60 seconds! (Model)
-      5 Attack from IP 10.0.0.7 (00:00:00:00:00:07) to 10.0.0.2 BLOCKED for 60 seconds! (Model)
-      5 Attack from IP 10.0.0.6 (00:00:00:00:00:06) to 10.0.0.2 BLOCKED for 60 seconds! (Model)
-      5 Attack from IP 10.0.0.5 (00:00:00:00:00:05) to 10.0.0.2 BLOCKED for 60 seconds! (Model)
-      3 Echo of an attack from IP 10.0.0.3 (00:00:00:00:00:03) to 10.0.0.2 BLOCKED for 5 seconds! (Model)
-      1 Host 00:00:00:00:00:04 on switch 4, port 2 uses forged IP addresses: new addresses are BLOCKED for 60 seconds!
-      1 Host 00:00:00:00:00:02 on switch 6, port 2 uses forged IP addresses: new addresses are BLOCKED for 60 seconds!
-      1 Host 00:00:00:00:00:02 on switch 3, port 1 uses forged IP addresses: new addresses are BLOCKED for 60 seconds!
-      1 Host 00:00:00:00:00:02 on switch 2, port 1 uses forged IP addresses: new addresses are BLOCKED for 60 seconds!
-      1 Attack from IP 10.0.0.7 (00:00:00:00:00:07) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
-      1 Attack from IP 10.0.0.4 (00:00:00:00:00:04) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
-      1 Attack from IP 10.0.0.3 (00:00:00:00:00:03) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
-      1 Attack from IP 10.0.0.2 (00:00:00:00:00:04) to 10.0.0.3 BLOCKED for 60 seconds! (Model)
-      1 Attack from IP 10.0.0.1 (00:00:00:00:00:01) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
-# incidents in the archive: type | severity | sender IP | sender MAC | target | block | switches | packets/s | decision time | reason
+  168s  h1:--  h3:--  h5:--  h8:--  h4:--  rules/switch:     1  blocked: h1->h2, h3->h2, h4->h2, h5->h2, h6->h2, h7->h2 and 1 more
+  184s  h1:--  h3:--  h5:ok  h8:ok  h4:ok  rules/switch:     5  blocked: -
+  196s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+  208s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+  220s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+  232s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+# controller log
+      3 [🛡️ DEFENSE] Attack from IP 10.0.0.4 (00:00:00:00:00:04) to 10.0.0.2 BLOCKED for 60 seconds! (Model)
+      3 [🛡️ DEFENSE] Attack from IP 10.0.0.3 (00:00:00:00:00:03) to 10.0.0.2 BLOCKED for 60 seconds! (Model)
+      2 [🛡️ DEFENSE] Attack from IP 10.0.0.8 (00:00:00:00:00:08) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      2 [🛡️ DEFENSE] Attack from IP 10.0.0.7 (00:00:00:00:00:07) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      2 [🛡️ DEFENSE] Attack from IP 10.0.0.6 (00:00:00:00:00:06) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      1 [🛡️ DEFENSE] Host 00:00:00:00:00:04 on switch 4, port 2 uses forged IP addresses: new addresses are BLOCKED for 60 seconds!
+      1 [🛡️ DEFENSE] Host 00:00:00:00:00:02 on switch 6, port 2 uses forged IP addresses: new addresses are BLOCKED for 60 seconds!
+      1 [🛡️ DEFENSE] Host 00:00:00:00:00:02 on switch 3, port 1 uses forged IP addresses: new addresses are BLOCKED for 60 seconds!
+      1 [🛡️ DEFENSE] Host 00:00:00:00:00:02 on switch 2, port 1 uses forged IP addresses: new addresses are BLOCKED for 60 seconds!
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.5 (00:00:00:00:00:05) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.2 (00:00:00:00:00:04) to 10.0.0.3 BLOCKED for 60 seconds! (Model)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.1 (00:00:00:00:00:01) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+# incidents
 Forged IP Addresses | CRITICAL |  | 00:00:00:00:00:02 |  | installed | 2 |  |  | More than 10 IP addresses from one network card on switch 2, port 1
 Forged IP Addresses | CRITICAL |  | 00:00:00:00:00:02 |  | installed | 3 |  |  | More than 10 IP addresses from one network card on switch 3, port 1
 Forged IP Addresses | CRITICAL |  | 00:00:00:00:00:02 |  | installed | 6 |  |  | More than 10 IP addresses from one network card on switch 6, port 2
-DDoS L4 Flood | CRITICAL | 10.0.0.2 | 00:00:00:00:00:04 | 10.0.0.3 | installed | 4 | 34130 | 30.5 ms | Model
-Echo of a Flood | INFO | 10.0.0.3 | 00:00:00:00:00:03 | 10.0.0.2 | installed | 2, 3, 4 | 32203 | 31.3 ms | Model
+Echo of a Flood | INFO | 10.0.0.3 | 00:00:00:00:00:03 | 10.0.0.2 | none | 2, 3, 4 | 48231 | 9.6 ms | Model
+DDoS L4 Flood | CRITICAL | 10.0.0.2 | 00:00:00:00:00:04 | 10.0.0.3 | installed | 4 | 48868 | 35.3 ms | Model
 Forged IP Addresses | CRITICAL |  | 00:00:00:00:00:04 |  | installed | 4 |  |  | New IP address after a flood from one network card on switch 4, port 2
-Distributed Flood | CRITICAL | 10.0.0.4 | 00:00:00:00:00:04 | 10.0.0.2 | installed | 2 | 14120 | 17.1 ms | Part of 75603 small packets/s from several sources to 10.0.0.2
-Distributed Flood | CRITICAL | 10.0.0.3 | 00:00:00:00:00:03 | 10.0.0.2 | installed | 2 | 13956 | 18.5 ms | Part of 75603 small packets/s from several sources to 10.0.0.2
-Distributed Flood | CRITICAL | 10.0.0.1 | 00:00:00:00:00:01 | 10.0.0.2 | installed | 3 | 12571 | 10.3 ms | Part of 73069 small packets/s from several sources to 10.0.0.2
-Distributed Flood | CRITICAL | 10.0.0.7 | 00:00:00:00:00:07 | 10.0.0.2 | installed | 3 | 11840 | 11.1 ms | Part of 73069 small packets/s from several sources to 10.0.0.2
-DDoS L4 Flood | CRITICAL | 10.0.0.8 | 00:00:00:00:00:08 | 10.0.0.2 | installed | 1, 2, 3, 5, 7 | 20495 | 19.5 ms | Model
-DDoS L4 Flood | CRITICAL | 10.0.0.7 | 00:00:00:00:00:07 | 10.0.0.2 | installed | 1, 2, 3, 5, 7 | 20419 | 20.3 ms | Model
-DDoS L4 Flood | CRITICAL | 10.0.0.5 | 00:00:00:00:00:05 | 10.0.0.2 | installed | 1, 2, 3, 5, 6 | 20659 | 31.6 ms | Model
-DDoS L4 Flood | CRITICAL | 10.0.0.6 | 00:00:00:00:00:06 | 10.0.0.2 | installed | 1, 2, 3, 5, 6 | 20494 | 33.4 ms | Model
+Distributed Flood | CRITICAL | 10.0.0.7 | 00:00:00:00:00:07 | 10.0.0.2 | installed | 2, 3 | 12338 | 16.7 ms | Part of 72425 small packets/s from several sources to 10.0.0.2
+Distributed Flood | CRITICAL | 10.0.0.8 | 00:00:00:00:00:08 | 10.0.0.2 | installed | 2, 3 | 12326 | 17.7 ms | Part of 72425 small packets/s from several sources to 10.0.0.2
+Distributed Flood | CRITICAL | 10.0.0.5 | 00:00:00:00:00:05 | 10.0.0.2 | installed | 3 | 12270 | 35.9 ms | Part of 84326 small packets/s from several sources to 10.0.0.2
+Distributed Flood | CRITICAL | 10.0.0.1 | 00:00:00:00:00:01 | 10.0.0.2 | installed | 3 | 15494 | 32.8 ms | Part of 80604 small packets/s from several sources to 10.0.0.2
+Distributed Flood | CRITICAL | 10.0.0.6 | 00:00:00:00:00:06 | 10.0.0.2 | installed | 2, 3 | 15491 | 33.9 ms | Part of 80604 small packets/s from several sources to 10.0.0.2
+DDoS L4 Flood | CRITICAL | 10.0.0.3 | 00:00:00:00:00:03 | 10.0.0.2 | installed | 2, 3, 4 | 17920 | 11.3 ms | Model
+DDoS L4 Flood | CRITICAL | 10.0.0.4 | 00:00:00:00:00:04 | 10.0.0.2 | installed | 2, 3, 4 | 17920 | 11.7 ms | Model

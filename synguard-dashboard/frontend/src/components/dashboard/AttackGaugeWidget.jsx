@@ -1,4 +1,4 @@
-import { canSeeAttacks, describeBlock, describeSender } from '../../live';
+import { canSeeAttacks, decidedByModel, describeBlock, describeSender } from '../../live';
 
 function Row({ name, children }) {
   return (
@@ -12,8 +12,7 @@ function Row({ name, children }) {
 // attacks: those that are not blocked first. The first one is shown in detail.
 export default function AttackGaugeWidget({ attacks, connected, status }) {
   const [alert, ...others] = attacks;
-  // The model did not find this attack itself, a fixed limit did. Its probability would mislead here.
-  const byModel = alert?.probability > 0.5;
+  const byModel = decidedByModel(alert);
   const percent = Math.round((alert?.probability ?? 0) * 100);
   const visible = canSeeAttacks(connected, status);
   const block = alert && describeBlock(alert.block);
@@ -45,7 +44,7 @@ export default function AttackGaugeWidget({ attacks, connected, status }) {
           <span className={`text-4xl font-bold ${alert ? 'text-red-500' : 'text-zinc-500'}`}>
             {alert ? (byModel ? `${percent}%` : 'RULE') : '–'}
           </span>
-          <span className="text-xs text-zinc-400 mt-1">{alert && !byModel ? 'Fixed limit' : 'Model probability'}</span>
+          <span className="text-xs text-zinc-400 mt-1">{alert && !byModel ? 'No model decision' : 'Model probability'}</span>
         </div>
       </div>
 

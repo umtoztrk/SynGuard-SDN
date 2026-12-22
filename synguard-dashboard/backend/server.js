@@ -261,10 +261,13 @@ app.post('/api/logout', requireAuth, async (req, res) => {
 // 3. PERSISTENT INCIDENT LOGS API
 // ==========================================
 app.get('/api/incidents', requireAuth, async (req, res) => {
-    // Newest attacks on top, 100 at a time. For older ones add ?before=<id of the last entry>.
-    const before = Number(req.query.before ?? Number.MAX_SAFE_INTEGER);
-    if (!Number.isInteger(before)) return fail(res, 400, "Invalid incident id.");
-    res.json(await dbAll(`SELECT * FROM incidents WHERE id < ? ORDER BY id DESC LIMIT 100`, [before]));
+    // Newest attacks on top, 100 at a time. For older ones add ?before=<id of the last entry>. The time
+    // counts and not the id, because incidents can arrive late.
+    const before = req.query.before === undefined ? null : Number(req.query.before);
+    if (before !== null && !Number.isInteger(before)) return fail(res, 400, "Invalid incident id.");
+    res.json(await dbAll(`SELECT * FROM incidents
+        WHERE ? IS NULL OR (timestamp, id) < (SELECT timestamp, id FROM incidents WHERE id = ?)
+        ORDER BY timestamp DESC, id DESC LIMIT 100`, [before, before]));
 });
 
 // ==========================================
@@ -279,7 +282,7 @@ app.post('/api/traffic-log', async (req, res) => {
 
     const time = new Date().toLocaleTimeString('en-US', { hour12: false });
     // A. GRAPHS AND TOPOLOGY
-    for (const m of report.measurements) io.emit('traffic-update', { ...m, timestamp: Date.now() });
+    if (report.measurements.length) io.emit('traffic-updates', report.measurements);
     // B. ON-SCREEN TERMINAL
     const lines = report.measurements.map((m) => ({ text: `[${time}] switch ${m.switch} | ${m.src_ip} -> ${m.dst_ip} | `
         + `${m.packets_per_second} packets/s | ${m.result}${typeof m.probability === 'number' ? ` | model ${(m.probability * 100).toFixed(1)}%` : ''}` }));

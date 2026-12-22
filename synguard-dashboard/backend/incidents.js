@@ -7,6 +7,7 @@ const KINDS = {
     distributed: { type: 'Distributed Flood', severity: 'CRITICAL' },
     forged: { type: 'Forged IP Addresses', severity: 'CRITICAL' },
     new_hosts: { type: 'MAC Address Flood', severity: 'CRITICAL' },
+    overload: { type: 'Controller Overload', severity: 'CRITICAL' },
     // Traffic of a victim that looks like an attack. Stored, so that nothing is hidden silently.
     reply: { type: 'Reply to a Flood', severity: 'INFO' },
     echo: { type: 'Echo of a Flood', severity: 'INFO' },
@@ -42,6 +43,7 @@ async function prepareIncidents({ dbAll, dbRun }) {
         if (!existing.has(name)) await dbRun(`ALTER TABLE incidents ADD COLUMN ${name} ${type}`);
     }
     await dbRun('CREATE UNIQUE INDEX IF NOT EXISTS incidents_event ON incidents (event_id)');
+    await dbRun('CREATE INDEX IF NOT EXISTS incidents_time ON incidents (timestamp, id)');
 }
 
 // Resolves when the rows are really in the database. An event sent again only updates its state.
@@ -52,7 +54,8 @@ function storeIncidents(dbRun, events, adminId) {
     return dbRun(`INSERT INTO incidents (event_id, timestamp, source_ip, source_mac, target_ip, attack_type, severity,
             detection_time, probability, reason, packets_per_second, switches, block, user_id)
         VALUES ${events.map(() => row).join(', ')}
-        ON CONFLICT (event_id) DO UPDATE SET switches = excluded.switches, block = excluded.block`,
+        ON CONFLICT (event_id) DO UPDATE SET switches = excluded.switches, block = excluded.block,
+            packets_per_second = excluded.packets_per_second`,
     events.flatMap((event) => [
         event.event_id, new Date(Date.now() - event.age * 1000).toISOString(), event.src_ip, event.src_mac, event.dst_ip,
         KINDS[event.kind].type, KINDS[event.kind].severity, formatMs(event.decision_ms),

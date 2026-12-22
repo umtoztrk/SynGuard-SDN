@@ -295,7 +295,7 @@ in the fixes, which are corrected. Each problem was reproduced before it was fix
 | --- | --- | --- |
 | High | **The defence could be turned against any host.** About 11 packets with the MAC address of the server and random IP addresses had the server blocked for 60 seconds. | The block names the switch port of the forger. The first IP address of a host, and those it has used for longer than 10 seconds, keep working. That protects it between switches, where both share a port. What the forger taught the switches is forgotten. |
 | High | **An attack could hide.** The dashboard ignored everything with the source 10.0.0.2, so a flood with that address was blocked but raised no alert and left no incident. | No address is exempt. The controller notes who opened a conversation, and the answers of a victim are stored as "Reply to a Flood". |
-| High | **A second MAC address hid a flood.** A short burst from it, with the same source address, made the real flood look like an echo, and echoes were never blocked. With a new address every 4 seconds everything reached the target. | Echoes are blocked too, first for 5 seconds and twice as long each time. A host that has just been blocked may not use a new IP address. |
+| High | **A second MAC address hid a flood.** A short burst from it, with the same source address, made the real flood look like an echo, and echoes were never blocked. With a new address every 4 seconds everything reached the target. | An echo must be explained by a flood at least half as fast, for at most 2.5 seconds and five times per minute. A host that has just been blocked may not use a new IP address. |
 | High | **Ordinary SYN packets hid a flood.** Up to 70 bytes counted as "empty", but a SYN with its usual options has 74. A few large packets had the same effect. | The limit is 128 bytes. Small packets to one target are also added up over all senders, except the confirmations of downloads. |
 | High | **Incidents were confirmed but not stored.** While the database was locked, the backend answered 200 and lost the row. Waiting for the result was not enough: SQLite rolled back rows it had reported as written. | One statement at a time and one per report, 200 only after all are stored, and the controller sends an incident again under the same ID until then. |
 | Medium | **The server was blocked and accused instead of the attacker**, if the flood carried content: the model does not know such floods, but it takes the answers of the server for one. | Whoever causes many small answers is the attacker. |
@@ -311,9 +311,38 @@ in the fixes, which are corrected. Each problem was reproduced before it was fix
 | Low | The LSTM service kept measurements of finished connections and loaded any `scaler.pkl`. | They expire after 30 seconds. The file is checked against its SHA-256. |
 
 **Evidence:** [mininet-misuse.txt](after/mininet-misuse.txt) shows the attacks of the first two rows on real Open
-vSwitch switches, together with the incidents that were stored. No host lost the server because of a forged address,
-except for the 5 seconds of an echo. The other rows are covered by tests. In a copy, 34 of the new protections were
+vSwitch switches, together with the incidents that were stored. The other rows are covered by tests. In a copy, 34 of the new protections were
 removed one at a time, and the tests failed for all of them.
+
+### Review of 23 December
+
+Two models reviewed the version `checkpoint-2026-12-23` independently of each other: Claude Opus 5.6 and Gemini
+Carbon. Each finding was checked with own tests before it was accepted.
+
+| Severity | Problem | Found by | State |
+| --- | --- | --- | --- |
+| Critical | **One TCP packet stopped the controller.** The packet parser of OS-Ken never ends if a TCP option has the length 0. Present since the first version, also in monitor mode. | Opus | Fixed: only the Ethernet, VLAN, ARP and IPv4 headers are read. |
+| High | **Packets without a rule kept the controller busy**: broadcasts, unknown targets, IPv6, and thousands of new conversations. Every switch passed them on, and nothing was reported. | Both | Fixed: limited on the switch for each port, and in the controller for each network card, and reported. IPv6 is dropped by the switch. |
+| High | **The longer blocks of echoes could cut off an innocent host.** One forged burst per minute was enough for 375 of 402 seconds. Caused by the fixes of 22 December. | Gemini | Fixed, see the echo row above. |
+| High | **A client could be blocked instead of the attacker**, if the attacker used several IP addresses, or while the client was uploading. | Gemini | Fixed: the addresses of one network card are added up, and impersonators are looked for first. |
+| Medium | One forged packet made the server look like the attacker. | Opus | Fixed |
+| Medium | A forger that was seen before the owner of a MAC address could still cut it off. ARP was not checked. | Gemini | Fixed |
+| Medium | Late incidents were in the wrong order. A confirmed block went back to "pending". A reconnected switch was shown as delayed. The model was named for decisions of fixed limits. | Gemini | Fixed |
+
+The lab showed more than the reviews. The first correction of the second row only ignored the extra packets in the
+controller. They still filled the connection to the switch (about 4.7 MB), and thousands of rules kept the controller busy
+with reading their counters. These are the times for the first packet between hosts that had not talked before, while h4
+attacked for 10 seconds:
+
+| Attack of h4 | Version | Hosts on other switches | Host on the switch of h4 |
+| --- | --- | --- | --- |
+| Packets to a host that does not exist | First correction | Up to 506 ms | No answer until 8 s after the attack |
+| | Limit on the switch | Up to 503 ms | No answer at 3 s, then up to 627 ms |
+| A new IP address with every packet | Limit on the switch | Mostly no answer until 21 s after the attack | No answer until 21 s after the attack |
+| | Also a limit for new conversations | Up to 86 ms | Up to 37 ms |
+
+**Evidence:** [mininet-control.txt](after/mininet-control.txt) for the attacks on the controller,
+[mininet-misuse.txt](after/mininet-misuse.txt) for the forged addresses, and controller tests for every row.
 
 **Still open:** the accuracy of the model needs independent data (see [Remaining risks](#remaining-risks)). The LSTM
 service was tested without TensorFlow, which is replaced in its tests. Hardware switches were not tested.
@@ -408,7 +437,7 @@ cd synguard-dashboard/backend && npm ci && npm test   # backend tests
 python -m unittest discover -s tests                  # controller and AI tests
 docs/security/scan.sh after HEAD all                  # scans, stack must be running
 node docs/security/exploit-check.mjs                  # attacks, writes test data
-docs/security/mininet/run.sh HEAD basic               # real traffic, about 4 minutes, also: forged, misuse
+docs/security/mininet/run.sh HEAD basic               # real traffic, about 4 minutes, also: forged, misuse, control
 ```
 
 Screenshots from the running system: [live alert](after/ui-live-alert.jpg),

@@ -1,8 +1,9 @@
-"""Three scenarios with normal users and attackers:
+"""Four scenarios with normal users and attackers:
 
 basic   a slow client, a SYN flood, and a flood with the forged address of another host
 forged  floods from random IP addresses, with content in the packets, and from random MAC addresses
 misuse  attackers use the addresses of the server to have it blocked or to hide, and share one flood
+control a broken packet, broadcasts and thousands of new conversations against the controller itself
 
 Uses the topology of start.sh (tree, depth 3, fanout 2) and the tools of the traffic scripts.
 Run it through run.sh.
@@ -20,19 +21,29 @@ from mininet.topolib import TreeTopo
 SERVER = "10.0.0.2"
 # hping3 cannot forge MAC addresses. Sends SYN packets with random IP addresses, and either random MAC
 # addresses for 20 s, or 15 packets every 10 s with the MAC address of the server for 40 s.
+# broken: one packet with a TCP option of length 0. storm and spray: 20 s of packets of the own network
+# card to a host that does not exist, or to a new IP address with every packet.
 RAW_PACKETS = '''
 import os, socket, struct, sys, time
-card, steal = sys.argv[1], sys.argv[2] == "steal"
+card, mode = sys.argv[1:3]; steal = mode == "steal"; me = int(card[1:card.index("-")])
 s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW); s.bind((card, 0))
 def checksum(data):
     total = sum(struct.unpack("!10H", data)); total = (total >> 16) + (total & 0xffff)
     return ~(total + (total >> 16)) & 0xffff
-tcp = struct.pack("!HHIIBBHHH", 1234, 8080, 1, 0, 80, 2, 512, 0, 0)
-def send(target, sender):
-    ip = struct.pack("!BBHHHBBH", 69, 0, 40, 1, 0, 64, 6, 0) + bytes([10]) + os.urandom(3) + bytes([10, 0, 0, target])
+def send(target, sender, source=None, address=None, options=b""):
+    tcp = struct.pack("!HHIIBBHHH", 1234, 8080, 1, 0, 80 + len(options) * 4, 2, 512, 0, 0) + options
+    ip = struct.pack("!BBHHHBBH", 69, 0, 20 + len(tcp), 1, 0, 64, 6, 0) + (source or bytes([10]) + os.urandom(3)) + (address or bytes([10, 0, 0, target]))
     ip = ip[:10] + struct.pack("!H", checksum(ip)) + ip[12:]
     s.send(bytes([0, 0, 0, 0, 0, target]) + sender + struct.pack("!H", 0x0800) + ip + tcp)
-end = time.time() + (40 if steal else 20)
+own = dict(sender=bytes([0, 0, 0, 0, 0, me]), source=bytes([10, 0, 0, me]))
+if mode == "broken":
+    for target in (2, 3, 99): send(target, options=bytes([99, 0, 0, 0]), **own)
+    sys.exit()
+end, sent = time.time() + (40 if steal else 20), 0
+while mode in ("storm", "spray") and time.time() < end:
+    send(99, **own) if mode == "storm" else send(2, address=bytes([10, 50]) + struct.pack("!H", sent % 65536), **own)
+    sent += 1
+if sent: print(f"   {sent} packets sent")
 while time.time() < end:
     if steal:
         for _ in range(15): send(3, bytes([0, 0, 0, 0, 0, 2])); time.sleep(0.02)
@@ -77,7 +88,7 @@ def blocked():
         address = part.get("nw_src", "").replace("10.0.0.", "h") or None
         name = f"{sender} as {address}" if sender and address and sender != address else address or sender
         names.add(f"{name}->{part['nw_dst'].replace('10.0.0.', 'h') if 'nw_dst' in part else 'everyone'}")
-    return sorted(names), len(re.findall(r"priority=10?,", flows)) // len(net.switches)
+    return sorted(names), len(re.findall(r"priority=10?,ip,", flows)) // len(net.switches)
 
 
 def report(hosts=("h1", "h3", "h5", "h8", "h4")):
@@ -170,9 +181,44 @@ def misuse():
         report(everyone)
 
 
+# Hosts that have never talked to each other need the controller for their first packet
+strangers = iter([(a, b) for a in (5, 8, 6, 3, 7, 1) for b in (1, 3, 5, 6, 7, 8) if a < b or a - b > 2])
+
+
+def first_contact():
+    a, b = next(strangers)
+    answer = re.search(r"time=([\d.]+) ms", run(f"h{a}", f"ping -c 1 -W 5 10.0.0.{b}"))
+    where = " (through the switch of h4)" if {a, b} & {3, 4} else ""
+    print(f"{time.time() - start:5.0f}s  first packet from h{a} to h{b}: {answer[1] + ' ms' if answer else 'no answer within 5 s'}{where}", flush=True)
+
+
+def control():
+    for _ in range(2):
+        first_contact()
+    print("== h4 sends three packets with a TCP option of length 0", flush=True)
+    run("h4", "python3 /tmp/raw.py h4-eth0 broken")
+    for _ in range(3):
+        time.sleep(1)
+        first_contact()
+    for mode, what in (("storm", "packets to a host that does not exist"), ("spray", "a packet to a new IP address each time")):
+        print(f"== h4 sends {what} for 20 s", flush=True)
+        run("h4", f"python3 /tmp/raw.py h4-eth0 {mode} >/tmp/raw.log 2>&1 &")
+        for _ in range(4):
+            time.sleep(3)
+            first_contact()
+        time.sleep(12)
+        print(run("h4", "cat /tmp/raw.log"), end="")
+    print("== attacks are over", flush=True)
+    time.sleep(12)
+    first_contact()
+    report()
+
+
 try:
     with open("/tmp/raw.py", "w") as f:
         f.write(RAW_PACKETS)
+    for host in net.hosts:  # Containers forward packets by default. Normal computers do not.
+        host.cmd("sysctl -qw net.ipv4.ip_forward=0")
     run("h2", "mkdir -p /tmp/synguard-www && python3 -m http.server 8080 --directory /tmp/synguard-www >/dev/null 2>&1 &")
     time.sleep(1)
     for host in ("h1", "h3", "h7"):
@@ -181,7 +227,7 @@ try:
     print("h2 is the web server. ok = host reaches it, -- = it does not.\n\n== normal traffic", flush=True)
     time.sleep(8)
     report()
-    {"basic": basic, "forged": forged, "misuse": misuse}[sys.argv[1]]()
+    {"basic": basic, "forged": forged, "misuse": misuse, "control": control}[sys.argv[1]]()
 finally:
     for host in net.hosts:
         host.cmd("kill %while; pkill -P $$")
