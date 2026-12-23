@@ -151,6 +151,8 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.floods = {}  # Per port, or port and target: when floods from there were found.
         self.flags = {}  # Per switch and port: when measured, and its TCP connection attempts and refusals per second.
         self.loads = {}  # Per switch: when measured, and per target the small packets per second of each sender there.
+        self.suspects = {}  # Per flow: how many small answers it seems to cause at another switch, its rate there, and when.
+        self.shared = {}  # Per flow: when another network card has used the same IP address for the same target.
         self.noticed = {}  # What seems to be wrong with a flow: when it was noticed first and last.
 
         # Not every switch can do everything
@@ -653,7 +655,9 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
                 del cards[mac]
                 if self.homes.get(mac) == here:
                     del self.homes[mac]
-        for notes, seconds in ((self.floods, BLOCK_SECONDS), (self.flags, STATS_TIMEOUT_SECONDS), (self.noticed, LOAD_SECONDS)):
+        for key in [key for key, when in list(self.shared.items()) if now - when > LOAD_SECONDS]:
+            self.shared.pop(key, None)
+        for notes, seconds in ((self.floods, BLOCK_SECONDS), (self.flags, STATS_TIMEOUT_SECONDS), (self.noticed, LOAD_SECONDS), (self.suspects, LOAD_SECONDS)):
             for key in [key for key, note in list(notes.items()) if now - note[-1] > seconds]:
                 notes.pop(key, None)
         for notes in (self.blocked_hosts, self.caught):

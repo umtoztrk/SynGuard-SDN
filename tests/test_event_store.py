@@ -160,23 +160,28 @@ class Limits(StoreTest):
                 return real.execute(sql, *args)
 
             def executemany(self, sql, *args):
-                raise sqlite3.OperationalError("database or disk is full") if full[0] else AssertionError
+                if full[0]:
+                    raise sqlite3.OperationalError("database or disk is full")
+                return real.executemany(sql, *args)
 
         with mock.patch.object(event_store.time, "monotonic", return_value=5000.0) as now:
             store.db = FullDisk()
             store.epoch = time.time() - 5000
             store.put([row(2)])
-            self.assertEqual((store.state()["on_disk"], self.reasons(store)), (False, ["attack 2"]))
+            self.assertEqual((store.state()["on_disk"], sorted(self.reasons(store))), (False, ["attack 1", "attack 2"]), "both can be sent")
             store.put([row(n) for n in range(3, 1200)])
             state = store.state()
-            self.assertEqual((state["waiting"], state["lost"]), (event_store.MAX_IN_MEMORY, 198), "the memory has a limit too")
-            sent = [(name, revision) for name, revision, _ in store.take(100)]
+            self.assertEqual((state["waiting"], state["lost"]), (event_store.MAX_IN_MEMORY + 1, 198), "the memory has a limit too")
+            sent = [(name, revision) for name, revision, _ in store.take(1001)][:101]
+            self.assertIn(row(1)[0], [name for name, _ in sent], "the oldest, on the disk")
             store.done(sent)  # The dashboard still gets them
+            self.assertEqual((store.state()["waiting"], len(store.take(2000))), (900, 900), "and none of them twice")
             full[0] = False
             now.return_value += event_store.RETRY_SECONDS + 1
             store.put([row(5000)])
         state = store.state()
-        self.assertEqual((state["on_disk"], state["waiting"]), (True, 900 + 1 + 1), "those of the memory, the new one, and the one on the disk")
+        self.assertEqual((state["on_disk"], state["waiting"]), (True, 900 + 1), "those that were not sent, and the new one")
+        self.assertEqual(store.db.execute("SELECT count(*) FROM events").fetchone()[0], 901)
         self.assertEqual(len([line for line in self.said if "cannot be written" in line]), 1, "not one line per attempt")
 
     def test_a_disk_that_cannot_delete_does_not_send_the_same_for_ever(self):

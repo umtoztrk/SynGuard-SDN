@@ -91,7 +91,7 @@ class EventStore:
         self.say(f"[!] The file with the waiting incidents is damaged ({error}). It is kept as {broken.name}, and a new one is used.")
 
     def _fails(self, error):
-        if self.db:
+        if self.db and "full" not in str(error):  # What is on a full disk can still be read and sent
             self.db.close()
             self.db = None
         if self.problem is None or not self.next_try:
@@ -102,7 +102,7 @@ class EventStore:
     # Runs a write with everything it needs to be complete. Returns False if the disk does not work.
     def _write(self, work, may_make_room=True):
         self._open()
-        if not self.db:
+        if not self.db or time.monotonic() < self.next_try:
             return False
         lost = self.lost
         try:
@@ -110,6 +110,7 @@ class EventStore:
             work(self.db)
             self.db.execute("INSERT OR REPLACE INTO totals VALUES ('lost', ?)", (self.lost,))
             self.db.execute("COMMIT")
+            self.problem, self.next_try = None, 0
             return True
         except sqlite3.Error as e:
             self.lost = lost
@@ -148,13 +149,13 @@ class EventStore:
                 db.executemany("""INSERT INTO events (id, revision, important, created, seen, report) VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT (id) DO UPDATE SET revision = excluded.revision, seen = excluded.seen, report = excluded.report, refused = 0""",
                                [(*row[:5], json.dumps(row[5])) for row in self.memory.values()])
-                db.executemany("DELETE FROM events WHERE id = ? AND revision <= ?", list(self.sent.items()))
                 too_many = db.execute("SELECT count(*) FROM events").fetchone()[0] - self.max_events
                 if too_many > 0:
                     self._drop(db, too_many)
 
             if self._write(write):
-                self.memory, self.sent = {}, {}
+                self.memory = {}
+                self._delete_sent()
             while len(self.memory) > MAX_IN_MEMORY:
                 least = min(self.memory.values(), key=lambda row: (row[2], row[3]))
                 del self.memory[least[0]]
@@ -189,11 +190,19 @@ class EventStore:
                 self.sent[name] = revision
             while len(self.sent) > self.max_events:
                 del self.sent[next(iter(self.sent))]  # The dashboard knows it already, so a second copy does no harm
-            rows = list(self.sent.items())
-            if self._write(lambda db: db.executemany("DELETE FROM events WHERE id = ? AND revision <= ?", rows)):
-                self.sent = {}
-            elif not self.path:
-                self.sent = {}
+            self._delete_sent()
+
+    # In small steps: SQLite copies everything that changes to a journal first, and a disk that was full a moment ago
+    # may not have room for all of it at once.
+    def _delete_sent(self):
+        if not self.path:
+            self.sent = {}
+        while self.sent:
+            rows = list(self.sent.items())[:50]
+            if not self._write(lambda db: db.executemany("DELETE FROM events WHERE id = ? AND revision <= ?", rows)):
+                return
+            for name, _ in rows:
+                del self.sent[name]
 
     def refuse(self, name):
         """The dashboard does not accept this row. It stays in the file until the next start."""

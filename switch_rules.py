@@ -125,10 +125,11 @@ def setup(datapath, monitor_only, ipv6, with_normal=True):
 
 def counters(datapath, port, ipv6):
     """Returns the rules that count the TCP connection attempts and refusals of a port, and its IPv6 packets."""
-    on = [go_to(datapath, FORWARD)]
-    tcp = {"in_port": port, "eth_type": IPV4, "ip_proto": 6}
-    return ([add(datapath, COUNT, 1, {**tcp, "tcp_flags": value}, on, COUNT_COOKIE) for value in (SYN, RST)],
-            [add(datapath, COUNT, 1, {"in_port": port, "eth_type": IPV6}, on, COUNT_COOKIE)] if ipv6 else [])
+    def count(match):
+        # A switch that has the rule already would keep the old number, but forget how long that took
+        return add(datapath, COUNT, 1, {"in_port": port, **match}, [go_to(datapath, FORWARD)], COUNT_COOKIE, flags=ofp.OFPFF_RESET_COUNTS)
+    return ([count({"eth_type": IPV4, "ip_proto": 6, "tcp_flags": value}) for value in (SYN, RST)],
+            [count({"eth_type": IPV6})] if ipv6 else [])
 
 
 def is_block(cookie):

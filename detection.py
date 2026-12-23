@@ -10,7 +10,7 @@ from limits import (
     AI_PAUSE_SECONDS, AI_URL, ANSWERED_SHARE, ARRIVING_SECONDS, BLOCK_SECONDS, BLOCK_TAKES_EFFECT_SECONDS,
     CHARTED_FLOWS, ECHO_BLOCK_SECONDS, ECHO_FACTOR, ECHO_SECONDS, FLOWS_PER_REQUEST, LOAD_SECONDS,
     MAX_BLOCKS_PER_FLOOD, MAX_ECHO_CAUSES, MAX_FLOODS_PER_PORT, MAX_REPORTED_RATE, MAX_UNANSWERED,
-    MIN_BYTES_PER_CONFIRMATION, MIN_SHARE_OF_FLOOD, MIN_SYN_FLOOD, NOT_COUNTED, REFUSED_SHARE, REFUSING_SECONDS,
+    MIN_BYTES_PER_CONFIRMATION, MIN_SHARE_OF_FLOOD, MIN_SYN_FLOOD, NOT_COUNTED, OLD_RULE_SECONDS, REFUSED_SHARE, REFUSING_SECONDS,
     SLOW_PACKETS_PER_SECOND, SOURCE_WINDOW_SECONDS, STATS_TIMEOUT_SECONDS, SYN_SHARE, is_group_address, say)
 import switch_rules
 from switch_rules import COUNT_COOKIE, FORWARD_PRIORITY, IPV4, IPV6, SLOW_PRIORITY, WIDE_PRIORITY
@@ -25,6 +25,7 @@ class Flow:
     size: float  # average bytes per packet
     port: int = None  # Where its packets arrive at this switch
     result: str = "ALLOW"
+    is_history: bool = False  # The rate is the average of a long time, see _measure
     members: list = None  # The flows that this one stands for, if they are added up
 
     @property
@@ -61,7 +62,7 @@ class Detection:
         dpid = datapath.id
         previous = self.flow_stats.get(dpid, {})
         old_connection, old_received = self.measured.get(dpid, (datapath, received))
-        current = {}
+        current, is_first = {}, dpid not in self.flow_stats
         flows, active, counts = [], set(), Counter()
         flags, ipv6 = defaultdict(dict), []
 
@@ -96,6 +97,10 @@ class Detection:
             # If no new packets or time is too short, skip calculation to save system resources.
             return (delta_pkts, delta_bytes, delta_time) if delta_pkts > 0 and delta_time > 0.01 else None
 
+        # In the first answer since the start of the controller, an old rule may have counted a flood of yesterday
+        def is_history(stat):
+            return is_first and stat.duration_sec >= OLD_RULE_SECONDS
+
         # For each flow counter coming from the switch:
         for stat in stats:
             port = stat.match.get('in_port')
@@ -107,6 +112,8 @@ class Detection:
             if getattr(stat, "cookie", 0) == COUNT_COOKIE:
                 what = {switch_rules.SYN: "syn", switch_rules.RST: "rst"}.get(stat.match.get('tcp_flags'), "ipv6")
                 delta = since_last((what, port), stat)
+                if is_history(stat):
+                    continue
                 if what == "ipv6":
                     ipv6 += [(port, delta[0] / delta[2], delta[1] / delta[0])] if delta else []
                 else:
@@ -130,7 +137,7 @@ class Detection:
                 continue
             # Create flow ID (From A to B on this switch)
             name = f"{dpid}:{src_mac}-{dst_mac}:{src_ip}-{dst_ip}/{protocol}@{port}"
-            flows.append(Flow(key, name, delta[0] / delta[2], delta[1] / delta[0], port))
+            flows.append(Flow(key, name, delta[0] / delta[2], delta[1] / delta[0], port, is_history=is_history(stat)))
             # The conversation goes on, although no packet reaches the controller
             self._hear(dpid, port, src_mac, received)
             address = self.known_addresses.get(dpid, {}).get(src_mac, {}).get(src_ip)
@@ -175,6 +182,7 @@ class Detection:
         slowed = {block.name for block in list(self.rules.values()) if block.dpid == dpid and block.name[:1] == ("slow",)}
         rated = [flow for flow in flows if self.policy.port(dpid, flow.port).kind != "switch"
                  and not (slowed and self._slow_name(dpid, flow.port, flow) in slowed)]
+        self._note_shared_addresses(flows)
         by_key = {flow.key: flow for flow in reversed(flows)}
         towards = self._totals_towards(flows)
         confirmations = self._confirmations(flows)
@@ -184,10 +192,7 @@ class Detection:
         for flow, decision in zip(rated, decisions):
             self._overrule(dpid, flow, decision, confirmations, by_key, towards)
         attacks = {flow.id for flow, decision in zip(rated, decisions) if decision["action"] == "drop"}
-        causes = self._causes(flows, attacks)
-        known = {flow.id for flow in rated}
-        rated += [flow for flow in flows if flow.id in causes and flow.id not in known]  # It has entered elsewhere
-        decisions += [{"action": "drop", "probability": None} for _ in rated[len(decisions):]]
+        causes = self._causes(dpid, flows, rated, attacks, by_key, towards)
         for flow, decision in zip(rated, decisions):
             if flow.id in causes:
                 decision["reason"] = f"Causes {round(causes[flow.id])} small answers/s"
@@ -206,30 +211,27 @@ class Detection:
         # is_part: of a flood that has been counted already
         def block(flow, kind, decision, seconds=BLOCK_SECONDS, is_part=False):
             flow.result = "DROP"
-            where, port = self._entry_of(datapath, flow)
-            place = self.policy.port(where.id, port)
+            port, place = flow.port, self.policy.port(dpid, flow.port)
             if flow.is_wide:
-                self._slow_down(where, port, place, flow, decision["reason"])
+                self._slow_down(datapath, port, place, flow, decision["reason"])
                 return
             # Many users can share the address behind a router. If the flood only opens connections, the others keep theirs.
-            only_syn = place.kind == "router" and self._shares(where.id, flow)[0] >= 0.5
-            sent = [self.blocks.get((where.id, (port, *flow.rule, syn))) for syn in (False, True)]
+            only_syn = place.kind == "router" and self._shares(dpid, flow)[0] >= 0.5
+            sent = [self.blocks.get((dpid, (port, *flow.rule, syn))) for syn in (False, True)]
             if time.monotonic() - max((when for when in sent if when), default=-BLOCK_SECONDS) < BLOCK_TAKES_EFFECT_SECONDS:
                 # The packets from before a block do not make a second incident of another kind, and need no second block
                 if (kind, flow.rule) in self.known_attacks:
                     report(flow, kind, decision)
                 return
-            if sent[1]:
-                only_syn = False  # That was not enough
             event = report(flow, kind, decision)
             is_new = not event.states
-            self._block_flow(where, port, event, flow, seconds, only_syn)
+            self._block_flow(datapath, port, event, flow, seconds, only_syn)
             if kind not in ("flood", "distributed"):
                 return
             if not self.monitor_only and place.kind != "router":
-                self.caught[(where.id, flow.key[0])] = time.monotonic() + BLOCK_SECONDS
-            if is_new and not is_part and place.is_entry and self._is_the_source(where.id, flow, by_key, towards):
-                self._note_flood(where, port, place, flow)
+                self.caught[(dpid, flow.key[0])] = time.monotonic() + BLOCK_SECONDS
+            if is_new and not is_part and place.is_entry and self._is_the_source(dpid, flow, by_key, towards):
+                self._note_flood(datapath, port, place, flow)
 
         # Whoever causes the echoes comes first. Otherwise the victims would be noted as the attackers.
         impostors = self._impostors([flow for flow in flows if flow.id in attacks], flows)
@@ -260,7 +262,8 @@ class Detection:
         for flow, rate in self._syn_floods(dpid, rated, by_key):
             self._block_syn(datapath, flow, rate, received)
         self._judge_groups(datapath, groups, answers[len(answers) - len(groups):] if groups else [], block)
-        others = [flow for flow in rated if flow.result == "ALLOW" and flow.is_small and flow.key not in confirmations and not self._service(flow)]
+        others = [flow for flow in rated if flow.result == "ALLOW" and flow.is_small and flow.key not in confirmations
+                  and not flow.is_history and not self._service(flow)]
         for flow, total in self._distributed_floods(dpid, others, received, by_key, towards):
             block(flow, "distributed", {"probability": None, "reason":
                   f"Part of {round(total)} small packets/s from several sources to {flow.key[3] or flow.key[1]}"})
@@ -269,7 +272,9 @@ class Detection:
     # The rules that are stronger than the model. They mostly protect fast, but normal traffic.
     def _overrule(self, dpid, flow, decision, confirmations, by_key, towards):
         service, answer = self._service(flow), by_key.get(flow.opposite)
-        if service:
+        if flow.is_history:
+            decision["action"] = "allow"
+        elif service:
             is_flood = flow.rate > service.max_packets_per_second
             decision.update(action="drop" if is_flood else "allow", reason=
                             f"{'Above' if is_flood else 'Within'} the limit of the service {service.name}")
@@ -314,10 +319,27 @@ class Detection:
         if self._flags(receiver, STATS_TIMEOUT_SECONDS) is None:  # Another switch may not have been measured yet
             is_elsewhere = receiver[0] != dpid or self.policy.port(*receiver).kind == "switch"
             return is_elsewhere and self._can(receiver[0], "TCP flags") and self._is_new(("flags", flow.id))
-        opens, refused = self._shares(receiver[0], replace(answer, port=receiver[1]), STATS_TIMEOUT_SECONDS)
+        opens, refuses = self._shares(receiver[0], replace(answer, port=receiver[1]), STATS_TIMEOUT_SECONDS)
+        if answer.rate * (1 - opens - refuses) < flow.rate * ANSWERED_SHARE:
+            return False
         # Who opens many connections itself also refuses the answers to them. That says nothing about this transfer.
-        others, refused = 1 - opens, max(0, refused - opens)
-        return refused < REFUSED_SHARE * others and answer.rate * (others - refused) >= flow.rate * ANSWERED_SHARE
+        if answer.rate * (refuses - opens) < flow.rate * REFUSED_SHARE:
+            return True
+        # Many of its packets are refused, so it is a flood that hides behind a transfer. Or somebody else uses the
+        # address of the sender, to have it blocked. The switch that sees this may be measured a moment later.
+        return self._is_shared(flow) or self._is_new(("refused", flow.id))
+
+    # Returns True if other network cards have sent with the IP address of this flow to the same target
+    def _is_shared(self, flow):
+        return time.monotonic() - self.shared.get(flow.key, -LOAD_SECONDS) < LOAD_SECONDS
+
+    def _note_shared_addresses(self, flows):
+        users = defaultdict(list)
+        for flow in flows:
+            users[flow.key[1:]].append(flow)
+        for group in users.values():
+            if len({flow.key[0] for flow in group}) > 1:
+                self.shared.update(dict.fromkeys((flow.key for flow in group), time.monotonic()))
 
     # Returns True for a stream of large packets that nobody confirms, with the second measurement. The answers of
     # the first second may not have arrived yet.
@@ -327,7 +349,8 @@ class Detection:
             return False
         if answer is not None and answer.rate >= flow.rate * ANSWERED_SHARE:
             receiver = self.homes.get(flow.key[1])
-            if receiver is None or self._shares(receiver[0], replace(answer, port=receiver[1]))[1] < REFUSED_SHARE:
+            refuses = self._shares(receiver[0], replace(answer, port=receiver[1]))[1] if receiver else 0
+            if answer.rate * (1 - refuses) >= flow.rate * ANSWERED_SHARE:
                 return False
         return not self._is_new(("answer", flow.id))
 
@@ -359,7 +382,8 @@ class Detection:
         if opens >= 0.5:
             return True
         direct = by_key.get(flow.opposite)
-        if refuses >= 0.8 or direct is None or direct.rate < flow.rate / 2:
+        direct = direct.rate if direct else 0
+        if refuses >= 0.8 or direct < flow.rate / 2 or caused - direct >= flow.rate / 2:
             return False  # It refuses packets, or somebody else uses the address of the receiver
         return self._opener(flow) == (flow.key[0], flow.key[2])
 
@@ -372,13 +396,6 @@ class Detection:
         since = self.excused.setdefault((mac, frozenset(flow.key[2:4]), "reaction"), {}).setdefault(mac, now)
         used = sum(kind == "reaction" and who == mac for who, _, kind in self.excused)
         return now - since < REFUSING_SECONDS and used <= MAX_ECHO_CAUSES
-
-    # Where the packets of a flow have entered the network, as far as this is known: switch and port
-    def _entry_of(self, datapath, flow):
-        home = self.homes.get(flow.key[0])
-        if home and self.policy.port(datapath.id, flow.port).kind == "switch" and home[0] in self.datapaths:
-            return self.datapaths[home[0]], home[1]
-        return datapath, flow.port
 
     # ---- floods that change or share their addresses ----
     # Whoever is behind a port, as exactly as the port allows: the sender can choose its addresses.
@@ -395,7 +412,7 @@ class Detection:
     def _groups(self, dpid, rated, confirmations, by_key, towards):
         members = defaultdict(list)
         for flow in rated:
-            if flow.is_small and self.policy.port(dpid, flow.port).is_entry and flow.key not in confirmations \
+            if flow.is_small and self.policy.port(dpid, flow.port).is_entry and flow.key not in confirmations and not flow.is_history \
                     and not self._service(flow) and self._is_the_source(dpid, flow, by_key, towards):
                 members[(self._sender(dpid, flow), self._target(flow))].append(flow)
         return [group for group in map(self._combine, members.values()) if group]
@@ -420,9 +437,8 @@ class Detection:
                 if group is None or self._ask_ai([group])[0]["action"] != "drop":
                     continue
             reason = f"Part of {round(group.rate)} small packets/s from one sender, spread over {len(rest)} flows"
-            where, port = self._entry_of(datapath, group)
             if len(rest) > MAX_BLOCKS_PER_FLOOD:
-                self._slow_down(where, port, self.policy.port(where.id, port), group, reason)
+                self._slow_down(datapath, group.port, self.policy.port(datapath.id, group.port), group, reason)
                 continue
             # The slowest can be normal traffic of the same host
             for n, flow in enumerate(flow for flow in rest if flow.rate >= MIN_SHARE_OF_FLOOD * group.rate):
@@ -504,7 +520,26 @@ class Detection:
 
     # The model does not know floods with content. But the target answers each of their packets with a
     # small one, and it takes these answers for the attack. This finds the flows that cause them.
-    def _causes(self, flows, attacks):
+    # A flow that has entered at another switch is only reported to that one. Only there it is visible whether the
+    # flow is itself an answer to somebody: a server whose answers go to a host that never asked is a victim too.
+    def _causes(self, dpid, flows, rated, attacks, by_key, towards):
+        now = time.monotonic()
+        causes = {}
+        for name, rate in self._causes_of_answers(flows, attacks).items():
+            flow = next(flow for flow in flows if flow.id == name)
+            if self.policy.port(dpid, flow.port).kind == "switch":
+                self.suspects[flow.key] = (rate, flow.rate, now)
+            else:
+                causes[name] = rate
+        for flow in rated:
+            rate, its_rate, when = self.suspects.get(flow.key, (0, 0, -LOAD_SECONDS))
+            # It must still be going on. The end of an answer to a flood that has just been stopped looks different.
+            if now - when < LOAD_SECONDS and flow.rate >= its_rate / 2 and flow.id not in attacks \
+                    and self._is_the_source(dpid, flow, by_key, towards):
+                causes[flow.id] = rate
+        return causes
+
+    def _causes_of_answers(self, flows, attacks):
         towards = defaultdict(list)  # Per receiver, pair of IP addresses and protocol: who sends to it
         for flow in flows:
             towards[flow.key[1:]].append(flow)

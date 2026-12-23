@@ -1053,6 +1053,28 @@ class Blocking(ControllerTest):
         self.answer(self.switch, flow(80000, 2, src=1, mac=MAC[6]))
         self.assertEqual(self.blocks()[-1], (MAC[6], BLOCK_SECONDS))
 
+    def test_who_is_the_source_of_a_flood(self):
+        """h2 is a server. h4 floods it, or h6 does with the address of h4."""
+        def is_source(suspect, others, opener=None):
+            flows = [detection.Flow(tuple(f.match[n] for n in ("eth_src", "eth_dst", "ipv4_src", "ipv4_dst", "ip_proto")), str(n), f.packet_count, 54, f.match["in_port"])
+                     for n, f in enumerate([suspect, *others])]
+            self.controller.openers.clear()
+            if opener:
+                sender, receiver = [((MAC[n], f"10.0.0.{n}")) for n in opener]
+                self.controller._note_opener(sender, receiver)
+            return self.controller._is_the_source(1, flows[0], {f.key: f for f in flows}, self.controller._totals_towards(flows))
+        flood, answer, forged = flow(40000, 1), flow(39000, 1, src=SERVER, dst=4), flow(40000, 1, mac=MAC[6])
+        refusal = flow(38000, 1)
+        self.assertTrue(is_source(flood, []), "nobody answers")
+        self.assertTrue(is_source(flood, [flow(9000, 1, src=SERVER, dst=4)]), "few answers")
+        self.assertTrue(is_source(flood, [answer], opener=(4, SERVER)))
+        self.assertFalse(is_source(answer, [flood], opener=(4, SERVER)))
+        self.assertFalse(is_source(answer, [forged]), "h4 never asked")
+        # The server was seen first, because h6 had used another network card. h4 refuses its answers.
+        self.assertFalse(is_source(answer, [forged, refusal], opener=(SERVER, 4)))
+        self.assertFalse(is_source(refusal, [answer, forged], opener=(SERVER, 4)))
+        self.assertTrue(is_source(flow(40000, 1, protocol=17), [answer]), "another protocol is no reason")
+
     def test_an_attack_is_blocked_at_once_even_if_the_answers_are_faster(self):
         self.decision = "drop"
         self.answer(self.switch, flow(100000, 1), flow(100050, 1, src=SERVER, dst=4))
@@ -1716,6 +1738,34 @@ class Reporting(ControllerTest):
             self.sent_events()
         self.assertEqual(states, [(1, "pending"), (2, "installed")])
         self.assertEqual(len(self.controller.unsent), 0)
+
+    def test_an_answer_from_before_the_block_does_not_mean_that_it_is_missing(self):
+        self.decision = "drop"
+        self.at(0)
+        self.answer(self.switch, flow(60000, 1))
+        self.at(0.5)
+        self.controller._request_all_stats()
+        self.at(1)
+        self.confirm(self.switch)
+        self.at(1.5)
+        self.answer(self.switch, flow(60000, 1), loses_blocks=True)  # The switch was asked before it had the rule
+        self.assertEqual(self.sent_events()[0]["block"], "installed")
+        self.at(3)
+        self.answer(self.switch, flow(60000, 1), loses_blocks=True)
+        self.assertEqual(self.sent_events()[0]["block"], "missing")
+
+    def test_the_last_message_of_a_block_has_the_final_number(self):
+        self.decision = "drop"
+        self.at(0)
+        self.answer(self.switch, flow(60000, 1))
+        self.confirm(self.switch)
+        (rule,) = self.switch.rules(BLOCK_PRIORITY)
+        self.at(BLOCK_SECONDS)
+        for reason, state in ((ofproto_v1_3.OFPRR_HARD_TIMEOUT, "expired"),):
+            self.controller._flow_removed_handler(SimpleNamespace(msg=SimpleNamespace(
+                datapath=self.switch, cookie=rule.cookie, reason=reason, packet_count=777, byte_count=777 * 54)))
+            (event,) = self.sent_events()
+            self.assertEqual((event["block"], event["dropped_packets"], event["dropped_bytes"]), (state, 777, 777 * 54))
 
     def test_the_worst_state_of_all_switches_is_reported(self):
         event = reporting.Event("flood", "x")

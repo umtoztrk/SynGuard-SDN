@@ -42,6 +42,9 @@ BLOCK_TAKES_EFFECT_SECONDS = 2
 STATS_TIMEOUT_SECONDS = 10
 EVALUATING = float("inf")  # The counters have arrived, so there is nothing to wait for
 
+# A rule that is older than this in the first answer of a switch was installed for an earlier run of the controller
+OLD_RULE_SECONDS = 3
+
 # Rules of finished connections are removed after this time. Otherwise every forged address
 # would leave one behind forever and slow down all later measurements.
 IDLE_SECONDS = 30
@@ -112,7 +115,7 @@ SYN_SHARE = 0.7
 # There are services over UDP that never answer, for example video, so they may be faster.
 ANSWERED_SHARE = 1 / 200
 MAX_UNANSWERED = {6: 5000, 17: 20000}  # Packets per second with TCP and UDP
-REFUSED_SHARE = 0.3            # If this many answers are refusals (RST), they do not confirm anything
+REFUSED_SHARE = 0.4            # A transfer of which more than this is refused (RST) is no transfer
 REFUSING_SECONDS = 1.5         # A host that refuses packets gets this time until the flood behind them is found
 LOAD_SECONDS = 3               # Measurements of different switches belong together within this time
 

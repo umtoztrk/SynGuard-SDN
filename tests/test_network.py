@@ -6,12 +6,14 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(__file__))
 
 from virtual_network import ACK, EVERYONE, HOSTS, ICMP, POLICY, RST, SYN, TCP, UDP, Network, constant, ip, mac
 
 from limits import BLOCK_SECONDS, IPV6_PACKETS_PER_SECOND, SLOW_PACKETS_PER_SECOND
+import mitigation
 import switch_rules
 
 FULL = 1500  # Bytes of a full packet
@@ -76,8 +78,9 @@ class Attacks(NetworkTest):
         for every in (1.0, 0.7, 0.3):
             with self.subTest(every=every):
                 self.start()
-                self.run_for(60, self.changing("card", every), *self.honest())
+                self.run_for(60, self.changing("card", every), *self.honest(), constant(self.h[4], 2, 100))
                 self.assertLessEqual(self.share(2, 40000, 60, flags=SYN), 0.01)
+                self.assertGreaterEqual(self.share(2, 100, 60, src=mac(4)), 0.95, "the own card of the port still works")
                 self.check_honest(60)
                 self.assertEqual(self.network.found("kind", "block"), [("forged", "dropping")])
 
@@ -89,12 +92,29 @@ class Attacks(NetworkTest):
                 self.assertLess(self.network.arrived(2, src=mac(4)), 5 * 49500)
                 self.check_honest(20)
 
+    def test_h2_many_addresses_at_the_same_time_get_the_port_limited(self):
+        self.start()
+        self.run_for(20, *[constant(self.h[4], 2, 5000, src_ip=ip(40 + n)) for n in range(8)], *self.honest())
+        self.assertLess(self.network.arrived(2, src=mac(4)), 5 * 40000)
+        self.assertEqual(self.network.found("kind", "block"), [("port", "limited")], "one rule instead of eight")
+        self.check_honest(20)
+
+    def test_a_crowd_behind_one_port_gets_the_way_to_the_target_limited(self):
+        self.start(self.policy(h4="shared"))
+        cards = [constant(self.h[4], 2, 1500, src=f"02:00:00:00:02:{n:02x}", src_ip=f"10.0.3.{n}") for n in range(40)]
+        self.run_for(15, *cards, constant(self.h[4], 1, 200), constant(self.h[1], 2, 5000, protocol=UDP))
+        self.assertLess(self.network.arrived(2) - self.network.arrived(2, src=mac(1)), 5 * 60000)
+        self.assertGreaterEqual(self.share(1, 200, 15, src=mac(4)), 0.99, "the way to others stays free")
+        self.assertGreaterEqual(self.share(2, 5000, 15, src=mac(1)), 0.999)
+        self.assertLessEqual(len(self.network.events), 2)
+
     def test_h2_a_slow_flood_of_connection_attempts_is_found(self):
         for refuses in (False, True):  # The system of the attacker refuses the answers of the server, as with hping3
             with self.subTest(refuses=refuses):
                 self.start()
                 refusals = [constant(self.h[4], 2, 3000, flags=RST)] if refuses else []
                 self.run_for(3, constant(self.h[4], 2, 3000, flags=SYN), *refusals, *self.honest())
+                self.assertEqual(self.network.found("kind", "src_ip"), [("flood", ip(4))], "at once")
                 self.run_for(17, constant(self.h[4], 2, 3000, flags=SYN), *self.honest())
                 self.assertLess(self.network.arrived(2, src=mac(4), flags=SYN), 5 * 3000)
                 self.assertEqual(self.network.found("kind", "src_ip", "block"), [("flood", ip(4), "dropping")])
@@ -116,10 +136,18 @@ class Attacks(NetworkTest):
 
     def test_h2_large_packets_that_are_refused_are_a_flood(self):
         """The server answers each of them with RST. That is no confirmation, however many there are."""
+        for rate, confirmed in ((12000, 0), (60000, 0), (100000, 4000)):  # The last one hides behind a real transfer
+            with self.subTest(rate=rate):
+                self.start()
+                self.run_for(20, constant(self.h[4], 2, rate, size=1400), constant(self.h[2], 4, rate, flags=RST), constant(self.h[2], 4, confirmed))
+                self.assertLess(self.network.arrived(2, src=mac(4)), 5 * rate)
+                self.assertNotIn(mac(2), self.network.blocked(), "the server is the victim")
+
+    def test_a_flood_with_content_is_found_by_its_answers_at_another_switch(self):
         self.start()
-        self.run_for(20, constant(self.h[4], 2, 60000, size=1400), constant(self.h[2], 4, 60000, flags=RST))
-        self.assertLess(self.network.arrived(2, src=mac(4)), 5 * 60000)
-        self.assertNotIn(mac(2), self.network.blocked(), "the server is the victim")
+        self.run_for(10, constant(self.h[4], 2, 40000, size=154), constant(self.h[2], 4, 40000))
+        self.assertLess(self.network.arrived(2, src=mac(4)), 5 * 40000)
+        self.assertEqual(self.network.blocked(), {mac(4)})
 
     def test_h3_many_forged_cards_do_not_get_a_client_blocked(self):
         for kind in ("host", "shared"):
@@ -145,20 +173,25 @@ class Attacks(NetworkTest):
 
     def test_h4_a_very_fast_download_goes_on_while_its_receiver_opens_connections(self):
         """Found in the lab: h4 also refuses the answers to its forged connection attempts, among its confirmations."""
-        self.start()
-        download = constant(self.h[2], 4, 400000, size=FULL), constant(self.h[4], 2, 60000)
-        self.run_for(3, *download)
-        self.run_for(12, *download, constant(self.h[4], 2, 60000, flags=SYN, size=60), constant(self.h[4], 1, 5))
-        self.assertGreaterEqual(self.share(4, 400000, 15, size=FULL), 0.99)
-        self.assertGreaterEqual(self.share(2, 60000, 15, flags=ACK, size=54), 0.99)
-        self.assertLess(self.network.arrived(2, size=60), 5 * 60000)
+        for server in (2, 7):  # measured before and after h4
+            with self.subTest(server=server):
+                self.start()
+                self.network.meet((4, server))
+                download = constant(self.h[server], 4, 400000, size=FULL), constant(self.h[4], server, 60000)
+                self.run_for(3, *download)
+                attempts = constant(self.h[4], server, 60000, flags=SYN, size=60), constant(self.h[4], 1, 5)
+                self.run_for(1, *download, *attempts, constant(self.h[4], server, 55000, flags=RST, size=54))
+                self.run_for(11, *download, *attempts)
+                self.assertGreaterEqual(self.share(4, 400000, 15, size=FULL), 0.99)
+                self.assertGreaterEqual(self.share(server, 60000, 15, flags=ACK, size=54), 0.99)
+                self.assertLess(self.network.arrived(server, size=60), 5 * 60000)
 
     def test_h2_normal_traffic_of_the_same_host_is_not_blocked_with_the_flood(self):
         self.start()
-        self.run_for(1, constant(self.h[4], 2, 14000, src_ip=ip(41)), constant(self.h[4], 2, 14000, src_ip=ip(42)), constant(self.h[4], 2, 20, protocol=UDP))
+        self.run_for(1, *[constant(self.h[4], 2, 9000, src_ip=ip(n)) for n in (41, 42, 43)], constant(self.h[4], 2, 20, protocol=UDP))
         self.run_for(10, constant(self.h[4], 2, 20, protocol=UDP))
         self.assertGreaterEqual(self.share(2, 20, 11, protocol=UDP), 0.95)
-        self.assertEqual({event["src_ip"] for event in self.network.events.values()}, {ip(41), ip(42)})
+        self.assertEqual({event["src_ip"] for event in self.network.events.values()}, {ip(41), ip(42), ip(43)})
         self.assertNotIn("port", self.kinds(), "one flood with several addresses is not several floods")
 
     def test_m1_a_copied_identity_does_not_hurt_its_owner(self):
@@ -190,6 +223,21 @@ class Attacks(NetworkTest):
                  if switch_rules.is_block(rule.message.cookie)}
         self.assertEqual((self.network.blocked(), rules), ({mac(6)}, {6}))
 
+    def test_only_the_attacker_is_blocked_wherever_the_victims_are(self):
+        """The switches are measured one after the other. The victims can come before the attacker, and the server may
+        never have heard of the host whose address is used."""
+        for victim, attacker, server in ((3, 8, 2), (3, 8, 7), (5, 4, 2), (1, 8, 7), (8, 3, 7), (5, 6, 7)):
+            for listens in (True, False):
+                for is_known in (True, False):
+                    with self.subTest(victim=victim, attacker=attacker, server=server, listens=listens, is_known=is_known):
+                        self.start()
+                        self.h[2].listens = self.h[server].listens = listens
+                        normal = [constant(self.h[victim], server, 100)] if is_known else []
+                        self.run_for(2, *normal)
+                        self.run_for(8, *normal, constant(self.h[attacker], server, 40000, flags=SYN, src_ip=ip(victim)))
+                        self.assertEqual(self.network.blocked(), {mac(attacker)})
+                        self.assertLess(self.network.arrived(server, src=mac(attacker)), 5 * 40000)
+
     def test_the_attacked_server_is_never_blocked(self):
         for flags, listens in ((SYN, True), (SYN, False), (ACK, True)):
             for address in (ip(4), ip(1)):
@@ -215,6 +263,13 @@ class Attacks(NetworkTest):
         self.assertLess(self.share(2, 40000, 1, src=mac(4)), 2, "only the first second got through")
         attacks = [event for event in self.network.events.values() if event["kind"] == "flood"]
         self.assertEqual(len(attacks), 1)
+
+    def test_a_block_has_to_end_sometimes(self):
+        """Then everything is judged again, so a wrong block does not last for ever."""
+        self.start()
+        with mock.patch.object(mitigation, "MAX_RENEWALS", 1):
+            self.run_for(3 * BLOCK_SECONDS, constant(self.h[4], 2, 40000, flags=SYN))
+        self.assertEqual(len([event for event in self.network.events.values() if event["kind"] == "flood"]), 2)
 
     def test_a_limited_port_is_free_again_when_only_normal_traffic_is_left(self):
         """Also if that is more than the limit. Otherwise a busy server would stay limited for ten minutes."""
@@ -298,6 +353,27 @@ class NormalUsers(NetworkTest):
         self.assertGreaterEqual(self.share(5, 100000, 33), 0.999)
         self.check_quiet()
 
+    def test_nobody_can_have_a_transfer_blocked_by_using_the_address_of_the_sender(self):
+        """The attackers send with the IP address of h1. The server h7 refuses that, and its refusals go to h1."""
+        for upload, attackers, rate in ((10000, (6,), 10000), (60000, (3, 5, 6), 16000), (100000, (6,), 60000)):
+            for server in (2, 7):
+                with self.subTest(upload=upload, server=server):
+                    self.start()
+                    self.network.meet((1, server))
+                    transfer = constant(self.h[1], server, upload, size=FULL), constant(self.h[server], 1, upload // 2)
+                    self.run_for(3, *transfer)
+                    refused = rate * len(attackers)
+
+                    def refuse(_):  # as many as arrive
+                        count = self.network.arrived(server, src_ip=ip(1), size=60)
+                        self.h[server].send(1, count - refuse.seen, flags=RST) if count > refuse.seen else None
+                        refuse.seen = count
+                    refuse.seen = 0
+                    self.run_for(15, *transfer, *[constant(self.h[n], server, rate, src_ip=ip(1), size=60) for n in attackers], refuse)
+                    self.assertGreaterEqual(self.share(server, upload, 18, src=mac(1)), 0.999, refused)
+                    self.assertNotIn(mac(1), self.network.blocked())
+                    self.assertNotIn(mac(server), self.network.blocked())
+
     def test_video_backup_and_dns(self):
         self.start()
         everything = (constant(self.h[2], 3, 5000, protocol=UDP, size=1370),   # 55 Mbit/s of video that nobody answers
@@ -330,6 +406,48 @@ class NormalUsers(NetworkTest):
         self.assertGreaterEqual(self.share(4, 8000, 25, size=FULL), 0.999)
         self.assertGreaterEqual(self.share(1, 100, 25, src=mac(4)), 0.999, "new connections to other hosts")
         self.assertLess(self.network.arrived(2, flags=SYN), 5 * 40000)
+
+    def test_a_flood_behind_nat_that_changes_its_kind_is_stopped_too(self):
+        self.start(self.policy(h4="router"))
+        self.run_for(5, constant(self.h[4], 2, 40000, flags=SYN))
+        self.run_for(15, constant(self.h[4], 2, 40000, flags=ACK))
+        self.assertLess(self.network.arrived(2, flags=ACK), 5 * 40000)
+
+    def test_an_upload_may_wait_a_moment_for_its_confirmations(self):
+        self.start()
+        self.run_for(1, constant(self.h[1], 2, 40000, size=FULL))
+        self.run_for(10, constant(self.h[1], 2, 40000, size=FULL), constant(self.h[2], 1, 20000))
+        self.assertGreaterEqual(self.share(2, 40000, 11), 0.999)
+        self.check_quiet()
+
+    def test_a_stream_does_not_wait_at_every_switch(self):
+        """The first packet installs the rules on all five switches of the way."""
+        self.start()
+        self.network.meet((1, 8), (8, 1))
+        before = [sum(switch.packet_ins.values()) for switch in self.network.switches.values()]
+        self.h[1].send(8, protocol=UDP)
+        asked = [sum(switch.packet_ins.values()) - count for switch, count in zip(self.network.switches.values(), before)]
+        self.assertEqual((sum(asked), self.network.arrived(8, protocol=UDP)), (1, 1))
+
+    def test_a_flood_from_before_the_start_is_history(self):
+        self.start()
+        self.run_for(1, constant(self.h[4], 2, 400000, flags=SYN))
+        self.run_for(3)
+        self.network.restart_controller()
+        self.network.events.clear()
+        self.run_for(5, constant(self.h[1], 2, 100))
+        self.assertEqual(self.network.events, {})
+
+    def test_blocks_of_the_last_run_are_not_mixed_up_with_new_ones(self):
+        self.start()
+        self.run_for(5, constant(self.h[4], 2, 40000, flags=SYN))
+        self.network.restart_controller()
+        self.network.events.clear()
+        self.run_for(10, constant(self.h[4], 2, 40000, flags=SYN), constant(self.h[3], 2, 20000, flags=SYN))
+        self.run_for(BLOCK_SECONDS + 5)
+        (event,) = [event for event in self.network.events.values() if event["kind"] == "flood"]
+        self.assertEqual((event["src_ip"], event["block"]), (ip(3), "expired"))
+        self.assertAlmostEqual(event["dropped_packets"] + self.network.arrived(2, src=mac(3)), 10 * 20000, delta=3000)
 
     def test_many_clients_behind_a_router_are_not_forged_addresses(self):
         self.start(self.policy(h4="router"))
@@ -397,7 +515,7 @@ class NormalUsers(NetworkTest):
             for n in range(80):
                 self.h[4].send(2, 1, dst_ip=f"10.0.8.{n}")
         self.run_for(3, fill)
-        self.run_for(15, fill, constant(self.h[4], 2, 40000, dst_ip="10.0.9.1"), constant(self.h[1], 2, 300))
+        self.run_for(15, constant(self.h[4], 2, 40000, dst_ip="10.0.9.1"), constant(self.h[1], 2, 300))
         self.assertLess(self.network.arrived(2, dst_ip="10.0.9.1"), 5 * 40000)
         self.assertGreaterEqual(self.share(2, 300, 15, src=mac(1)), 0.999)
 
@@ -449,7 +567,7 @@ class MonitorMode(NetworkTest):
         traffic = constant(self.h[1], 2, 300), constant(self.h[5], 2, 300, kind=0x86DD), constant(self.h[4], 2, 20000, flags=SYN)
         self.run_for(5, *traffic)
         for host, rate in ((1, 300), (5, 300), (4, 20000)):
-            self.assertGreaterEqual(self.share(2, rate, 5, src=mac(host)), 0.999)
+            self.assertEqual(self.network.arrived(2, src=mac(host)), rate * 5)
         self.assertIn("Switch 1 does not support forwarding by itself", self.network.health["problems"])
 
 
@@ -484,6 +602,12 @@ class WhatTheSwitchCannotDo(NetworkTest):
         self.assertLess(self.network.arrived(2, src=mac(4)), 5 * 40000)
         self.assertGreaterEqual(self.share(2, 300, 10, src=mac(1)), 0.999)
         self.assertIn("Switch 4 does not support TCP flags", self.network.health["problems"])
+
+    def test_without_counters_nobody_can_pretend_to_be_a_transfer(self):
+        """The server on another switch refuses some of the packets. Without counters these answers look like confirmations."""
+        self.start(without=("flags",))
+        self.run_for(10, constant(self.h[4], 2, 60000, size=1400), constant(self.h[2], 4, 5000, flags=RST))
+        self.assertLess(self.network.arrived(2, src=mac(4)), 5 * 60000)
 
     def test_without_meters_a_limit_is_reported_as_failed(self):
         self.start(without=("meters",))

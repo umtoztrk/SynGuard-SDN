@@ -167,7 +167,8 @@ class Switch:
             return self.refuse(message, ofp.OFPET_BAD_INSTRUCTION, 0)
         old = self.find_same(rule)
         if old:
-            rule.packets, rule.bytes = old.packets, old.bytes
+            if not message.flags & ofp.OFPFF_RESET_COUNTS:
+                rule.packets, rule.bytes = old.packets, old.bytes
             self.remove(old, None)
         if rule.is_exact:
             self.exact[message.table_id][rule.index] = rule
