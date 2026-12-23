@@ -5,12 +5,48 @@ independent reviews and a local commit (in the third round of stage 1 only one, 
 
 | Stage | Content | State |
 | --- | --- | --- |
-| 1 | Protect the current version, plan | Done, waiting for the owner |
-| 2 | Reliability and correct blocking | Planned |
+| 1 | Protect the current version, plan | Done, accepted by the owner on 23 December 2026 |
+| 2 | Reliability and correct blocking | In progress |
 | 3 | Model quality and benchmark | Planned |
 | 4 | Operator features | Planned |
 | 5 | End-to-end tests and CI | Planned, grows with every stage |
 | 6 | Documents and the Turkish report | Planned |
+
+## Risk register
+
+The risks that were open at the end of stage 1. The numbers stay the same in all later reports. The numbers in brackets
+are findings of the stage 1 reviews (G: Gemini, O: Opus, 1 to 3: the round).
+
+"Protected port" means a switch port that the [policy file](#stage-2-reliability) describes. All values are measured with
+real rule tables: in the emulator of the tests, or in the Mininet lab.
+
+| ID | Severity | Risk | Stage | State |
+| --- | --- | --- | --- | --- |
+| SG-H1 | High | A flood that changes its MAC address or target IP address faster than it is measured gets through (O3 F1, G1 F-05.1, G2 F-02) | 2 | Open |
+| SG-H2 | High | The detection is one threshold: up to 49,500 small packets/s from one host with three addresses, and floods of larger packets below 50,000/s, are not noticed (O3 F2, O2 F2, G1 F-05.2) | 2 (rules), 3 (model) | Open |
+| SG-H3 | High | Many forged network cards, each slower than an honest client, get the client blocked (O2 F3) | 2 | Open |
+| SG-H4 | High | A flood below 50,000/s can hide behind a fast download from the same server (G2 F-03) | 2 | Open |
+| SG-M1 | Medium | A host that copies the MAC and IP address of another one gets the owner blocked for 60 s (O2 F5, O3 F6, G1 F-02.1) | 2 | Open |
+| SG-M2 | Medium | Normal transfers above about 600 Mbit/s are blocked (O1 M2, O2 F9, O3 F11) | 2 | Open |
+| SG-M3 | Medium | The number of rules on a switch and the size of the archives have no limit (O1 M3, O2 F16, O3 F8 and F14) | 2 | Open |
+| SG-A1 | High | The model decides like one threshold: below 128 bytes and above 16,529 packets/s, in 400,000 of 400,000 random cases (O2 F8, O3 F12, G2 F-08) | **3, first item** | Recorded, no training in stage 2 |
+
+Acceptance criteria:
+
+- **SG-H1** On a protected port, a flood of 40,000 packets/s that changes its MAC address or its target every 1.0, 0.7 or
+  0.3 s reaches the target with at most 10 % of its packets over 60 s, and is reported. Other hosts keep at least 95 %.
+- **SG-H2** Stage 2: 49,500 small packets/s from one host with three addresses, a SYN flood of 5,000/s, and a one-way
+  flood of 30,000 large packets/s are stopped within 5 s. Stage 3: a model or rule that finds slower floods, with its
+  rate of wrong blocks measured. Until then the lowest rate that is found stays in the documents.
+- **SG-H3** An attacker with 40 forged cards on a protected port does not cause a single block of an honest client that
+  sends 5,000 small packets/s.
+- **SG-H4** A SYN flood or UDP flood of 30,000 packets/s during a download from the same server is stopped within 5 s,
+  and the download goes on.
+- **SG-M1** While another protected port floods the server with a copied MAC and IP address, the owner keeps at least 95 %
+  of its packets.
+- **SG-M2** A TCP transfer of 170,000 full packets/s (2 Gbit/s) with its confirmations is not blocked for 60 s.
+- **SG-M3** The rules of a switch never exceed the limit in the policy, and conversations above it still work. The
+  database of the backend and the queue of the controller stay below a fixed size, and never drop anything without a count.
 
 ## Stage 2: reliability
 
@@ -59,6 +95,11 @@ fixed in stage 1.
 
 ## Stage 3: the model
 
+**First item: SG-A1.** The present model adds nothing to the rule "below 128 bytes and more than 16,529 packets/s".
+Everything else in this stage depends on it: the baseline for each comparison is this rule, not a guess.
+*Done when* the same sessions have been rated by the rule and by each model, and the report says for each one how much
+better or worse it is, also if the answer is "not better".
+
 The training data (`TCP-SYNC DATASET.csv`) exists on the owner's computer: 6,234 rows with 84 columns, 3,554 of them
 labelled DDOS and 2,679 Normal. The saved scaler has seen 6,233 rows, so it is most likely the data of the present
 models. The script that trained them has not been found.
@@ -105,8 +146,7 @@ with TensorFlow, and starting all containers in the CI (G1 F-13).
 ## Decisions for the owner
 
 1. Where does the data set come from, and may it be used and published? Does the training script still exist? (stage 3)
-2. IPv6: forward it without protection, or keep dropping it? The plan is a setting that forwards in monitor mode and
-   drops in block mode, with a visible warning. (stage 2)
+2. *Decided on 23 December:* IPv6 becomes a setting, and it is not blocked by default. (stage 2)
 3. What the present role "user" becomes. The plan is "viewer", because it can only read today. (stage 4a)
 
 ## Not planned

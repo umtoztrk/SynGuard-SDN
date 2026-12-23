@@ -183,7 +183,12 @@ describe('audit log', () => {
         }, 'IMMEDIATE');
         assert.equal(res.status, 200);
         assert.ok(server.isRunning());
-        assert.match(server.log(), /Audit entry could not be stored: login/);
+        assert.match(server.log(), /Audit entry could not be stored yet: login/);
+        // It has waited, and is stored together with the next one
+        const token = await server.tokenFor(ADMIN);
+        const entries = (await server.request('GET', '/api/audit-log', { token })).json;
+        assert.deepEqual(entries.slice(0, 2).map((e) => [e.action, e.actor]), [['login', ADMIN.username], ['login', USER.username]]);
+        assert.ok(Date.parse(entries[0].timestamp) - Date.parse(entries[1].timestamp) > 1000, 'with the time of the action');
     });
 
     test('is returned in pages of 200, newest first', async () => {

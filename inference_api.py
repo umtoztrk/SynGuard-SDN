@@ -31,7 +31,7 @@ class FeatureSet(BaseModel):
 # The addresses are printed to the terminal, so free text (for example terminal escape codes) must
 # not get through. IPv4 only, like the controller: an IPv6 address may carry any text after a "%".
 class Flow(BaseModel):
-    flow_id: str = Field(max_length=100)
+    flow_id: str = Field(max_length=120)
     src_ip: IPv4Address
     dst_ip: IPv4Address
     features: FeatureSet
@@ -65,6 +65,8 @@ def create_app(score, threshold, dashboard_url, forget=None):
     @app.middleware("http")
     async def authenticate(request, call_next):
         # Check the caller before FastAPI parses the request body or starts inference.
+        if request.scope["path"] == "/health" and request.method == "GET":
+            return JSONResponse({"status": "ok"})  # For Docker. It needs no key, because it tells nothing else.
         supplied = request.headers.getlist("X-Controller-Key")
         if len(supplied) != 1 or not secrets.compare_digest(supplied[0].encode("latin-1"), key):
             return JSONResponse({"detail": "Unauthorized"}, status_code=401)

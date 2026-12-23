@@ -1,0 +1,138 @@
+"""The numbers that decide what counts as an attack, and small helpers that every part of the controller needs."""
+from network_policy import Port
+
+AI_URL = "http://127.0.0.1:8000"
+
+
+# A closed terminal or a full disk must not end a thread of the controller.
+def say(text):
+    try:
+        print(text)
+    except (OSError, ValueError):
+        pass
+
+
+def is_group_address(mac):
+    """True for broadcast and multicast addresses. Only a receiver can have one."""
+    return int(mac[:2], 16) & 1 == 1
+
+
+# How long an attack stays blocked. Source addresses can be forged, so a permanent rule
+# would let an attacker cut off an innocent host for good. If the attack is still running
+# when the rule ends, it is detected and blocked again.
+BLOCK_SECONDS = 60
+
+# If an attacker forges the address of another host, the server answers that host, and the host
+# rejects every answer. Both look like an attack, but they end by themselves when the flood itself
+# is blocked. Such an echo is let through for this time, if the flood was at least half as fast and
+# comes from another port. Only a few floods within BLOCK_SECONDS are accepted as an excuse. After that
+# each one costs a short block, for innocent hosts as well.
+ECHO_SECONDS = 2.5
+ECHO_FACTOR = 2
+MAX_ECHO_CAUSES = 5
+ECHO_BLOCK_SECONDS = 5
+# The switch counts a flood that has just started a moment later than its echoes. So for one measurement,
+# the packets that wait for its rule are an excuse too, although nobody knows yet how fast it is.
+ARRIVING_SECONDS = 1
+
+# The counters show the packets from before a block for one more measurement
+BLOCK_TAKES_EFFECT_SECONDS = 2
+
+# Ask a switch again if its counters did not arrive, or stopped arriving, within this time.
+STATS_TIMEOUT_SECONDS = 10
+EVALUATING = float("inf")  # The counters have arrived, so there is nothing to wait for
+
+# Rules of finished connections are removed after this time. Otherwise every forged address
+# would leave one behind forever and slow down all later measurements.
+IDLE_SECONDS = 30
+
+# Packets that a switch sent us before a new rule took effect. A few are normal, a flood leaves
+# tens of thousands. Only the first ones are forwarded, so that the rest does not hold up others.
+MAX_WAITING_PACKETS = 20
+WAITING_SECONDS = 10
+
+# A host normally uses one address. If a network card (MAC address) sends from more than this
+# many addresses within SOURCE_WINDOW_SECONDS, the addresses are forged. The AI cannot see such
+# a flood, because every forged address is a new flow with a single packet.
+# A router behind a switch port would also look like this, so tell the controller about it in the network policy.
+# The first address of a host, and those it has used for longer than this time, keep working during a block.
+MAX_SOURCES_PER_HOST = 10
+SOURCE_WINDOW_SECONDS = 10
+
+# New hosts accepted on one switch port within SOURCE_WINDOW_SECONDS. A flood with forged MAC
+# addresses looks like thousands of new hosts. Known hosts behind the port are not affected.
+MAX_NEW_HOSTS_PER_PORT = 50
+# Hosts remembered per switch. The one that was quiet for the longest time is forgotten first.
+MAX_KNOWN_HOSTS = 10000
+
+# Packets for which no rule exists reach the controller: broadcasts, packets to unknown hosts, and the
+# first one of every conversation. More than this from one port within SOURCE_WINDOW_SECONDS would keep
+# the controller busy for everyone. The rest is ignored.
+# Every switch sends such a packet to the controller again: with the seven switches of start.sh, seven times.
+MAX_PACKETS_WITHOUT_RULE = 500
+# A new conversation also leaves a rule behind. Reading the counters of 6000 rules takes the controller about half
+# a second for each switch, so it would be busy with them long after the flood. Answers do not count, because
+# a server may have many clients.
+MAX_NEW_CONVERSATIONS = Port().new_conversations  # The network policy can change it for a port
+# Ignoring them is not enough: they fill the connection between the switch and the controller, and the packets
+# of all others wait behind them. So the switch itself drops what one port sends beyond this rate.
+# It must allow more than MAX_PACKETS_WITHOUT_RULE, or such a flood would not be reported any more.
+MAX_PACKETS_PER_SECOND_AND_PORT = 1000
+
+# Only the port where a packet enters the network counts it. Between two switches, an attacker could use up the
+# limits of the hosts behind the same port. A packet passes all switches within this time.
+ENTRY_SECONDS = 2
+
+# Everything known about a switch is forgotten when it has been away for this long
+FORGET_SWITCH_SECONDS = 600
+
+# The confirmations of a fast download are small packets as well, and as many as in a flood. But
+# each of them answers at least one full packet of the other side. A flood gets small answers.
+MIN_BYTES_PER_CONFIRMATION = 1000
+
+# After the AI did not answer, decide without it for this long, instead of waiting for every switch
+AI_PAUSE_SECONDS = 5
+
+# ---- What only works at ports that the network policy describes ----
+# A block names the addresses of a flood. Somebody who changes them all the time is not stopped by that. After this
+# many floods from one port within BLOCK_SECONDS, everything from the port gets a limited rate. From a router or a
+# shared port, only the way to the attacked target is limited, because others use the port as well.
+MAX_FLOODS_PER_PORT = 3
+MAX_BLOCKS_PER_FLOOD = 5       # With more addresses than this at the same time, the port is limited at once
+MIN_SHARE_OF_FLOOD = 0.05      # Of several flows that are a flood together, those below this share are left alone
+SLOW_PACKETS_PER_SECOND = 1000
+# How long a host with its cable still plugged in may be silent before another port can use its network card address
+CARD_SECONDS = 600
+# TCP connection attempts per second that are a flood, if they are most of what the port sends, except refusals (RST).
+# A client that really works sends at least three packets per connection. Each port also has a fixed limit, see
+# network_policy.py.
+MIN_SYN_FLOOD = 2000
+SYN_SHARE = 0.7
+# A receiver confirms at least every 64 KB, which are 45 full packets. Without that nobody wants the packets.
+# There are services over UDP that never answer, for example video, so they may be faster.
+ANSWERED_SHARE = 1 / 200
+MAX_UNANSWERED = {6: 5000, 17: 20000}  # Packets per second with TCP and UDP
+REFUSED_SHARE = 0.3            # If this many answers are refusals (RST), they do not confirm anything
+REFUSING_SECONDS = 1.5         # A host that refuses packets gets this time until the flood behind them is found
+LOAD_SECONDS = 3               # Measurements of different switches belong together within this time
+
+# IPv6 is not examined. At most the number of its packets from one port is limited.
+IPV6_SETTINGS = ("forward", "limit", "drop")
+IPV6_PACKETS_PER_SECOND = 10000
+
+# A block that still drops a flood is renewed before it ends. After some time it has to end once, so that
+# everything is judged again.
+RENEW_SECONDS = 4
+MAX_RENEWALS = 9
+MAX_BLOCKS_PER_SWITCH = 1000
+MIN_RENEWED_RATE = 1000
+COUNTER_REPORT_SECONDS = 5     # The number of dropped packets is reported this often
+
+FLOWS_PER_REQUEST = 500        # The AI rates this many flows in one call
+CHARTED_FLOWS = 20             # Measurements per answer that are sent to the dashboard, the fastest first
+HEARTBEAT_SECONDS = 2          # The dashboard hears from the controller at least this often
+EVENTS_PER_REPORT = 100
+MAX_RETRY_SECONDS = 30         # Longest pause between two attempts to reach the dashboard
+MAX_MEASUREMENTS = 1000        # Kept for the next report
+MAX_REPORTED_RATE = 10 ** 12   # The dashboard refuses larger numbers
+NOT_COUNTED = 2 ** 64 - 1      # OpenFlow: the switch does not support this counter

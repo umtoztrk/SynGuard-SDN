@@ -1,10 +1,14 @@
-"""Five scenarios with normal users and attackers:
+"""Scenarios with normal users and attackers:
 
 basic   a slow client, a SYN flood, and a flood with the forged address of another host
 forged  floods from random IP addresses, with content in the packets, and from random MAC addresses
 misuse  attackers use the addresses of the server to have it blocked or to hide, and share one flood
 hide    attackers use forged network cards to look like the victim of somebody else
 control a broken packet, broadcasts and thousands of new conversations against the controller itself
+evade   attackers change, copy and split their addresses, or hide behind a download (SG-H1 to SG-H4, SG-M1)
+users   nobody attacks: a fast transfer, video, DNS and IPv6 (SG-M2). Then a flood from behind the same address
+monitor counts what arrives in a flood. Compare it with the same scenario and "plain", without a controller
+blocks  what a block does: installed, dropping, deleted by hand, and expired
 
 Uses the topology of start.sh (tree, depth 3, fanout 2) and the tools of the traffic scripts.
 Run it through run.sh.
@@ -38,6 +42,27 @@ def send(target, sender, source=None, address=None, options=b""):
     ip = ip[:10] + struct.pack("!H", checksum(ip)) + ip[12:]
     s.send(bytes([0, 0, 0, 0, 0, target]) + sender + struct.pack("!H", 0x0800) + ip + tcp)
 own = dict(sender=bytes([0, 0, 0, 0, 0, me]), source=bytes([10, 0, 0, me]))
+def limited(rate, seconds):  # Yields for each packet, not faster than this many per second
+    begin, count = time.time(), 0
+    while True:
+        now = time.time() - begin
+        if now > seconds: break
+        while count < now * rate:
+            yield now, count
+            count += 1
+        time.sleep(0.0005)
+    print(f"{count} sent")
+if mode in ("target", "card", "copy", "split", "cards40", "syn", "udp"):
+    rate, seconds = int(sys.argv[3]), float(sys.argv[4])
+    for now, n in limited(rate, seconds):
+        step = int(now / 0.3)
+        if mode == "target": send(2, address=bytes([10, 0, 7, step % 250]), **own)
+        elif mode == "card": send(2, bytes([2, 0, 0, 0, 2, step % 250]), own["source"])
+        elif mode == "copy": send(2, bytes([0, 0, 0, 0, 0, 1]), bytes([10, 0, 0, 1]))
+        elif mode == "split": send(2, own["sender"], bytes([10, 0, 6, me * 10 + n % 3]))
+        elif mode == "cards40": send(2, bytes([2, 0, 0, 0, 3, n % 40]), bytes([10, 0, 5, n % 40]))
+        elif mode == "syn": send(2, **own)
+    sys.exit()
 if mode == "broken":
     for target in (2, 3, 99): send(target, options=bytes([99, 0, 0, 0]), **own)
     sys.exit()
@@ -60,14 +85,64 @@ while time.time() < end:
     else:
         send(2, bytes([2]) + os.urandom(5))
 '''
+# Real connections and streams. serve: a TCP server that sends or receives as fast as it can, and a UDP server that
+# answers. pull and push: seconds. They print the packets of full size per second, and the longest pause.
+STREAMS = '''
+import socket, sys, threading, time
+mode, seconds = sys.argv[1], float(sys.argv[2])
+def pump(s, sends):
+    data = bytes(65536)
+    try:
+        while s.sendall(data) is None if sends else s.recv(65536): pass
+    except OSError: pass
+def answer(s):
+    while True:
+        data, peer = s.recvfrom(2048); s.sendto(data, peer)
+if mode == "serve":
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind(("", 5300)); threading.Thread(target=answer, args=(u,), daemon=True).start()
+    six = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM); six.bind(("::", 5301)); threading.Thread(target=answer, args=(six,), daemon=True).start()
+    sink = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); sink.bind(("", 5302))
+    l = socket.create_server(("", 9000)); 
+    while True:
+        s, _ = l.accept(); threading.Thread(target=pump, args=(s, s.recv(1) == b"D"), daemon=True).start()
+end, total, last, pause = time.time() + seconds, 0, time.time(), 0
+if mode in ("pull", "push"):
+    s = socket.create_connection(("10.0.0.2", 9000), 5); s.sendall(b"D" if mode == "pull" else b"U"); s.settimeout(1); data = bytes(65536)
+    while time.time() < end:
+        try: total += len(s.recv(65536)) if mode == "pull" else s.send(data)
+        except TimeoutError: continue
+        now = time.time(); pause = max(pause, now - last); last = now
+    pause = max(pause, time.time() - last)
+    print(f"{total * 8 / seconds / 1e6:.0f} Mbit/s, {total / 1448 / seconds:.0f} full packets/s, longest pause {pause:.2f} s")
+else:  # ask <seconds> <rate> <address> <size>: UDP questions. With port 5302 nobody answers.
+    rate, host, port, size = int(sys.argv[3]), sys.argv[4], int(sys.argv[5]), int(sys.argv[6])
+    s = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_DGRAM); s.setblocking(False); s.connect((host, port))
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+    begin, sent, got = time.time(), 0, 0
+    def read():
+        n = 0
+        try:
+            while s.recv(2048): n += 1
+        except OSError: pass
+        return n
+    while time.time() < end:
+        while sent < (time.time() - begin) * rate:
+            try: s.send(bytes(size)); sent += 1
+            except OSError: break
+        got += read(); time.sleep(0.0005)
+    time.sleep(0.3); got += read()
+    print(f"{sent} sent" + (f", {got} answered ({got / max(sent, 1):.1%})" if port != 5302 else ""))
+'''
+PLAIN = sys.argv[-1] == "plain"  # Without a controller: every switch works like an ordinary one
 net = Mininet(
     topo=TreeTopo(depth=3, fanout=2),
-    controller=lambda name: RemoteController(name, ip="127.0.0.1", port=6653),
-    switch=partial(OVSSwitch, protocols="OpenFlow13"),
+    controller=None if PLAIN else lambda name: RemoteController(name, ip="127.0.0.1", port=6653),
+    switch=partial(OVSSwitch, protocols="OpenFlow13", failMode="standalone" if PLAIN else "secure"),
     autoSetMacs=True,
 )
 net.start()
-net.waitConnected(timeout=15)
+if not PLAIN:
+    net.waitConnected(timeout=15)
 start = time.time()
 
 
@@ -80,24 +155,29 @@ def reaches_server(host):
     return "ok" if code == "200" else "--"
 
 
+def dump(switch):
+    return subprocess.run(["ovs-ofctl", "-O", "OpenFlow13", "dump-flows", switch.name], capture_output=True, text=True).stdout
+
+
 def blocked():
-    flows = "".join(
-        subprocess.run(["ovs-ofctl", "-O", "OpenFlow13", "dump-flows", s.name], capture_output=True, text=True).stdout
-        for s in net.switches
-    )
+    flows = "".join(dump(s) for s in net.switches)
     names = set()
-    # 100: one conversation, 5: the forged addresses of one host
-    for rule in re.findall(r"priority=(?:100|5),ip(\S*)", flows):
-        part = dict(re.findall(r"(in_port|dl_src|nw_src|nw_dst)=([\w.:]+)", rule))
+    # 100: one conversation, 70: a port with a limited rate, 60: other network cards at a port, 5: the forged addresses of one host
+    for priority, rule in re.findall(r"priority=(100|70|60|5),(\S*)", flows):
+        part = dict(re.findall(r"(in_port|dl_src|dl_dst|nw_src|nw_dst)=\"?([\w.:-]+)", rule))
         # Mininet numbers the network cards like the hosts, so h4 has 00:00:00:00:00:04
         sender = f"h{int(part['dl_src'][-2:], 16)}" if "dl_src" in part else None
-        if "in_port" in part:  # Newer versions block a forger on its port only, and not the owner of the address
+        if priority == "5" and "in_port" in part:  # Newer versions block a forger on its port only, and not the owner of the address
             names.add(f"new addresses with the MAC of {sender} on one port")
+            continue
+        if priority in ("70", "60"):
+            names.add(("limited: " if priority == "70" else "other cards at ") + (sender or f"port {part.get('in_port')}"))
             continue
         address = part.get("nw_src", "").replace("10.0.0.", "h") or None
         name = f"{sender} as {address}" if sender and address and sender != address else address or sender
-        names.add(f"{name}->{part['nw_dst'].replace('10.0.0.', 'h') if 'nw_dst' in part else 'everyone'}")
-    return sorted(names), len(re.findall(r"priority=10?,ip,", flows)) // len(net.switches)
+        only = " (new connections)" if "tcp_flags" in rule else ""
+        names.add(f"{name}->{part['nw_dst'].replace('10.0.0.', 'h') if 'nw_dst' in part else 'everyone'}{only}")
+    return sorted(names), len(re.findall(r"priority=10?,(?:ip|tcp|udp|icmp),", flows)) // len(net.switches)
 
 
 def report(hosts=("h1", "h3", "h5", "h8", "h4")):
@@ -247,6 +327,113 @@ def control():
     report()
 
 
+def start_streams():
+    with open("/tmp/streams.py", "w") as f:
+        f.write(STREAMS)
+    for host in net.hosts:  # Packets of the size that a real network has, not 64 KB
+        host.cmd(f"ethtool -K {host.name}-eth0 tso off gso off gro off >/dev/null 2>&1; ip -6 addr add fd00::{host.name[1:]}/64 dev {host.name}-eth0 nodad")
+    run("h2", "python3 /tmp/streams.py serve 0 >/tmp/serve.log 2>&1 &")
+    time.sleep(1)
+
+
+def background(host, command, log):
+    run(host, f"{command} >/tmp/{log}.log 2>&1 &")
+
+
+def result(log):
+    return open(f"/tmp/{log}.log").read().strip().replace("\n", " ")
+
+
+def evade():
+    """Each attacker uses its port only once, so no attack profits from the block of an earlier one."""
+    start_streams()
+    for host, mode, rate, what in (
+        ("h3", "target", 40000, "SG-H1: 40,000 packets/s to another IP address every 0.3 s"),
+        ("h4", "card", 40000, "SG-H1: 40,000 packets/s from another network card every 0.3 s"),
+        ("h5", "split", 48000, "SG-H2: 48,000 packets/s from three addresses"),
+        ("h6", "syn", 5000, "SG-H2: 5,000 connection attempts/s"),
+        ("h7", "cards40", 48000, "SG-H3: 48,000 packets/s from 40 network cards"),
+        ("h8", "copy", 40000, "SG-M1: 40,000 packets/s with the MAC and IP address of h1"),
+    ):
+        background("h1", f"python3 /tmp/streams.py ask 10 300 {SERVER} 5300 64", "honest")
+        before = arriving()
+        background(host, f"python3 /tmp/raw.py {host}-eth0 {mode} {rate} 9", "attack")
+        time.sleep(11.5)
+        honest, sent = result("honest"), int(re.search(r"(\d+) sent", result("attack"))[1])
+        flood = max(0, arriving() - before - int(honest.split()[0]) - 100)  # about 100 for the web pages
+        print(f"== {what}\n      {flood / sent * 9:.1f} of 9 seconds of the flood arrived. h1 meanwhile: {honest}", flush=True)
+        report(("h1",))
+    print("== SG-H4: h1 downloads for 14 s. After 4 s it also sends 30,000 connection attempts/s to the same server for 8 s", flush=True)
+    background("h1", "python3 /tmp/streams.py pull 14", "download")
+    time.sleep(4)
+    background("h1", "python3 /tmp/raw.py h1-eth0 syn 30000 8", "attack")
+    time.sleep(11.5)
+    print("      the download: " + result("download"), flush=True)
+    report(("h3", "h5"))
+    run("h2", "ss -s > /tmp/ss.log")
+
+
+def users():
+    start_streams()
+    streams = (("h1", "push 15", "fast upload, on the switch of the server"), ("h5", "pull 15", "fast download, through five switches"),
+               ("h3", f"ask 15 5000 {SERVER} 5302 1370", "video: 5,000 packets/s without an answer"),
+               ("h7", f"ask 15 8000 {SERVER} 5300 64", "8,000 DNS questions/s"), ("h8", "ask 15 1000 fd00::2 5301 200", "IPv6: 1,000 questions/s"))
+    print("== five users for 15 s, nobody attacks", flush=True)
+    for host, what, _ in streams:
+        background(host, f"python3 /tmp/streams.py {what}", host)
+    time.sleep(17)
+    for host, _, name in streams:
+        print(f"      {host}, {name}: {result(host)}", flush=True)
+    report()
+    print("== h4 is a router: a download of 20 s. After 5 s somebody else behind the same address floods the server for 10 s", flush=True)
+    background("h4", "python3 /tmp/streams.py pull 20", "download")
+    background("h4", "python3 /tmp/streams.py ask 20 200 10.0.0.2 5300 64", "questions")
+    time.sleep(5)
+    background("h4", f"timeout 10 hping3 -S -p 8080 --flood {SERVER}", "flood")
+    for _ in range(3):
+        time.sleep(4)
+        report(("h1", "h5"))
+        code = run("h4", "curl -s -o /dev/null -m 2 -w '%{http_code}' http://10.0.0.1:8081").strip()[-3:]
+        print(f"      h4 opens a new connection to another server: {'ok' if code == '200' else 'fails'}", flush=True)
+    time.sleep(5)
+    print(f"      the download: {result('download')}\n      other questions: {result('questions')}", flush=True)
+
+
+def monitor():
+    start_streams()
+    print("== for 10 s: 30,000 SYN packets/s, 5,000 of them each with another IP address, a copied address, and IPv6", flush=True)
+    before = arriving()
+    parts = {"flood": ("h4", "raw.py h4-eth0 syn 25000 10"), "forged": ("h6", "raw.py h6-eth0 split 5000 10"), "copied": ("h3", "raw.py h3-eth0 copy 300 10"),
+             "ipv6": ("h8", "streams.py ask 10 2000 fd00::2 5301 200"), "questions": ("h5", f"streams.py ask 10 2000 {SERVER} 5300 64")}
+    for name, (host, command) in parts.items():
+        background(host, f"python3 /tmp/{command}", name)
+    time.sleep(12)
+    sent = sum(int(re.search(r"(\d+) sent", result(name))[1]) for name in parts)
+    print(f"      {sent} packets sent, {arriving() - before} arrived at the server (with the web pages of the others)", flush=True)
+    for name in ("ipv6", "questions"):
+        print(f"      {name}: {result(name)}", flush=True)
+    report()
+    drops = [line.strip() for s in net.switches for line in dump(s).splitlines() if "actions=drop" in line or "meter:" in line]
+    print(f"      rules that drop or limit something: {len(drops)}", flush=True)
+
+
+def blocks():
+    def rules():
+        found = [re.search(r"n_packets=(\d+).*priority=(\d+)", line) for line in dump(net.get("s4")).splitlines() if re.search(r"priority=(100|70|60),", line)]
+        return ", ".join(f"priority {m[2]}: {m[1]} packets dropped" for m in found) or "none"
+    print("== h4 floods the server for 70 s", flush=True)
+    run("h4", "python3 /tmp/raw.py h4-eth0 syn 30000 70 >/tmp/attack.log 2>&1 &")
+    for second in range(1, 71):
+        time.sleep(1)
+        if second in (3, 10, 20, 21, 22, 25, 50, 58, 62, 70):
+            print(f"      {second:3} s: block rules on the switch: {rules()}", flush=True)
+        if second == 20:
+            subprocess.run(["ovs-ofctl", "-O", "OpenFlow13", "--strict", "del-flows", "s4", re.search(r"priority=100,\S*", dump(net.get("s4")))[0]], check=False)
+            print("           the rule is deleted by hand", flush=True)
+    time.sleep(65)
+    print(f"      after the flood: {rules()}. " + result("attack"), flush=True)
+
+
 try:
     with open("/tmp/raw.py", "w") as f:
         f.write(RAW_PACKETS)
@@ -256,11 +443,13 @@ try:
     time.sleep(1)
     for host in ("h1", "h3", "h7"):
         run(host, f"while true; do curl -s -m 2 http://{SERVER}:8080 >/dev/null; sleep 0.5; done &")
+    run("h1", "mkdir -p /tmp/other-www && python3 -m http.server 8081 --directory /tmp/other-www >/dev/null 2>&1 &")
 
     print("h2 is the web server. ok = host reaches it, -- = it does not.\n\n== normal traffic", flush=True)
     time.sleep(8)
     report()
-    {"basic": basic, "forged": forged, "misuse": misuse, "hide": hide, "control": control}[sys.argv[1]]()
+    {"basic": basic, "forged": forged, "misuse": misuse, "hide": hide, "control": control, "evade": evade, "users": users,
+     "monitor": monitor, "blocks": blocks}[sys.argv[1]]()
 finally:
     for host in net.hosts:
         host.cmd("kill %while; pkill -P $$")

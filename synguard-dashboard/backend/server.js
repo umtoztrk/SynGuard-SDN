@@ -9,7 +9,9 @@ const sqlite3 = require('sqlite3').verbose();
 const { loadConfig, initialAdmin, ConfigError } = require('./config');
 const { createAuth, requireServiceKey, fail } = require('./auth');
 const { checkCredentials, checkNewPassword, checkNewUser, checkReport, isText } = require('./validation');
-const { prepareIncidents, storeIncidents, isAttack } = require('./incidents');
+const { prepareIncidents, storeIncidents, readIncidents, limitIncidents, isAttack } = require('./incidents');
+const { createAudit } = require('./audit');
+const { createRetention } = require('./retention');
 const passwords = require('./passwords');
 const { createLiveState } = require('./liveState');
 const { loginLimits, passwordChangeLimit } = require('./rateLimits');
@@ -87,6 +89,9 @@ const PUBLISHED_ADMIN_PASSWORD = 'admin123';
 async function prepareDatabase() {
     // VERY CRITICAL: Forcefully enabling Relational Database (Foreign Key) feature!
     await dbRun("PRAGMA foreign_keys = ON;");
+    // Another program, for example a backup, can hold the database for a moment. The controller waits 3 seconds
+    // for an answer, so do not try for longer than one.
+    await dbGet('PRAGMA busy_timeout = 1000');
 
     // Users (Admins) Table
     await dbRun(`CREATE TABLE IF NOT EXISTS users (
@@ -141,6 +146,7 @@ async function prepareDatabase() {
         target TEXT,
         address TEXT
     )`);
+    await retention.start();
 
     // Create the first admin from the environment (only if no users exist)
     const { count } = await dbGet(`SELECT count(*) as count FROM users`);
@@ -197,12 +203,17 @@ io.on('connection', (socket) => {
     });
 });
 
-// The action has already happened, so a problem here is logged but not shown to the user.
+// The action has already happened, so a problem here is not shown to the user. The entry waits until it can be stored.
+const auditLog = createAudit(dbRun);
 function audit(req, action, { actor = req.user?.username, target } = {}) {
-    dbRun(`INSERT INTO audit_log (timestamp, action, actor, target, address) VALUES (?, ?, ?, ?, ?)`,
-        [new Date().toISOString(), action, actor, target, req.ip])
-        .catch((err) => console.error("[-] Audit entry could not be stored:", action, err.message));
+    auditLog.add(action, actor, target, req.ip);
 }
+
+const retention = createRetention({
+    dbGet, dbRun, limitIncidents,
+    limits: { incidents: config.incidentLimit, audit_log: config.auditLimit },
+    onDeleted: (table, count) => auditLog.add('old_entries_deleted', 'system', `${count} from ${table}`, null),
+});
 
 // ==========================================
 // 2. SECURE LOGIN API
@@ -261,13 +272,25 @@ app.post('/api/logout', requireAuth, async (req, res) => {
 // 3. PERSISTENT INCIDENT LOGS API
 // ==========================================
 app.get('/api/incidents', requireAuth, async (req, res) => {
-    // Newest attacks on top, 100 at a time. For older ones add ?before=<id of the last entry>. The time
-    // counts and not the id, because incidents can arrive late.
+    // For older ones add ?before=<id of the last entry>
     const before = req.query.before === undefined ? null : Number(req.query.before);
     if (before !== null && !Number.isInteger(before)) return fail(res, 400, "Invalid incident id.");
-    res.json(await dbAll(`SELECT * FROM incidents
-        WHERE ? IS NULL OR (timestamp, id) < (SELECT timestamp, id FROM incidents WHERE id = ?)
-        ORDER BY timestamp DESC, id DESC LIMIT 100`, [before, before]));
+    res.json(await readIncidents(dbAll, before));
+});
+
+// For Docker and monitoring tools. Without a login, so it tells nothing about the network.
+app.get('/api/health', async (req, res) => {
+    const works = await dbGet('SELECT 1 AS works FROM users LIMIT 1').then(() => true, () => false);
+    res.status(works ? 200 : 503).json({ status: works ? 'ok' : 'database not available' });
+});
+
+// How the parts of the system are doing, for people who are logged in
+app.get('/api/system', requireAuth, async (req, res) => {
+    res.json({
+        detection: live.status(),
+        backend: { uptime: Math.round(process.uptime()), memory_mb: Math.round(process.memoryUsage.rss() / 2 ** 20) },
+        archive: { ...await retention.state(), waiting_audit_entries: auditLog.waiting(), lost_audit_entries: auditLog.lost() },
+    });
 });
 
 // ==========================================
@@ -302,7 +325,10 @@ app.post('/api/traffic-log', async (req, res) => {
         console.error("[-] Incident could not be stored:", failure.message);
         return fail(res, 503, "Incidents could not be stored.");
     }
-    if (report.events.length) io.emit('incidents-changed');
+    if (report.events.length) {
+        io.emit('incidents-changed');
+        retention.added(report.events.length);
+    }
     res.json({ stored: report.events.length });
 });
 

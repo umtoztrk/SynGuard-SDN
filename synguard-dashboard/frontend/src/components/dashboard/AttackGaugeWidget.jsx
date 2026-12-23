@@ -1,4 +1,4 @@
-import { canSeeAttacks, decidedByModel, describeBlock, describeSender } from '../../live';
+import { canSeeAttacks, decidedByModel, describeBlock, describeDropped, describeSender } from '../../live';
 
 function Row({ name, children }) {
   return (
@@ -56,7 +56,9 @@ export default function AttackGaugeWidget({ attacks, connected, status }) {
         <Row name="Active blocks">{visible ? status.active_blocks : '–'}</Row>
         {alert && (
           <>
-            <Row name="Block"><span className={block.good ? 'text-neonGreen' : 'text-amber-400'}>{block.text}</span></Row>
+            <Row name="Block"><span className={block.good ? 'text-neonGreen' : 'text-amber-400'}>{block.text}</span>
+              {describeDropped(alert.dropped_packets) && <span className="block text-xs text-zinc-500">{describeDropped(alert.dropped_packets)}</span>}
+            </Row>
             <Row name="Sender">
               <span className="text-red-400">{sender.name}</span>
               <span className="block text-xs text-zinc-500">{sender.detail}</span>

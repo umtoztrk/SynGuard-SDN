@@ -7,6 +7,7 @@ import TopologyMap from './dashboard/TopologyMap';
 import AttackGaugeWidget from './dashboard/AttackGaugeWidget';
 import IncidentTable from './dashboard/IncidentTable';
 import LiveTerminal from './dashboard/LiveTerminal';
+import SystemHealth from './dashboard/SystemHealth';
 import UserManagement from './dashboard/UserManagement';
 import { API_URL, endSession, getToken, logout } from '../api';
 import { addLines, addToChart, describeStatus } from '../live';
@@ -110,6 +111,10 @@ export default function Dashboard() {
             <div className="col-span-12 lg:col-span-4 flex flex-col bg-zinc-900/50 border border-zinc-800 rounded-xl p-4 shadow-lg">
               <h2 className="font-semibold tracking-wide mb-4">Attack Probability</h2>
               <AttackGaugeWidget attacks={shownAttacks} connected={connected} status={status} />
+            </div>
+            <div className="col-span-12 bg-zinc-900/50 border border-zinc-800 rounded-xl p-4 shadow-lg">
+              <h2 className="font-semibold tracking-wide mb-2">System Health</h2>
+              <SystemHealth connected={connected} status={status} />
             </div>
           </div>
         );

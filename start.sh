@@ -13,8 +13,9 @@ echo "[*] Cleaning up Mininet artifacts..."
 sudo mn -c > /dev/null 2>&1
 
 # 1. SDN Controller
+# The policy tells it where the switch ports of the network below lead
 echo "[+] 1. Starting SDN Controller..."
-gnome-terminal --title="SDN Controller" -- bash -c "python3 sdn_controller.py; exec bash"
+gnome-terminal --title="SDN Controller" -- bash -c "NETWORK_POLICY='${NETWORK_POLICY:-policies/start-topology.json}' python3 sdn_controller.py; exec bash"
 
 sleep 3
 

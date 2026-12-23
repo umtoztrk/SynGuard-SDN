@@ -81,15 +81,62 @@ export function describeStatus(connected, status) {
 // Whether "no alert" really means "no attack". Without the AI only the very largest floods are found.
 export const canSeeAttacks = (connected, status) => connected && status?.state === 'live';
 
+// "installed" only means that the rule is there. "dropping" is the proof that it stops something.
 const BLOCKS = {
+  dropping: { good: true, text: 'Dropping packets now' },
   installed: { good: true, text: 'Confirmed by the switches' },
+  expired: { good: true, text: 'Block has ended' },
   pending: { good: false, text: 'Waiting for the switches' },
   failed: { good: false, text: 'NOT blocked' },
+  missing: { good: false, text: 'Rule is gone from the switch' },
+  unknown: { good: false, text: 'No final report' },
   monitor: { good: false, text: 'Monitor only, not blocked' },
   limited: { good: false, text: 'Limited, the rest is dropped' },
   none: { good: false, text: 'Not blocked' },
 };
 export const describeBlock = (block) => BLOCKS[block] ?? { good: false, text: 'Not recorded' };
+
+const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+// Nothing is shown for incidents without a rule that counts, and for those of older versions
+export const describeDropped = (packets) => (typeof packets === 'number' ? `${compact.format(packets)} packets dropped` : null);
+
+function duration(seconds) {
+  if (seconds < 120) return `${seconds} s`;
+  if (seconds < 7200) return `${Math.floor(seconds / 60)} min`;
+  return seconds < 172800 ? `${Math.floor(seconds / 3600)} h` : `${Math.floor(seconds / 86400)} days`;
+}
+
+const IPV6 = {
+  forward: { level: 'warning', text: 'Forwarded, but not examined' },
+  limit: { level: 'warning', text: 'Forwarded with a limited rate, not examined' },
+  drop: { level: 'good', text: 'Dropped by the switches' },
+};
+
+// How the controller is doing, as rows for the overview. Values that it does not send are left out.
+export function describeHealth(health) {
+  if (!health) return [];
+  const rows = [];
+  const add = (name, text, level = 'good') => rows.push({ name, text, level });
+  const { queue, blocks } = health;
+  if (queue) {
+    add('Waiting incidents', `${queue.waiting}${queue.on_disk ? '' : ', only in the memory'}`, queue.waiting > 100 || !queue.on_disk ? 'warning' : 'good');
+    add('Lost incidents', `${queue.lost}${queue.refused ? `, and ${queue.refused} refused` : ''}`, queue.lost || queue.refused ? 'bad' : 'good');
+  }
+  if (blocks) add('Block rules', `${blocks.installed}, ${blocks.dropping} of them dropping packets`);
+  if (typeof health.rules === 'number') {
+    add('Rules on the fullest switch', `${health.rules} of ${health.max_rules}`, health.rules >= health.max_rules * 0.8 ? 'warning' : 'good');
+  }
+  if (IPV6[health.ipv6]) add('IPv6', IPV6[health.ipv6].text, IPV6[health.ipv6].level);
+  if (health.policy !== undefined) {
+    add('Network policy', health.policy ?? 'None. Copied and changing addresses are only partly detected', health.policy ? 'good' : 'warning');
+  }
+  if (typeof health.uptime === 'number') {
+    add('Controller', [`running for ${duration(health.uptime)}`, typeof health.memory_mb === 'number' && `${Math.round(health.memory_mb)} MB`,
+      typeof health.packets_per_second === 'number' && `${Math.round(health.packets_per_second)} packets/s to examine`].filter(Boolean).join(', '));
+  }
+  for (const problem of health.problems ?? []) add('Problem', problem, 'bad');
+  return rows;
+}
 
 // The probability is the reason of a decision only if the model has decided. Fixed limits and rules of
 // the controller overrule it in both directions.
@@ -101,6 +148,7 @@ export function describeSender({ kind, attacker_ip, attacker_mac }) {
   if (kind === 'forged') return { name: 'Unknown', detail: `Uses the network card address ${attacker_mac}` };
   if (kind === 'new_hosts') return { name: 'Unknown', detail: 'Uses many network card addresses' };
   if (kind === 'overload') return { name: 'Unknown', detail: 'Keeps the controller busy' };
+  if (kind === 'port') return { name: attacker_mac ?? 'Unknown', detail: 'Everything from one switch port' };
   return { name: attacker_ip ?? attacker_mac, detail: attacker_ip ? attacker_mac : '' };
 }
 

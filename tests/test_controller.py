@@ -15,13 +15,18 @@ from os_ken.controller.handler import DEAD_DISPATCHER, MAIN_DISPATCHER
 from os_ken.lib.packet import arp, ethernet, ipv4, packet
 from os_ken.ofproto import ofproto_v1_3, ofproto_v1_3_parser
 
+import detection
+import event_store
+import limits
+import reporting
 import sdn_controller
-from sdn_controller import (
-    AI_PAUSE_SECONDS, BLOCK_PRIORITY, BLOCK_SECONDS, ECHO_BLOCK_SECONDS, ECHO_SECONDS, FORGED_PRIORITY, FORWARD_PRIORITY, IDLE_SECONDS, KNOWN_PRIORITY, LIMIT_PRIORITY,
-    MAX_ECHO_CAUSES, MAX_KNOWN_HOSTS, MAX_NEW_HOSTS_PER_PORT, MAX_PACKETS_WITHOUT_RULE, MAX_NEW_CONVERSATIONS,
-    MAX_SOURCES_PER_HOST, MAX_WAITING_PACKETS, SOURCE_WINDOW_SECONDS,
-    STATS_TIMEOUT_SECONDS, WAITING_SECONDS,
+import switch_rules
+from limits import (
+    AI_PAUSE_SECONDS, BLOCK_SECONDS, ECHO_BLOCK_SECONDS, ECHO_SECONDS, IDLE_SECONDS, MAX_ECHO_CAUSES, MAX_KNOWN_HOSTS, MAX_NEW_CONVERSATIONS,
+    MAX_NEW_HOSTS_PER_PORT, MAX_PACKETS_WITHOUT_RULE, MAX_SOURCES_PER_HOST, MAX_WAITING_PACKETS, SOURCE_WINDOW_SECONDS, STATS_TIMEOUT_SECONDS,
+    WAITING_SECONDS,
 )
+from switch_rules import BLOCK_PRIORITY, FORGED_PRIORITY, FORWARD_PRIORITY, KNOWN_PRIORITY, LIMIT_PRIORITY
 
 MAC = {n: f"00:00:00:00:00:0{n}" for n in range(1, 9)}
 SERVER = 2
@@ -40,9 +45,14 @@ class FakeSwitch:
         self.sent.append(msg)
         return self.connected
 
-    def rules(self, priority):
+    def rules(self, priority, table=None):
         return [m for m in self.sent if isinstance(m, ofproto_v1_3_parser.OFPFlowMod) and m.priority == priority
-                and m.command == ofproto_v1_3.OFPFC_ADD]
+                and m.command == ofproto_v1_3.OFPFC_ADD and table in (None, m.table_id)]
+
+    def blocks_in_use(self):
+        """The counters of the rules that drop something, as a switch reports them. Nothing has arrived there."""
+        return [SimpleNamespace(priority=m.priority, cookie=m.cookie, match=dict(m.match.items()), packet_count=0, byte_count=0, duration_sec=1, duration_nsec=0)
+                for m in {m.cookie: m for m in self.sent if isinstance(m, ofproto_v1_3_parser.OFPFlowMod) and switch_rules.is_block(m.cookie)}.values()]
 
     def deleted(self):
         return [m for m in self.sent if isinstance(m, ofproto_v1_3_parser.OFPFlowMod)
@@ -52,10 +62,11 @@ class FakeSwitch:
         return [m for m in self.sent if isinstance(m, ofproto_v1_3_parser.OFPFlowStatsRequest)]
 
 
-def flow(packets, age, src=4, dst=SERVER, size=54, priority=FORWARD_PRIORITY, mac=None):
-    """One flow counter from host h<src> to h<dst>, as a switch reports it. mac: the real sender."""
-    match = {"eth_type": 0x0800, "eth_src": mac or MAC[src], "eth_dst": MAC[dst],
-             "ipv4_src": f"10.0.0.{src}", "ipv4_dst": f"10.0.0.{dst}"}
+def flow(packets, age, src=4, dst=SERVER, size=54, priority=FORWARD_PRIORITY, mac=None, port=None, protocol=6):
+    """One flow counter from host h<src> to h<dst>, as a switch reports it. mac: the real sender. Each network card is
+    connected to the port with its last number, as in packet_in."""
+    match = {"in_port": port or int((mac or MAC[src])[-2:], 16) or src, "eth_type": 0x0800, "eth_src": mac or MAC[src], "eth_dst": MAC[dst],
+             "ipv4_src": f"10.0.0.{src}", "ipv4_dst": f"10.0.0.{dst}", "ip_proto": protocol}
     return SimpleNamespace(
         priority=priority, match=match, packet_count=packets, byte_count=packets * size,
         duration_sec=int(age), duration_nsec=int(age % 1 * 1e9),
@@ -71,7 +82,7 @@ class ControllerTest(unittest.TestCase):
 
     def start(self, **settings):
         with mock.patch.object(sdn_controller.hub, "spawn"), mock.patch.dict(
-            os.environ, {"CONTROLLER_API_KEY": "c" * 48, **settings}, clear=True
+            os.environ, {"CONTROLLER_API_KEY": "c" * 48, "EVENT_STORE": "", **settings}, clear=True
         ):
             self.controller = sdn_controller.DDoSDetectionController()
         # decision: what the AI says about every flow, or a function that decides per flow
@@ -106,10 +117,10 @@ class ControllerTest(unittest.TestCase):
     def disconnect(self, switch):
         self.controller._state_change_handler(SimpleNamespace(datapath=switch, state=DEAD_DISPATCHER))
 
-    def answer(self, switch, *flows, more=False, evaluate=True):
+    def answer(self, switch, *flows, more=False, evaluate=True, loses_blocks=False):
         if not self.controller.answers.get(switch.id) and self.controller.datapaths.get(switch.id) is switch:
             self.controller._request_stats(switch)
-        self.part(switch, self.last_request(switch), *flows, more=more)
+        self.part(switch, self.last_request(switch), *flows, *([] if loses_blocks else switch.blocks_in_use()), more=more)
         if evaluate and not more:
             self.controller._evaluate_next()
 
@@ -149,7 +160,8 @@ class ControllerTest(unittest.TestCase):
 
     def sent_events(self):
         """Sends everything that is waiting and returns the latest state of each event."""
-        self.controller.reports.put([])  # so that an empty queue does not wait for the heartbeat
+        self.controller.reports.put([])  # so that an empty queue does not wait for something new
+        self.controller._store_reports()
         with mock.patch.object(sdn_controller.hub, "sleep"):
             self.controller._send_reports()
         return list({event["event_id"]: event for report in self.reports for event in report["events"]}.values())
@@ -161,10 +173,10 @@ class ControllerTest(unittest.TestCase):
             self.addCleanup(clock.stop)
         self.clock.return_value = 1000.0 + second
 
-    def packet_in(self, switch, src, ip=None, dst=SERVER, dst_ip=None, mac=None, port=None, dst_mac=None):
+    def packet_in(self, switch, src, ip=None, dst=SERVER, dst_ip=None, mac=None, port=None, dst_mac=None, protocol=6):
         pkt = packet.Packet()
         pkt.add_protocol(ethernet.ethernet(src=mac or MAC[src], dst=dst_mac or MAC[dst]))
-        pkt.add_protocol(ipv4.ipv4(src=ip or f"10.0.0.{src}", dst=dst_ip or f"10.0.0.{dst}"))
+        pkt.add_protocol(ipv4.ipv4(src=ip or f"10.0.0.{src}", dst=dst_ip or f"10.0.0.{dst}", proto=protocol))
         pkt.serialize()
         self.controller._packet_in_handler(SimpleNamespace(msg=SimpleNamespace(
             datapath=switch, match={"in_port": port or src}, data=pkt.data, buffer_id=ofproto_v1_3.OFP_NO_BUFFER)))
@@ -211,10 +223,11 @@ class PacketsToTheController(ControllerTest):
             sent = self.raw_in(self.switch, 4, whole[:12] + tags + whole[12:])
             self.assertEqual(sent[0].match["ipv4_src"], "10.0.0.4")
 
-    def test_ipv6_is_dropped_by_the_switch_itself(self):
+    def test_ipv6_can_be_dropped_by_the_switch_itself(self):
+        self.start(IPV6="drop")
         self.controller.switch_features_handler(SimpleNamespace(msg=SimpleNamespace(datapath=self.switch)))
-        (rule,) = self.switch.rules(sdn_controller.IPV6_PRIORITY)
-        self.assertEqual((dict(rule.match.items()), rule.instructions), ({"eth_type": 0x86DD}, []))
+        (rule,) = self.switch.rules(switch_rules.IPV6_PRIORITY)
+        self.assertEqual((dict(rule.match.items()), rule.table_id, rule.instructions[0].actions), ({"eth_type": 0x86DD}, switch_rules.SECURITY, []))
         whole = self.tcp_packet(b"")
         self.assertEqual(self.raw_in(self.switch, 4, whole[:12] + b"\x86\xdd" + b"\0" * 40), [])
 
@@ -239,7 +252,7 @@ class PacketsToTheController(ControllerTest):
         for message in messages:  # A wrong argument is noticed only when the message is written
             message.set_xid(1)
             message.serialize()
-        self.assertGreater(sdn_controller.MAX_PACKETS_PER_SECOND_AND_PORT * SOURCE_WINDOW_SECONDS, MAX_PACKETS_WITHOUT_RULE,
+        self.assertGreater(limits.MAX_PACKETS_PER_SECOND_AND_PORT * SOURCE_WINDOW_SECONDS, MAX_PACKETS_WITHOUT_RULE,
                            "or a flood would never be reported")
 
     def test_the_limits_are_sent_again_after_a_reconnect(self):
@@ -263,7 +276,7 @@ class PacketsToTheController(ControllerTest):
 
         def metered(rule):
             return any(isinstance(i, ofproto_v1_3_parser.OFPInstructionMeter) for i in rule.instructions)
-        self.assertEqual([metered(r) for r in self.switch.rules(0)], [False])
+        self.assertEqual([metered(r) for r in self.switch.rules(0, switch_rules.FORWARD)], [False])
         by_match = {}
         for rule in self.switch.rules(KNOWN_PRIORITY):
             by_match.setdefault(tuple(sorted(rule.match.items())), []).append(metered(rule))
@@ -379,7 +392,7 @@ class PacketsToTheController(ControllerTest):
         for second in (0, 1.5):
             self.at(second)
             self.arp_in(self.switch, 4)
-        self.at(sdn_controller.ENTRY_SECONDS + 0.5)
+        self.at(limits.ENTRY_SECONDS + 0.5)
         self.arp_in(other, 4, port=9)
         self.assertEqual((self.counted(4), self.counted(9, dpid=2)), (2, 0))
 
@@ -452,7 +465,7 @@ class PacketsToTheController(ControllerTest):
             for n in range(80):
                 self.packet_in(self.switch, src=5, dst_ip=f"10.50.0.{n}")
                 self.answer(self.switch, flow(10 * (n + 2), n + 2))
-            self.assertEqual(self.controller._opener(sdn_controller.Flow((MAC[4], MAC[SERVER], "10.0.0.4", "10.0.0.2"), "", 1, 54)), (MAC[4], "10.0.0.4"))
+            self.assertEqual(self.controller._opener(detection.Flow((MAC[4], MAC[SERVER], "10.0.0.4", "10.0.0.2", 6), "", 1, 54)), (MAC[4], "10.0.0.4"))
             self.assertEqual(len(self.controller.openers), 50)
 
     def test_refused_conversations_do_not_push_out_notes(self):
@@ -472,7 +485,7 @@ class PacketsToTheController(ControllerTest):
         self.packet_in(self.switch, src=5, dst=3)
         left = {name: len(getattr(self.controller, name)) for name in notes}
         self.assertEqual(left, {"installed": 0, "sources": 1, "entries": 1, "moved": 0, "without_rule": 1, "new_hosts": 1}, "only those of h5")
-        self.assertEqual(set(self.controller.arrivals), {(1, MAC[1], MAC[SERVER], "10.0.0.1", "10.0.0.2")}, "the rule is still in use")
+        self.assertEqual(set(self.controller.arrivals), {(1, MAC[1], MAC[SERVER], "10.0.0.1", "10.0.0.2", 6)}, "the rule is still in use")
         self.answer(self.switch)
         self.at(2 * IDLE_SECONDS + 2)
         self.packet_in(self.switch, src=5, dst=3)
@@ -518,7 +531,7 @@ class PacketsToTheController(ControllerTest):
             self.packet_in(self.switch, src=1)
         self.packet_in(self.switch, src=SERVER, dst=5)
         (deleted,) = self.switch.deleted()
-        self.assertEqual((deleted.match["eth_dst"], deleted.out_port, deleted.cookie), (MAC[SERVER], 6, sdn_controller.FORWARD_COOKIE))
+        self.assertEqual((deleted.match["eth_dst"], deleted.out_port, deleted.cookie), (MAC[SERVER], 6, switch_rules.FORWARD_COOKIE))
         self.packet_in(self.switch, src=1)
         self.assertEqual(self.switch.rules(FORWARD_PRIORITY)[-1].instructions[0].actions[0].port, SERVER)
 
@@ -537,8 +550,8 @@ class PacketsToTheController(ControllerTest):
             self.at(second)
             self.packet_in(self.switch, src=SERVER, dst=4, port=6)
         self.packet_in(self.switch, src=4)
-        key = (MAC[4], MAC[SERVER], "10.0.0.4", "10.0.0.2")
-        self.assertEqual(self.controller._opener(sdn_controller.Flow(key, "", 1, 54)), (MAC[4], "10.0.0.4"))
+        key = (MAC[4], MAC[SERVER], "10.0.0.4", "10.0.0.2", 6)
+        self.assertEqual(self.controller._opener(detection.Flow(key, "", 1, 54)), (MAC[4], "10.0.0.4"))
 
     def test_a_multicast_stream_gets_a_rule_that_sends_it_everywhere(self):
         self.packet_in(self.switch, src=4, dst_mac="01:00:5e:01:01:01", dst_ip="239.1.1.1")
@@ -591,9 +604,20 @@ class PacketsToTheController(ControllerTest):
         self.assertEqual([e["kind"] for e in self.sent_events()], [])
 
     def test_monitor_mode_only_reports_a_storm(self):
-        self.start(MITIGATION="monitor")
-        self.assertEqual(self.storm("arp", MAX_PACKETS_WITHOUT_RULE + 500), MAX_PACKETS_WITHOUT_RULE + 500)
-        self.assertEqual([(e["kind"], e["block"]) for e in self.sent_events()], [("overload", "monitor")])
+        for by_itself in (True, False):
+            with self.subTest(switch_forwards_by_itself=by_itself):
+                self.start(MITIGATION="monitor")
+                if by_itself:  # The controller only gets copies, so it passes nothing on. In a storm it asks for no more copies.
+                    self.assertEqual(self.passed_on(self.switch), 0)
+                    self.storm("arp", MAX_PACKETS_WITHOUT_RULE + 500)
+                    self.assertEqual(self.passed_on(self.switch), 0)
+                    (rule,) = self.switch.rules(LIMIT_PRIORITY)
+                    self.assertEqual([a.port for a in rule.instructions[0].actions], [ofproto_v1_3.OFPP_NORMAL])
+                    self.assertEqual(rule.hard_timeout, SOURCE_WINDOW_SECONDS)
+                else:
+                    self.controller.without.add((1, "forwarding by itself"))
+                    self.assertEqual(self.storm("arp", MAX_PACKETS_WITHOUT_RULE + 500), MAX_PACKETS_WITHOUT_RULE + 500)
+                self.assertEqual([(e["kind"], e["block"]) for e in self.sent_events()], [("overload", "monitor")])
 
     def run_together(self, seconds, *works):
         """Runs each function again and again in a thread of its own. Returns the errors."""
@@ -638,7 +662,7 @@ class PacketsToTheController(ControllerTest):
         self.assertEqual(errors, [])
         while not self.controller.stats_queue.empty():
             self.controller._evaluate_next()
-        self.assertTrue(all(self.controller.stats_requested.get(s.id) != sdn_controller.EVALUATING for s in switches))
+        self.assertTrue(all(self.controller.stats_requested.get(s.id) != limits.EVALUATING for s in switches))
 
     def test_attacks_and_reconnects_in_several_threads(self):
         """OS-Ken handles the events in one thread. Requests, evaluation and reports run in three others."""
@@ -659,6 +683,7 @@ class PacketsToTheController(ControllerTest):
 
         def report():
             self.controller.reports.put([])
+            self.controller._store_reports()
             self.controller._send_reports()
 
         errors = self.run_together(2, events, self.controller._request_all_stats, self.evaluate, report)
@@ -724,7 +749,7 @@ class WatchingSwitches(ControllerTest):
             self.part(self.switch, first, flow(100, 10, src=5))  # the lost end of the first answer
             self.assertTrue(self.controller.stats_queue.empty())
             self.answer(self.switch, flow(100, 10, src=4))
-        self.assertEqual([key.split(":")[-1] for key in self.controller.flow_stats[1]], ["10.0.0.4-10.0.0.2"])
+        self.assertEqual([key[2:4] for key, port in self.controller.flow_stats[1]], [("10.0.0.4", "10.0.0.2")])
 
     def test_a_late_but_complete_answer_is_still_used(self):
         with mock.patch.object(sdn_controller.time, "monotonic", return_value=1000.0) as now:
@@ -822,7 +847,7 @@ class Blocking(ControllerTest):
         self.answer(self.switch, flow(60000, 1))
         (rule,) = self.switch.rules(BLOCK_PRIORITY)
         self.assertEqual(dict(rule.match.items()), {
-            "eth_type": 0x0800, "eth_src": MAC[4], "ipv4_src": "10.0.0.4", "ipv4_dst": "10.0.0.2"})
+            "in_port": 4, "eth_type": 0x0800, "eth_src": MAC[4], "ipv4_src": "10.0.0.4", "ipv4_dst": "10.0.0.2", "ip_proto": 6})
         self.assertEqual(rule.hard_timeout, BLOCK_SECONDS)
         self.assertEqual(rule.instructions[0].actions, [], "no action means drop")
 
@@ -975,11 +1000,11 @@ class Blocking(ControllerTest):
             ip = f"10.0.7.{n}"  # with a new address of the sender each time
             for _ in range(MAX_WAITING_PACKETS + 1):
                 self.packet_in(self.switch, src=6, ip=ip, port=6)
-            for second in (0, sdn_controller.ARRIVING_SECONDS):
+            for second in (0, limits.ARRIVING_SECONDS):
                 self.at(3 * n + second)
                 f = flow(60000, 1)
-                f.key = (MAC[4], MAC[SERVER], ip, "10.0.0.2")
-                excused.append(self.controller._echo(1, sdn_controller.Flow(f.key, "", 60000, 54)))
+                f.key = (MAC[4], MAC[SERVER], ip, "10.0.0.2", 6)
+                excused.append(self.controller._echo(1, detection.Flow(f.key, "", 60000, 54)))
         self.assertEqual(excused, [0, None] * MAX_ECHO_CAUSES + [None, None] * 2)
 
     def test_a_weak_flood_does_not_excuse_a_strong_one(self):
@@ -999,8 +1024,8 @@ class Blocking(ControllerTest):
         self.answer(self.switch, flow(90000, 2))  # the last packets from before the block
         self.assertEqual((len(self.blocks()), self.sent_events()[0]["block"]), (1, "installed"))
         self.at(3)
-        self.answer(self.switch, flow(190000, 4))  # still arriving, so the rule is missing
-        self.assertEqual(len(self.blocks()), 2)
+        self.answer(self.switch, flow(190000, 4), loses_blocks=True)  # still arriving, so the rule is missing
+        self.assertEqual((len(self.blocks()), self.sent_events()[0]["block"]), (2, "pending"))
 
     def test_a_blocked_host_cannot_go_on_with_a_new_address(self):
         self.decision = "drop"
@@ -1116,7 +1141,7 @@ class Blocking(ControllerTest):
             for switch in (self.switch, other):
                 # What h1 has taught the switches about the server is forgotten, but no block rule is deleted
                 self.assertNotIn(MAC[SERVER], self.controller.mac_to_port[switch.id])
-                self.assertTrue(all(m.cookie == sdn_controller.FORWARD_COOKIE and m.cookie_mask for m in switch.deleted()))
+                self.assertTrue(all(m.cookie == switch_rules.FORWARD_COOKIE and m.cookie_mask for m in switch.deleted()))
                 rules = len(switch.rules(FORWARD_PRIORITY))
                 self.packet_in(switch, src=SERVER, dst=1)
                 self.assertEqual(len(switch.rules(FORWARD_PRIORITY)), rules + 1, "the server can answer at once")
@@ -1301,7 +1326,7 @@ class Blocking(ControllerTest):
 
     def test_the_largest_floods_are_blocked_without_the_ai(self):
         def refused(*args, **kwargs):
-            raise sdn_controller.requests.ConnectionError
+            raise detection.requests.ConnectionError
         for post in (refused, lambda *a, **k: SimpleNamespace(status_code=401), lambda *a, **k: SimpleNamespace(
                 status_code=200, json=lambda: {"decisions": []})):
             self.start()
@@ -1330,7 +1355,7 @@ class Blocking(ControllerTest):
 
         def hangs(*args, **kwargs):
             asked.append(1)
-            raise sdn_controller.requests.Timeout
+            raise detection.requests.Timeout
         self.controller.ai_session = SimpleNamespace(post=hangs)
         switches = [self.connect(FakeSwitch(n)) for n in range(1, 8)]
         for switch in switches:
@@ -1348,7 +1373,7 @@ class Blocking(ControllerTest):
         self.answer(self.switch, *flows)
         self.assertEqual((self.ai_requests, len(self.rates)), (3, 1200))
         self.sent_events()
-        self.assertEqual(len(self.reports[0]["measurements"]), sdn_controller.CHARTED_FLOWS)
+        self.assertEqual(len(self.reports[0]["measurements"]), limits.CHARTED_FLOWS)
 
     def test_monitor_mode_reports_but_blocks_nothing(self):
         self.start(MITIGATION="monitor")
@@ -1558,7 +1583,7 @@ class Reporting(ControllerTest):
             self.packet_in(switch, src=4)
             self.answer(switch, flow(10, 1))
             self.disconnect(switch)
-        self.at(sdn_controller.FORGET_SWITCH_SECONDS + 1)
+        self.at(limits.FORGET_SWITCH_SECONDS + 1)
         self.packet_in(self.switch, src=4)
         for notes in ("connected", "measured", "flow_stats", "mac_to_port", "known_addresses"):
             self.assertLessEqual(set(getattr(self.controller, notes)), {1}, notes)
@@ -1589,6 +1614,7 @@ class Reporting(ControllerTest):
         report = self.reports[-1]
         self.assertEqual({(e["kind"], e["block"]) for e in report["events"]}, {
             ("flood", "installed"), ("reply", "installed"), ("forged", "installed"), ("overload", "limited"), ("new_hosts", "limited")})
+        report["controller"] |= {"memory_mb": 60.5, "uptime": 3, "packets_per_second": 12.5}  # Different in every run
         for n, event in enumerate(report["events"]):
             event["event_id"] = f"{n:032x}"
         path = os.path.join(os.path.dirname(__file__), "example-report.json")
@@ -1609,7 +1635,7 @@ class Reporting(ControllerTest):
         self.controller.report_session = SimpleNamespace(post=report)
         for _ in range(2):
             self.sent_events()
-        self.assertEqual(([e["kind"] for e in stored], self.controller.unsent), (["new_hosts"], {}))
+        self.assertEqual(([e["kind"] for e in stored], len(self.controller.unsent)), (["new_hosts"], 0))
 
     def test_one_refused_incident_does_not_take_others_with_it(self):
         events = [self.controller._event("flood", n, reason=str(n)) for n in range(6)]
@@ -1627,7 +1653,7 @@ class Reporting(ControllerTest):
         for _ in range(12):
             self.sent_events()
         self.assertEqual(sorted(stored), ["0", "1", "2", "4", "5"])
-        self.assertEqual(self.controller.unsent, {})
+        self.assertEqual(len(self.controller.unsent), 0)
         self.assertGreater(self.controller.events_per_report, 1)
 
     def test_the_newest_incidents_are_sent_first_and_not_too_many_at_once(self):
@@ -1656,11 +1682,11 @@ class Reporting(ControllerTest):
         self.report_status = 200
         (event,) = self.sent_events()
         self.assertEqual(event["block"], "installed", "the latest state is sent, under the same ID")
-        self.assertEqual(self.controller.unsent, {})
+        self.assertEqual(len(self.controller.unsent), 0)
 
     def test_waiting_incidents_cannot_fill_the_memory(self):
         self.report_status = 502
-        with mock.patch.object(sdn_controller, "MAX_UNSENT_EVENTS", 5), mock.patch.object(sdn_controller.hub, "sleep"):
+        with mock.patch.object(event_store, "MAX_IN_MEMORY", 5):
             for n in range(20):
                 self.controller._report(self.controller._event("flood", n, reason="x"))
             self.sent_events()
@@ -1668,15 +1694,17 @@ class Reporting(ControllerTest):
 
     def test_silence_is_reported_with_the_age_of_the_last_measurement(self):
         with mock.patch.object(sdn_controller.time, "monotonic", return_value=1000.0) as now, \
-                mock.patch.object(sdn_controller, "HEARTBEAT_SECONDS", 0.01):
+                mock.patch.object(reporting, "HEARTBEAT_SECONDS", 0.01):
             self.connect(FakeSwitch(2))
             now.return_value += 7
             self.answer(self.switch, flow(100, 1))
             self.reports.clear()
+            self.controller._store_reports()
             self.controller._send_reports()  # the measurement
             self.controller._send_reports()  # nothing new
         self.assertEqual(self.reports[-1]["measurements"], [])
-        self.assertEqual(self.reports[-1]["controller"], {
+        health = self.reports[-1]["controller"]
+        self.assertEqual({key: health[key] for key in ("switches", "oldest_measurement", "ai_works", "mitigation")}, {
             "switches": 2, "oldest_measurement": 7, "ai_works": True, "mitigation": "block"})
 
 

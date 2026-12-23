@@ -13,6 +13,12 @@ const ALERT_SECONDS = 10;
 // How long the controller blocks an attack (BLOCK_SECONDS in sdn_controller.py)
 const BLOCK_SECONDS = 60;
 
+// The rule is on the switch. "dropping": and it has something to drop.
+const isBlocked = ({ block }) => block === 'installed' || block === 'dropping';
+
+// Everything that the controller tells about itself, except what has a place of its own
+const healthOf = ({ switches, mitigation, ai_works: aiWorks, ...rest }) => rest;
+
 // clock: milliseconds from any starting point. Not the time of day, because that can be changed.
 function createLiveState(emit, clock = () => performance.now()) {
     let controller = null;
@@ -32,7 +38,9 @@ function createLiveState(emit, clock = () => performance.now()) {
             state: state(),
             switches: controller?.switches ?? 0,
             mitigation: controller?.mitigation ?? null,
-            active_blocks: [...attacks.values()].filter((a) => a.shown.block === 'installed').length,
+            active_blocks: [...attacks.values()].filter((a) => isBlocked(a.shown)).length,
+            // Memory, waiting incidents and so on. Old values would look like present ones.
+            health: controller && secondsSince(lastReport) <= SILENCE_SECONDS ? healthOf(controller) : null,
         };
     }
 
@@ -40,7 +48,7 @@ function createLiveState(emit, clock = () => performance.now()) {
     function currentAttacks() {
         return [...attacks.values()]
             .filter((a) => secondsSince(a.lastSeen) <= ALERT_SECONDS)
-            .sort((a, b) => (a.shown.block === 'installed') - (b.shown.block === 'installed') || b.first - a.first)
+            .sort((a, b) => isBlocked(a.shown) - isBlocked(b.shown) || b.first - a.first)
             .map((a) => a.shown);
     }
 
@@ -78,6 +86,7 @@ function createLiveState(emit, clock = () => performance.now()) {
                         target_ip: event.dst_ip ?? null,
                         decision_time: formatMs(event.decision_ms),
                         block: event.block,
+                        dropped_packets: event.dropped_packets ?? null,
                         stored,
                     },
                 });

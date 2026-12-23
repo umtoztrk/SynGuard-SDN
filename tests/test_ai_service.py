@@ -13,7 +13,7 @@ from pydantic import ValidationError
 import requests
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-sys.path.insert(0, ROOT)
+sys.path[:0] = [ROOT, os.path.dirname(os.path.abspath(__file__))]
 os.chdir(ROOT)  # the service loads its model from the current directory
 TEST_KEY = "c" * 48
 KEYS = {"SERVICE_API_KEY": "s" * 48, "CONTROLLER_API_KEY": TEST_KEY}
@@ -31,10 +31,10 @@ def flow(packets_per_second, packet_size, src_ip="10.0.0.4", flow_id="test"):
     }}
 
 
-def call(app, path, body, keys=(TEST_KEY,)):
+def call(app, path, body, keys=(TEST_KEY,), method="POST"):
     """Exercises FastAPI's actual middleware stack without opening a port."""
     async def run():
-        scope = {"type": "http", "asgi": {"spec_version": "2.4"}, "method": "POST", "path": path, "query_string": b"",
+        scope = {"type": "http", "asgi": {"spec_version": "2.4"}, "method": method, "path": path, "query_string": b"",
                  "http_version": "1.1", "headers": [(b"content-type", b"application/json")] +
                                                    [(b"x-controller-key", key.encode()) for key in keys]}
         receive = mock.AsyncMock(return_value={"type": "http.request", "body": json.dumps(body).encode()})
@@ -44,6 +44,13 @@ def call(app, path, body, keys=(TEST_KEY,)):
         messages = [c.args[0] for c in send.await_args_list]
         return messages[0]["status"], json.loads(b"".join(m.get("body", b"") for m in messages)), receive.await_count
     return asyncio.run(run())
+
+
+class Health(unittest.TestCase):
+    def test_the_health_check_needs_no_key_and_nothing_else_does_without(self):
+        self.assertEqual(call(service.app, "/health", {}, keys=(), method="GET")[:2], (200, {"status": "ok"}))
+        for method, path in (("POST", "/health"), ("GET", "/health/"), ("GET", "/predict"), ("GET", "/")):
+            self.assertEqual(call(service.app, path, {}, keys=(), method=method)[0], 401, (method, path))
 
 
 class InferenceAuth(unittest.TestCase):
@@ -89,6 +96,16 @@ class Decisions(unittest.TestCase):
         self.assertEqual(model["reason"], "Model")
         self.assertLess(limit["probability"], 0.5)
         self.assertIn("50000", limit["reason"])
+
+    def test_the_model_decides_like_this_rule(self):
+        """The virtual network of the controller tests uses the rule instead of the model. See SG-A1 in ROADMAP.md."""
+        from virtual_network import Network
+        values = np.random.default_rng(1)
+        flows = [(float(rate), float(size)) for rate, size in zip(10 ** values.uniform(0, 5.5, 3000), values.uniform(20, 1600, 3000))]
+        flows += [(float(rate), float(size)) for rate, size in zip(values.uniform(16000, 17000, 500), values.uniform(20, 130, 500))]
+        same = Network.model(None, {"flows": [flow(*f) for f in flows]}, None, None).json()["decisions"]
+        real = [decision for start in range(0, len(flows), 1000) for decision in self.decide(*flows[start:start + 1000])]
+        self.assertEqual([d["action"] for d in real], [d["action"] for d in same])
 
     def test_flows_rated_together_get_the_same_answer_as_alone(self):
         flows = [(rate, size) for rate in (5, 300, 16000, 17000, 60000) for size in (54, 127, 128, 1500)]

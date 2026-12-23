@@ -52,13 +52,14 @@ describe('reports on /api/traffic-log', () => {
         const event = attack({ switches: ['3', '12'] });
         const now = Date.now();
         assert.equal((await server.report({ events: [event] })).status, 200);
-        const { id, user_id: userId_, timestamp, ...row } = (await incidents('', userToken))[0];
+        const { id, user_id: userId_, timestamp, updated_at: updated, ...row } = (await incidents('', userToken))[0];
         assert.deepEqual(row, {
             event_id: event.event_id, attack_type: 'DDoS L4 Flood',
             severity: 'CRITICAL', source_ip: '10.0.0.4', source_mac: '00:00:00:00:00:04', target_ip: '10.0.0.2',
             detection_time: '5.1 ms', probability: 97, reason: 'Model', packets_per_second: 45000, switches: '3, 12', block: 'pending',
+            dropped_packets: null, dropped_bytes: null,
         });
-        assert.ok(id > 0 && userId_ === null && Math.abs(Date.parse(timestamp) - now) < 2000);
+        assert.ok(id > 0 && userId_ === null && Math.abs(Date.parse(timestamp) - now) < 2000 && Math.abs(Date.parse(updated) - now) < 2000);
     });
 
     test('the same event sent again updates its row instead of adding one', async () => {
@@ -72,14 +73,37 @@ describe('reports on /api/traffic-log', () => {
         assert.deepEqual([rows[0].block, rows[0].switches, rows[0].packets_per_second], ['installed', '1, 2', 90000]);
     });
 
+    test('a report that arrives late does not replace a newer one', async () => {
+        const event = attack();
+        const states = [];
+        for (const [revision, block, packets] of [[1, 'pending', null], [4, 'dropping', 900], [2, 'installed', 0], [4, 'dropping', 900], [5, 'expired', 1234]]) {
+            const res = await server.report({ events: [{ ...event, revision, block, dropped_packets: packets, dropped_bytes: packets && packets * 60 }] });
+            assert.equal(res.status, 200, 'or the controller would send it for ever');
+            const [row] = await incidents();
+            states.push([row.block, row.dropped_packets]);
+        }
+        assert.deepEqual(states, [['pending', null], ['dropping', 900], ['dropping', 900], ['dropping', 900], ['expired', 1234]]);
+        assert.equal((await incidents())[0].dropped_bytes, 1234 * 60);
+    });
+
+    test('a block of which nothing is heard any more is not shown as working', async () => {
+        const events = ['dropping', 'installed', 'pending', 'expired', 'failed', 'limited'].map((block) => attack({ block }));
+        await server.report({ events });
+        const shown = async () => Object.fromEntries((await incidents()).slice(0, events.length).map((row) => [row.event_id, row.block]));
+        assert.deepEqual(Object.values(await shown()).sort(), ['dropping', 'expired', 'failed', 'installed', 'limited', 'pending']);
+        await server.sql(`UPDATE incidents SET updated_at = '2026-01-01T00:00:00.000Z' WHERE event_id IN (${events.map((e) => `'${e.event_id}'`).join(',')})`);
+        const later = await shown();
+        assert.deepEqual(events.map((e) => later[e.event_id]), ['unknown', 'unknown', 'unknown', 'expired', 'failed', 'limited']);
+    });
+
     test('no source address is exempt, not even the one of the lab server', async () => {
-        const kinds = ['flood', 'reply', 'echo', 'distributed', 'forged', 'new_hosts', 'overload'];
+        const kinds = ['flood', 'reply', 'echo', 'distributed', 'forged', 'port', 'new_hosts', 'overload'];
         // All at the same moment, so that the order of the report decides
         const events = kinds.map((kind) => attack({ kind, src_ip: '10.0.0.2', block: kind === 'overload' ? 'limited' : 'installed' }));
         assert.equal((await server.report({ events })).status, 200);
-        const rows = (await incidents()).slice(0, 7).reverse();
+        const rows = (await incidents()).slice(0, kinds.length).reverse();
         assert.deepEqual(rows.map((r) => [r.event_id, r.source_ip]), events.map((e) => [e.event_id, '10.0.0.2']));
-        assert.deepEqual(rows.map((r) => r.severity), ['CRITICAL', 'INFO', 'INFO', 'CRITICAL', 'CRITICAL', 'CRITICAL', 'CRITICAL']);
+        assert.deepEqual(rows.map((r) => r.severity), ['CRITICAL', 'INFO', 'INFO', 'CRITICAL', 'CRITICAL', 'CRITICAL', 'CRITICAL', 'CRITICAL']);
         assert.equal(rows.at(-1).block, 'limited');
     });
 

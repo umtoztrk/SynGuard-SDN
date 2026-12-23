@@ -39,7 +39,12 @@ const isOneOf = (...values) => (value) => values.includes(value);
 const isList = (max, check) => (value) => Array.isArray(value) && value.length <= max && value.every(check);
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 
-// What a report of the controller may contain (see as_report and _chart in sdn_controller.py)
+const isPlainText = (max) => (value) => typeof value === 'string' && value.length <= max && /^[\x20-\x7e]+$/.test(value);
+// An object in which every listed value must be right
+const isRecord = (rules) => (value) => isObject(value) && Object.keys(rules).every((key) => rules[key](value[key]));
+
+// What a report of the controller may contain (see as_report, _health and _chart in sdn_controller.py).
+// "optional" is also for older controllers, which do not send these values.
 const MEASUREMENT = {
     switch: isSwitch,
     src_ip: isIp,
@@ -50,8 +55,9 @@ const MEASUREMENT = {
 };
 const EVENT = {
     event_id: (value) => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value),
-    kind: isOneOf('flood', 'distributed', 'forged', 'new_hosts', 'overload', 'reply', 'echo'),
-    reason: (value) => typeof value === 'string' && /^[\x20-\x7e]{1,200}$/.test(value),
+    kind: isOneOf('flood', 'distributed', 'forged', 'port', 'new_hosts', 'overload', 'reply', 'echo'),
+    revision: optional(isNumber(1e12)),
+    reason: isPlainText(200),
     age: isNumber(1e9),
     seen_ago: isNumber(1e9),
     src_mac: optional((value) => typeof value === 'string' && /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(value)),
@@ -60,7 +66,9 @@ const EVENT = {
     packets_per_second: optional(isNumber(1e12)),
     probability: optional(isNumber(1)),
     decision_ms: optional(isNumber(1e9)),
-    block: isOneOf('pending', 'installed', 'failed', 'monitor', 'limited', 'none'),
+    dropped_packets: optional(isNumber(1e18)),
+    dropped_bytes: optional(isNumber(1e18)),
+    block: isOneOf('pending', 'installed', 'dropping', 'expired', 'failed', 'missing', 'monitor', 'limited', 'none'),
     switches: isList(1000, isSwitch),
 };
 const CONTROLLER = {
@@ -68,6 +76,16 @@ const CONTROLLER = {
     oldest_measurement: isNumber(1e9),
     ai_works: isOneOf(true, false),
     mitigation: isOneOf('block', 'monitor'),
+    uptime: optional(isNumber(1e10)),
+    memory_mb: optional(isNumber(1e9)),
+    packets_per_second: optional(isNumber(1e9)),
+    queue: optional(isRecord({ waiting: isNumber(1e9), lost: isNumber(1e12), refused: isNumber(1e12), on_disk: isOneOf(true, false) })),
+    blocks: optional(isRecord({ installed: isNumber(1e6), dropping: isNumber(1e6) })),
+    rules: optional(isNumber(1e9)),
+    max_rules: optional(isNumber(1e9)),
+    ipv6: optional(isOneOf('forward', 'limit', 'drop')),
+    policy: optional(isPlainText(255)),
+    problems: optional(isList(10, isPlainText(200))),
 };
 
 function checkReport({ measurements, events, controller }) {
