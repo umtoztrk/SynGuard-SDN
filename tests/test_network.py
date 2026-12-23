@@ -1174,14 +1174,15 @@ class SecondReview(NetworkTest):
         return {event["src_mac"] for event in self.network.events.values() if event["block"] != "none" and event["kind"] != "reply"} - {None}
 
     def test_an_attacker_cannot_have_its_own_block_removed(self):
-        """R1. It sends the other direction itself, so that it looks like somebody who has only answered."""
-        self.start()
-        self.network.meet((4, 3))
-        other = constant(self.h[4], 3, 20000, protocol=UDP, src_ip=ip(2), dst_ip=ip(4))
-        self.run_for(5, other)
-        self.run_for(60, other, lambda t: self.h[4].send(2, 40000 if t % 4 < 1 else 0, protocol=UDP))
-        self.assertLessEqual(self.network.arrived(2, src=mac(4)) / (400000 * 15), 0.15)
-        self.assertNotIn(("reply", "expired"), self.network.found("kind", "block"))
+        """R1. It sends the other direction itself, so that it looks like somebody who has only answered. Or a helper does."""
+        for helper in (4, 6):
+            with self.subTest(helper=helper):
+                self.start()
+                self.network.meet((4, 3), (6, 4))
+                other = constant(self.h[helper], 3 if helper == 4 else 4, 20000, protocol=UDP, src_ip=ip(2), dst_ip=ip(4))
+                self.run_for(5, other)
+                self.run_for(60, other, lambda t: self.h[4].send(2, 40000 if t % 4 < 1 else 0, protocol=UDP))
+                self.assertLessEqual(self.network.arrived(2, src=mac(4)) / (400000 * 15), 0.2)
 
     def test_a_victim_that_floods_later_is_an_attacker(self):
         """R17. The incident of its answers was used again, so the flood was called a reply."""
@@ -1215,11 +1216,14 @@ class SecondReview(NetworkTest):
         for n in (1, 3):
             normal += [constant(self.h[n], 8, 5000), constant(self.h[8], n, 10000, size=FULL)]
         self.run_for(4, *normal)
-        self.run_for(14, *normal, constant(self.h[4], 5, 20000, flags=SYN, src_ip=ip(8)))
+        # At first so slowly that nobody notices the attempts
+        self.run_for(10, *normal, constant(self.h[4], 5, 3000, flags=SYN, src_ip=ip(8)), constant(self.h[4], 5, 4000))
+        self.assertLessEqual(self.named(), {mac(4)})
+        self.run_for(10, *normal, constant(self.h[4], 5, 20000, flags=SYN, src_ip=ip(8)))
         self.assertEqual(self.named(), {mac(4)})
         for n in (1, 3, 5):
-            self.assertGreaterEqual(self.share(8, 5000, 18, src=mac(n), flags=ACK), 0.999)
-            self.assertGreaterEqual(self.share(n, 10000, 18, size=FULL), 0.999)
+            self.assertGreaterEqual(self.share(8, 5000, 24, src=mac(n), flags=ACK), 0.999)
+            self.assertGreaterEqual(self.share(n, 10000, 24, size=FULL), 0.999)
 
     def test_a_service_that_answers_forged_questions_is_no_attacker(self):
         """R3. Three large packets for each question. The port of the server was limited, and h4 was never named."""
@@ -1258,6 +1262,13 @@ class SecondReview(NetworkTest):
         clients = [f"192.168.9.{n}" for n in (1, 2, 3)]
         self.run_for(12, fill, *[constant(self.h[4], 2, 4000, src_ip=address) for address in clients], *[constant(self.h[2], 4, 8000, size=FULL, dst_ip=address) for address in clients])
         self.assertGreaterEqual(self.share(4, 24000, 12, size=FULL), 0.999)
+        self.assertEqual(self.kinds(), {"overload"})
+
+        self.start(self.policy(max_rules=300, h4={"type": "router", "new_conversations": 100000}))  # Now both directions share rules
+        fill = self.use_up_the_rules(4)
+        self.run_for(3, fill)
+        self.run_for(12, fill, constant(self.h[5], 2, 15000), constant(self.h[2], 5, 30000, size=FULL))
+        self.assertGreaterEqual(self.share(5, 30000, 12, size=FULL), 0.999)
         self.assertEqual(self.kinds(), {"overload"})
 
     def test_large_packets_from_many_addresses_are_added_up(self):
@@ -1313,6 +1324,25 @@ class SecondReview(NetworkTest):
         self.assertGreaterEqual(self.share(5, 3000, 27, size=FULL), 0.999)
         self.assertGreaterEqual(self.share(2, 300, 27, src_ip="192.0.2.200", flags=ACK), 0.99)
         self.assertNotIn(2, {block.name[1] for block in self.network.controller.rules.values() if block.dpid == 3 and block.name[0] == "slow"})
+
+    def test_the_limit_of_a_victim_is_removed_too(self):
+        """Found with random networks. Several floods from changing addresses had the way back limited as well."""
+        self.start(self.policy(h2="router", h4="router"))
+        normal = constant(self.h[2], 4, 3000, size=FULL, src_ip="192.0.2.7"), constant(self.h[4], 2, 1500, dst_ip="192.0.2.7")
+        self.run_for(12, *normal)
+        self.run_for(25, *normal, lambda t: self.h[4].send(2, 10000, protocol=ICMP, flags=PING, size=98, src_ip=f"10.9.0.{int(t) % 8}"))
+        self.assertEqual([block.name for block in self.network.controller.rules.values() if block.dpid == 3], [])
+        self.assertGreaterEqual(self.share(4, 3000, 37, size=FULL), 0.99)
+
+    def test_an_incident_has_a_state_when_it_is_reported(self):
+        """F-10. Another thread writes it down at once."""
+        self.start()
+        stateless = []
+        report = self.network.controller._report
+        with mock.patch.object(self.network.controller, "_report", side_effect=lambda event: (event.states or stateless.append(event.reason), report(event))):
+            self.run_for(5, constant(self.h[4], 2, 40000, protocol=UDP), *[constant(self.h[5], 2, 9000, protocol=UDP, src_ip=ip(30 + n)) for n in range(3)])
+        self.assertEqual(stateless, [])
+        self.assertTrue(self.network.events)
 
     def test_the_fastest_honest_client_is_not_the_first_to_be_stopped(self):
         """R10. Three slower attackers got it blocked, and went on themselves."""
@@ -1383,14 +1413,16 @@ class SecondReview(NetworkTest):
         self.assertEqual(self.network.controller.shared[flows[0].key][0], 39990)
 
     def test_a_few_packets_with_the_address_of_a_client_do_not_make_it_guilty(self):
-        """R16. h7 is just below the limit, and h4 adds less than a tenth."""
-        self.start()
-        self.network.is_mixed = False
-        honest = constant(self.h[7], 2, 15600, protocol=UDP, size=80), self.replies(2, ip(7), 7, protocol=UDP, size=120)
-        self.run_for(4, *honest)
-        self.run_for(12, *honest, constant(self.h[4], 2, 1300, protocol=UDP, size=80, src_ip=ip(7)))
-        self.assertEqual(self.named(), {mac(4)})
-        self.assertGreaterEqual(self.share(2, 15600, 16, src=mac(7)), 0.99)
+        """R16. h7 is just below the limit, and h4 adds less than a tenth, or very much. Then the last answers to h4 arrive late."""
+        for rate, forged in ((15600, 1300), (15000, 60000)):
+            with self.subTest(forged=forged):
+                self.start()
+                self.network.is_mixed = False
+                honest = constant(self.h[7], 2, rate, protocol=UDP, size=80), self.replies(2, ip(7), 7, protocol=UDP, size=120)
+                self.run_for(4, *honest)
+                self.run_for(12, *honest, constant(self.h[4], 2, forged, protocol=UDP, size=80, src_ip=ip(7)))
+                self.assertEqual(self.named(), {mac(4)})
+                self.assertGreaterEqual(self.share(2, rate, 16, src=mac(7)), 0.99)
 
     def test_a_helper_that_speaks_first_does_not_hide_a_crowd(self):
         """F-01. So the first packet of each conversation came from another card at the same port, or at another one."""

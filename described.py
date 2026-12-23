@@ -161,7 +161,8 @@ class DescribedPorts:
             if name not in self.exact_flags:
                 self._count_exactly(name)
                 return self.clock - self.exact_since.get(name, (0,))[0] < LOAD_SECONDS
-            refuses, when = min(1, self.exact_flags[name][1] / answer.rate), self.exact_flags[name][2]
+            _, refusals, when, total = self.exact_flags[name]
+            refuses = min(1, refusals / max(total, 1))
         else:
             refuses, when = self._shares(receiver[0], replace(answer, port=receiver[1]))[1], self.flags[receiver][-1]
         # Who opens many connections itself also refuses the answers to them. That says nothing about this transfer.
@@ -219,7 +220,7 @@ class DescribedPorts:
         is_opening = opens >= 0.5
         answer = self._answer(seen, flow)
         forged = caused - (answer.rate if answer else 0)  # Questions of somebody who uses the address of the receiver
-        is_answer = self.clock - self.was_caused.get(flow.key, (-LOAD_SECONDS,))[0] < LOAD_SECONDS
+        is_answer = self._can_be_an_answer(flow)
         if not (is_opening and is_alone) and is_answer and (forged >= max(caused / 2, flow.rate * ANSWERED_SHARE) or self._strangers(flow.key) >= flow.rate / 2):
             return "victim"
         # The last answers to a flood are measured when the flood has been stopped already, so they seem to have no cause
@@ -231,8 +232,13 @@ class DescribedPorts:
         return "starter" if refuses < 0.5 and is_first else "unclear"
 
     # A victim can be measured before the flood that it answers, on another switch. It gets a little time, but not often:
-    # an attacker can try to look like a victim.
+    # an attacker can try to look like a victim. Whoever gets nothing at all from its target does not answer it.
+    def _can_be_an_answer(self, flow):
+        return self.clock - self.was_caused.get(flow.key, (-LOAD_SECONDS,))[0] < LOAD_SECONDS
+
     def _gets_time(self, dpid, flow):
+        if not self._can_be_an_answer(flow):
+            return False
         name = (dpid, self._sender(dpid, flow), self._target(flow))  # Not the addresses, because an attacker can change them
         starts, last = self.patience.get(name, ([], 0))
         if self.clock - last > LOAD_SECONDS:

@@ -22,14 +22,23 @@ real rule tables: in the emulator of the tests, or in the Mininet lab.
 
 | ID | Severity | Risk | Stage | State |
 | --- | --- | --- | --- | --- |
-| SG-H1 | High | A flood that changes its MAC address or target IP address faster than it is measured gets through (O3 F1, G1 F-05.1, G2 F-02) | 2 | Open |
-| SG-H2 | High | The detection is one threshold: up to 49,500 small packets/s from one host with three addresses, and floods of larger packets below 50,000/s, are not noticed (O3 F2, O2 F2, G1 F-05.2) | 2 (rules), 3 (model) | Open |
-| SG-H3 | High | Many forged network cards, each slower than an honest client, get the client blocked (O2 F3) | 2 | Open |
-| SG-H4 | High | A flood below 50,000/s can hide behind a fast download from the same server (G2 F-03) | 2 | Open |
-| SG-M1 | Medium | A host that copies the MAC and IP address of another one gets the owner blocked for 60 s (O2 F5, O3 F6, G1 F-02.1) | 2 | Open |
-| SG-M2 | Medium | Normal transfers above about 600 Mbit/s are blocked (O1 M2, O2 F9, O3 F11) | 2 | Open |
-| SG-M3 | Medium | The number of rules on a switch and the size of the archives have no limit (O1 M3, O2 F16, O3 F8 and F14) | 2 | Open |
+| SG-H1 | High | A flood that changes its MAC address or target IP address faster than it is measured gets through (O3 F1, G1 F-05.1, G2 F-02) | 2 | Closed at described ports. Open at undescribed ones |
+| SG-H2 | High | The detection is one threshold: up to 49,500 small packets/s from one host with three addresses, and floods of larger packets below 50,000/s, are not noticed (O3 F2, O2 F2, G1 F-05.2) | 2 (rules), 3 (model) | Partly solved: sums, connection attempts and unanswered packets have limits. Slower floods stay for stage 3 |
+| SG-H3 | High | Many forged network cards, each slower than an honest client, get the client blocked (O2 F3) | 2 | Closed at described ports. Open at undescribed ones |
+| SG-H4 | High | A flood below 50,000/s can hide behind a fast download from the same server (G2 F-03) | 2 | Closed for connection attempts, UDP and packets that the server refuses. Small packets inside the real connection can still hide |
+| SG-M1 | Medium | A host that copies the MAC and IP address of another one gets the owner blocked for 60 s (O2 F5, O3 F6, G1 F-02.1) | 2 | Closed at described ports. Open at undescribed ones |
+| SG-M2 | Medium | Normal transfers above about 600 Mbit/s are blocked (O1 M2, O2 F9, O3 F11) | 2 | Closed for TCP. UDP above 50,000/s needs an entry in the policy |
+| SG-M3 | Medium | The number of rules on a switch and the size of the archives have no limit (O1 M3, O2 F16, O3 F8 and F14) | 2 | Closed |
 | SG-A1 | High | The model decides like one threshold: below 128 bytes and above 16,529 packets/s, in 400,000 of 400,000 random cases (O2 F8, O3 F12, G2 F-08) | **3, first item** | Recorded, no training in stage 2 |
+
+New risks that were found during stage 2 and are not fully solved. The limits are in the README.
+
+| ID | Severity | Risk | Stage |
+| --- | --- | --- | --- |
+| SG-N1 | Medium | Two cooperating hosts at described ports can send up to 50,000 large packets/s to one target, because one confirms the packets of the other (Opus R8) | 3 |
+| SG-N2 | Medium | A flood from behind a router that changes its address every second arrives for up to six seconds before the way to the target is limited | 3 |
+| SG-N3 | Medium | The controller handles about 400 new conversations per second in the lab. Above that, new connections behind the busiest port have to wait | 4d |
+| SG-N4 | Low | At shared ports without a list of cards, nobody can tell which of two users of the same card is the owner (Gemini F-02) | not planned, `macs` solves it |
 
 Acceptance criteria:
 

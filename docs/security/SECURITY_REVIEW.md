@@ -418,6 +418,28 @@ Version b349ab3. Opus reported 26 findings and Gemini 14.
 | Medium | G (F-07, F-10) | Meter numbers could collide. Without the action NORMAL, devices could not move in monitor mode. | Both fixed. |
 | Low | O (S2-20 to S2-25), G (F-11, F-12, F-14) | No meters, no AI service, counts after a disk problem, blocks of lost switches, fast IPv6 downloads, a list that only grew, deleted card rules, packets with two VLAN tags. | All fixed. Two VLAN tags are not supported, which is in the README. |
 
+### Second round
+
+Version c7abd89. Opus reported 20 findings (R1 to R20) and Gemini 19 (F-01 to F-19). Opus also wrote a search with random
+networks. The author's own tests, made while checking these findings, showed that R2 was worse than described: one
+host with a download could get another one blocked that uploads to the same server.
+
+| Severity | Found by | Problem | Fix |
+| --- | --- | --- | --- |
+| High | Opus R1 | An attacker sent the opposite direction itself. So it looked like a victim, and its block was removed again and again. | A block is removed at most once a minute, and never because of packets from the same port. |
+| High | Opus R2, Gemini F-05, author | Refusals (RST) are counted for a whole port. They were charged to others, or hidden among others. | A counter for one conversation before anybody is blamed. |
+| High | Opus R3 | A service that sends several packets for each forged question got its own port limited. | Only a sender that was the first and gets nothing back is certain. Everybody else is only blocked towards one host. The sender of the questions is found and blocked. |
+| High | Opus R4, R5 | If many conversations share one rule, large packets had no limit, and normal downloads looked unanswered. | Shared rules count as answers, and unanswered packets through them have the same limits. |
+| High | Opus R6, R7, Gemini F-06 | Large packets from many addresses, to groups, to many targets behind a router and over many protocols were not added up. | They are. |
+| High | Gemini F-01, F-02, F-03 | The first packet of a helper hid a crowd. The last access point could take a phone back for 20 minutes. One forged packet took the rights of a service client. | Another card at the same port counts as the same sender. The old place loses its right after a minute. Rights depend on who has used an address first, and routers are trusted. |
+| High | Gemini F-04 | In monitor mode, a switch without the action NORMAL sent packets to everybody, or lost the first ones. | The cookie of the rule tells whether the switch has forwarded a packet. |
+| Medium | Opus R8, R9, R10 | Two hosts together, the last answers of a server, and fast honest clients among slower attackers were judged wrongly. | Strangers are looked at first, answers are remembered for some seconds, and the port whose rate has grown the most is stopped first. |
+| Medium | Opus R11, R12, R13 | Video for many viewers, servers with two network cards, and receivers whose switch is away were blocked. | Asked traffic is no flood. Ports can name a common device. The own switch counts if the other one cannot. |
+| Medium | Opus R14, R15 | Interrupting the link hid a flood. The effort grew with the square of the cards. | The rules of the unplugged host keep their counters. Sums per place. |
+| Medium | Gemini F-07 to F-12 | Exceptions ended before their block. Released victims stayed on the live page. Without meters, known users were cut off. Incidents were stored before they had a state. Groups filled the table. Connection attempts passed as an echo. | All fixed. |
+| Low | Opus R16 to R20, Gemini F-14 to F-19 | Limits that normal traffic renewed, replaced devices, the queue file after a problem, wrong states after a restart, documents, gaps in the tests. | All fixed. |
+| - | Gemini F-13 | The model is one threshold. | Known (SG-A1), first item of stage 3. |
+
 ## False positives and accepted results
 
 | Tool | Result | Assessment |

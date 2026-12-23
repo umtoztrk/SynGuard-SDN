@@ -273,12 +273,12 @@ class Detection(DescribedPorts, UnknownPorts):
         if not flags or flow.key[4] != 6:
             return 0, 0
         name = (dpid, flow.port, *flow.key[2:4])
-        syn, rst, when, _ = self.exact_flags.get(name, (0, 0, None, 0))
+        syn, rst, when, total = self.exact_flags.get(name, (0, 0, None, 0))
         if when is None or self.clock - when > seconds:
             if flow.rate >= MIN_RATE_FOR_COUNTERS and max(flags) >= MIN_UNCLEAR_FLAGS:
                 self._count_exactly(name)
-            syn, rst = flags if at_most else (0, 0)
-        return min(1, syn / flow.rate), min(1, rst / flow.rate)
+            (syn, rst), total = flags if at_most else (0, 0), flow.rate
+        return min(1, syn / max(total, 1)), min(1, rst / max(total, 1))
 
     def _count_exactly(self, name):
         dpid, now = name[0], time.monotonic()
