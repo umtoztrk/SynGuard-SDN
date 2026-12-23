@@ -118,7 +118,7 @@ class DescribedPorts:
     # it only has to come from the same port, or also from a router.
     def _answer(self, seen, flow):
         if flow.id not in seen.answers:
-            parts = [part for part in seen.towards(flow) if part.key[0] == flow.key[1] or self._is_same_place(part.key[0], flow.key[1])]
+            parts = [part for part in seen.towards(flow) if part.key[0] == flow.key[1] or self._is_same_port(part.key[0], flow.key[1])]
             rate = sum(part.rate for part in parts)
             seen.answers[flow.id] = replace(parts[0], rate=rate, size=sum(part.rate * part.size for part in parts) / rate) if parts else None
         return seen.answers[flow.id]
@@ -132,6 +132,11 @@ class DescribedPorts:
 
     def _is_same_place(self, mac, other):
         return self._place(mac) == self._place(other)
+
+    # Two network cards at a shared port can be one server with two cards. So one may answer what the other one gets, but each
+    # is judged alone.
+    def _is_same_port(self, mac, other):
+        return self._is_same_place(mac, other) or self.homes.get(mac, ()) == self.homes.get(other)
 
     # The network card that an IP address belongs to: the first one that has used it as its own first address. A sender can
     # write any address into its packets, and even make others send their answers to it. None if nobody knows, for example
@@ -226,7 +231,7 @@ class DescribedPorts:
     def _find_role(self, seen, flow):
         caused, opener = seen.caused(flow), self._opener(flow)
         # Another card at its port is most likely the same sender
-        is_first = opener is not None and (self._is_same_place(opener, flow.key[0]) or self.homes.get(opener) == self.homes.get(flow.key[0], ()))
+        is_first = opener is not None and self._is_same_port(opener, flow.key[0])
         if caused >= flow.rate * ANSWERED_SHARE:
             self.was_caused[flow.key] = (self.clock,)
         # Nobody answers by opening connections. If nobody else uses this port, the counter of the port is enough.
@@ -238,7 +243,9 @@ class DescribedPorts:
         is_answer = self._can_be_an_answer(flow)
         # A service can send several large packets for each question, but not many small ones
         enough = flow.rate * (0.5 if flow.is_small else ANSWERED_SHARE)
-        if not (is_opening and is_alone) and is_answer and (forged >= max(caused / 2, enough) or self._strangers(flow.key) >= flow.rate / 2):
+        # Or it refuses the real answers to somebody who uses its address, at most one for each of them
+        is_refusing = flow.is_small and caused >= enough and self._strangers(flow.key) >= flow.rate / 2
+        if not (is_opening and is_alone) and is_answer and (forged >= max(caused / 2, enough) or is_refusing):
             return "victim"
         # The last answers to a flood are measured when the flood has been stopped already, so they seem to have no cause
         if is_opening or (is_first or opener is None) and not is_answer:
@@ -282,39 +289,46 @@ class DescribedPorts:
             for flow in flows:
                 src_mac, dst_mac = flow.key[:2]
                 if self.homes.get(dst_mac, (seen.dpid,))[0] == seen.dpid:  # Only the switch of the target sees all of them
-                    # Whoever uses the address of somebody else cannot complain that others use it too
+                    # Whoever uses the address of somebody else cannot complain that others use it too. But an attacker can have
+                    # been the first one with this address. So whoever gets answers is not blamed for refusals, see _refused.
                     is_owner = owner is None or self._is_same_place(owner, src_mac) or self._place(src_mac) == "routers"
-                    self.shared[flow.key] = (*(total[dst_mac] - places[dst_mac, place] if is_owner else 0 for place in (self._place(src_mac), self.homes.get(src_mac))), self.clock)
+                    self.shared[flow.key] = (total[dst_mac] - places[dst_mac, self._place(src_mac)] if is_owner else 0,
+                                             total[dst_mac] - places[dst_mac, self.homes.get(src_mac)] if is_owner or seen.is_served(flow) else 0, self.clock)
 
     # The model does not know floods with content. But the target answers them with small packets, and those are found. So
     # the flows that cause them are suspected. They may have entered at another switch, which then decides with all it sees.
     # Returns True if somebody uses a foreign address for that.
     def _look_for_cause(self, seen, answer):
-        # It only refuses the answers to somebody who uses its address. That one itself gets no answers, so it is no victim.
-        if self._role(seen, answer) == "victim" and self._strangers(answer.key) >= MIN_UNCLEAR_FLAGS:
-            for flow in seen.receivers.get(answer.key[2:], ()):
-                if flow.key[1] == answer.key[1] and not self._is_same_place(flow.key[0], answer.key[0]):
-                    self.suspects[flow.key] = (answer.rate, flow.rate, True, self.clock)
-            return True
+        # It may only refuse the answers to somebody who uses its address. This is only certain if its address is known to belong
+        # to it. What it seems to answer can be forged as well, so that is looked at in any case.
+        owner = self._owner(answer.key[2])
+        is_used = owner and self._is_same_port(owner, answer.key[0]) and self._role(seen, answer) == "victim" and self._strangers(answer.key) >= MIN_UNCLEAR_FLAGS
+        for flow in seen.receivers.get(answer.key[2:], ()) if is_used else ():
+            if flow.key[1] == answer.key[1] and not self._is_same_port(flow.key[0], answer.key[0]) and not seen.is_served(flow):
+                self.suspects[flow.key] = (answer.rate, flow.rate, True, self.clock)
         causes = seen.towards(answer)
         # Neither the owner of the address nor the one who gets the answers. An attacker can be one of them, but not a stranger
         # then: it could have been the first one with this address, or have told others that it is at its network card.
         known = [mac for mac in (self._owner(answer.key[3]), answer.key[1]) if mac]
-        strangers = [flow for flow in causes if not any(self._is_same_place(flow.key[0], mac) for mac in known)]
-        # Nobody has a reason to use the address of somebody else, so already a few packets of a stranger are too many. If
-        # the owner sends too much as well, that is visible as soon as the strangers are stopped.
-        if sum(flow.rate for flow in strangers) >= MIN_UNCLEAR_FLAGS:
+        strangers = [flow for flow in causes if not seen.is_served(flow) and not any(self._is_same_port(flow.key[0], mac) for mac in known)]
+        # Nobody has a reason to use the address of somebody else, so already a few packets of a stranger are too many: half of
+        # what is enough to look like a victim, see _find_role. If the owner sends too much as well, that is visible as soon as
+        # the strangers are stopped.
+        few = min(MIN_UNCLEAR_FLAGS, answer.rate * ANSWERED_SHARE / 2)
+        if sum(flow.rate for flow in strangers) >= few:
             causes, self.was_forged[answer.key] = strangers, (self.clock,)
-        elif self.clock - self.was_forged.get(answer.key, (-self.window,))[0] < self.window:
-            return True  # They have just been stopped, and the last answers to them are still counted
+        elif is_used or self.clock - self.was_forged.get(answer.key, (-self.window,))[0] < self.window:
+            return True  # Or they have just been stopped, and the last answers to them are still counted
         else:
             opens = answer.rate * self._shares(seen.dpid, answer, at_most=True)[0]
             if opens > MIN_SYN_FLOOD or (answer.rate - opens) * MIN_BYTES_PER_CONFIRMATION <= sum(flow.rate * flow.size for flow in causes):
                 return False  # Whoever opens so many connections does not only answer. Or these are the confirmations of a transfer.
+            if answer.is_small and sum(flow.rate for flow in causes) < answer.rate / 2:
+                return False  # Too few, see _find_role
         explained = 0
         for flow in sorted(causes, key=lambda flow: flow.rate, reverse=True):
             # If the strongest ones explain the answers already, nobody else is suspected
-            if flow.rate >= (MIN_UNCLEAR_FLAGS / 10 if causes is strangers else answer.rate / 10) and (causes is strangers or explained < answer.rate / 2):
+            if flow.rate >= (few / 10 if causes is strangers else answer.rate / 10) and (causes is strangers or explained < answer.rate / 2):
                 self.suspects[flow.key] = (answer.rate, flow.rate, causes is strangers, self.clock)
                 explained += flow.rate
         return causes is strangers
@@ -583,10 +597,12 @@ class Floods:
         strongest = sorted((flow for flow in members if flow.rate >= MIN_SHARE_OF_FLOOD * rate or not is_certain), key=lambda flow: flow.rate, reverse=True)
         kind = "distributed" if is_crowd or len(strongest) > 1 else "flood"
         for flow in members:
-            flow.result = "DROP"  # Before anybody looks for known users, because these are none
+            flow.is_part = True  # So it is no known user, see known_users
         if name or is_certain and (not strongest or len(strongest) > MAX_BLOCKS_PER_FLOOD):
             flow = max(members, key=lambda flow: flow.rate)
             if self.slow_down(flow, reason, name or self.controller._slow_names(self.dpid, flow)[-1 if is_crowd else 0], rate):
+                for flow in members:
+                    flow.result = "DROP"
                 return
             strongest = sorted(members, key=lambda flow: flow.rate, reverse=True)  # They have an exception from this limit
         for n, flow in enumerate(strongest[:MAX_UNCERTAIN_BLOCKS]):
@@ -634,7 +650,7 @@ class Floods:
         def is_known(user):
             since = self.controller.arrivals.get((self.dpid, *user.key), (0,))[0]
             names = *self.controller._slow_names(self.dpid, user), self.controller._pair_name(user)
-            return user.port == flow.port and user.result == "ALLOW" and not user.is_wide and name in names \
+            return user.port == flow.port and user.result == "ALLOW" and not user.is_part and not user.is_wide and name in names \
                 and time.monotonic() - since > SOURCE_WINDOW_SECONDS
         return sorted(filter(is_known, self.seen.flows), key=lambda user: user.rate, reverse=True)[:MAX_KNOWN_USERS]
 

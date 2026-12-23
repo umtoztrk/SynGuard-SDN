@@ -288,6 +288,8 @@ class Mitigation:
             self.without.add((dpid, "meters"))
         if refused and refused.meter:
             self.without.add((dpid, "meters"))
+            for key in refused.free:  # They have ended with the first attempt
+                msg.datapath.send_msg(switch_rules.exception(msg.datapath, refused.message["match"]["in_port"], key))
             self._block(msg.datapath, event, refused.message["match"], refused.message["priority"], name=refused.name, free=refused.free)
             self._report(event)
         if event and event.kind == "forged":  # Its packets still arrive, so check them again

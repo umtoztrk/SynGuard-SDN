@@ -11,7 +11,7 @@ from control_channel import MAX_NORMAL_PKTS_PER_S, SMALL_FLOOD_PKTS_PER_S, SMALL
 from described import DescribedPorts
 from guessing import UnknownPorts
 from limits import (
-    AI_PAUSE_SECONDS, AI_URL, BLOCK_SECONDS, CHARTED_FLOWS, FLOWS_PER_REQUEST, LOAD_SECONDS, MAX_EXACT_COUNTERS, MAX_LOAD_SECONDS,
+    AI_PAUSE_SECONDS, AI_URL, ANSWERED_SHARE, BLOCK_SECONDS, CHARTED_FLOWS, FLOWS_PER_REQUEST, LOAD_SECONDS, MAX_EXACT_COUNTERS, MAX_LOAD_SECONDS,
     MAX_REPORTED_RATE, MIN_BYTES_PER_CONFIRMATION, MIN_RATE_FOR_COUNTERS, MIN_UNCLEAR_FLAGS, NOT_COUNTED, OLD_RULE_SECONDS, say)
 import switch_rules
 from switch_rules import COUNT_COOKIE, FORWARD_PRIORITY, IPV4, IPV6, SLOW_PRIORITY, WIDE_PRIORITY
@@ -27,6 +27,7 @@ class Flow:
     port: int = None  # Where its packets arrive at this switch
     result: str = "ALLOW"
     is_history: bool = False  # The rate is the average of a long time, see _measure
+    is_part: bool = False  # Of a flood that consists of several flows. It may be too slow to be blocked itself.
     members: list = None  # The flows that this one stands for, if they are added up
 
     @property
@@ -58,9 +59,9 @@ class Flow:
 
 class Seen:
     """What one switch has shown in one measurement."""
-    # is_same_place: tells whether two network cards are connected to the same port
-    def __init__(self, dpid, flows, is_same_place):
-        self.dpid, self.flows, self.is_same_place = dpid, flows, is_same_place
+    # is_same_port: tells whether two network cards are connected to the same port
+    def __init__(self, dpid, flows, is_same_port):
+        self.dpid, self.flows, self.is_same_port = dpid, flows, is_same_port
         self.by_key = {flow.key: flow for flow in reversed(flows)}  # The fastest one, if somebody copies an identity
         self.receivers = defaultdict(list)  # Per pair of IP addresses and protocol: who sends there, with any network card
         self.between = Counter()  # Per pair of network cards: all packets, for flows that stand for many addresses
@@ -83,11 +84,20 @@ class Seen:
         itself does not count, whatever addresses it writes into that. A gateway with a virtual address gets the packets
         with that address, but sends its own ones with the address of its network card."""
         parts = [*self.receivers.get((flow.key[3], flow.key[2], flow.key[4]), ()), *self.receivers.get((None, None, None), ())]
-        return [part for part in parts if part.port != flow.port and (part.key[1] == flow.key[0] or self.is_same_place(part.key[1], flow.key[0]))
+        return [part for part in parts if part.port != flow.port and (part.key[1] == flow.key[0] or self.is_same_port(part.key[1], flow.key[0]))
                 and (not part.is_wide or part.key[0] == flow.key[1])]  # One rule for all addresses of the other card
 
+    # A host answers an address at one network card. So what somebody sends with this address and gets answered at its own card
+    # does not explain the packets to another card.
     def caused(self, flow):
-        return self.between[flow.key[1], flow.key[0]] if flow.is_wide else sum(part.rate for part in self.towards(flow))
+        if flow.is_wide:
+            return self.between[flow.key[1], flow.key[0]]
+        return sum(part.rate for part in self.towards(flow) if part.key[0] == flow.key[1] or not self.is_served(part))
+
+    def is_served(self, flow):
+        """The target answers this very network card. So it can be the right one, also if somebody else has used its address first."""
+        answer = self.answer(flow)
+        return bool(answer) and answer.rate >= flow.rate * ANSWERED_SHARE
 
 
 class Detection(DescribedPorts, UnknownPorts):
@@ -237,7 +247,7 @@ class Detection(DescribedPorts, UnknownPorts):
         dpid, self.clock = datapath.id, received
         # Fastest first, so that the attack itself is found before its echoes
         flows.sort(key=lambda flow: flow.rate, reverse=True)
-        seen = Seen(dpid, flows, self._is_same_place)
+        seen = Seen(dpid, flows, self._is_same_port)
         limits = {block.name: block for block in list(self.rules.values()) if block.dpid == dpid and block.name[:1] == ("slow",)}
         # What arrives from another switch has been judged where it has entered the network
         described, unknown = [], []
