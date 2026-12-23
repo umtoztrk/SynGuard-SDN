@@ -386,6 +386,38 @@ one at a time, and the tests failed for all of them.
 **Still open:** the accuracy of the model needs independent data (see [Remaining risks](#remaining-risks)). The LSTM
 service was tested without TensorFlow, which is replaced in its tests. Hardware switches were not tested.
 
+## Stage 2
+
+The subject was reliability and correct blocking, see [ROADMAP.md](../../ROADMAP.md#stage-2-reliability). Two models reviewed every version independently of each other: Claude Opus 5.6 (effort "extra
+high", in a session of its own) and Gemini 4 Carbon High (read-only). They got only code, tests and documents, without the Git
+history, models, data, keys, databases and the results of earlier reviews. Each finding was reproduced with own tests before
+it was accepted. O and G in the tables are Opus and Gemini.
+
+### First round
+
+Version b349ab3. Opus reported 26 findings and Gemini 14.
+
+| Severity | Found by | Problem | Fix |
+| --- | --- | --- | --- |
+| Critical | O (S2-01) | If the victim had sent the first packet, for example a ping, its answers counted as the flood. The flood passed, and the victim was blocked. | The decision about described ports is new, see `described.py`: who causes whose packets, who was first (by network card, not by address), and whose address is used by somebody else. If it is not certain, only the way between these two is blocked, and whoever falls silent is released. |
+| High | O (S2-06), G (F-02) | A flood with the address of somebody else got the owner of the address blocked. | A victim is recognised at the switch of the target, where all senders are visible, and never blocked. |
+| High | O (S2-02) | Pulling the cable and a new network card address ended the limit of a port. | The limit matches the port only, in a table of its own. |
+| High | O (S2-03), G (F-04) | Large packets, other protocols, and many targets behind a router were never added up. | They are added up per sender and target. |
+| High | G (F-03), partly O (S2-16) | Floods could hide behind a download. | The refusals of the server and the connection attempts are counted. One way is left, see [remaining risks](#remaining-risks). |
+| High | O (S2-13), G (F-01) | A service of the policy trusted every address, and its server could be blocked. | The limit holds for one sender, whatever addresses it uses, and only for clients with their own address. |
+| High | O (S2-04, S2-05) | Random network cards at a shared port filled the memory, the rules and the archive. | The limit for new cards comes first, at most 20 rules for cards per port, and one rule if the cards are listed. |
+| High | O (S2-07, S2-08), G (F-09) | After pulling a cable, a device could be locked out for eleven minutes. A phone that changed the access point lost the network for 60 seconds. | Late counters teach nothing new. A card may change between shared ports within three seconds, if the old port is silent. |
+| High | G (F-05), O (S2-26, theoretical) | Several threads changed the same lists. | Copies before each loop, and numbers that are used already are not taken again. |
+| Medium | O (S2-09, S2-17) | Gateways with a virtual address, and NAT with many short connections, looked like attackers. | Answers count per place and not per card. Answered connections behind a router are allowed up to 50,000 packets/s. |
+| Medium | O (S2-10, S2-11) | At router and shared ports, an innocent user was named, or limited together with the attacker. | If no flow explains the packets, nobody is named. Known users are exempt from a limit. |
+| Medium | O (S2-12) | A late evaluation changed the decisions. | Everything is compared with the time at which the counters arrived. |
+| Medium | O (S2-14), G (F-06) | One value that the backend did not accept, such as a policy file with "ğ" in its name, stopped all incidents. | Such a value is left out and named in the dashboard. |
+| Medium | O (S2-15), G (F-08) | The lab script did not copy the new modules. | It copies all of them. |
+| Medium | O (S2-18) | `IPV6=drop` after `IPV6=limit` had no reliable effect. | The rules of the old setting are deleted first. |
+| Medium | O (S2-19) | The emulator was too polite. | Hosts answer like Linux, the order of the switches and senders is random, counters can be late. |
+| Medium | G (F-07, F-10) | Meter numbers could collide. Without the action NORMAL, devices could not move in monitor mode. | Both fixed. |
+| Low | O (S2-20 to S2-25), G (F-11, F-12, F-14) | No meters, no AI service, counts after a disk problem, blocks of lost switches, fast IPv6 downloads, a list that only grew, deleted card rules, packets with two VLAN tags. | All fixed. Two VLAN tags are not supported, which is in the README. |
+
 ## False positives and accepted results
 
 | Tool | Result | Assessment |
@@ -403,21 +435,15 @@ service was tested without TensorFlow, which is replaced in its tests. Hardware 
 ## Remaining risks
 
 1. **Leaked passwords** (finding 4) stay valid wherever they were reused until someone changes them.
-2. **The model misses slower floods.** Floods of small packets (below 128 bytes on average) are detected from
-   about 16,500 packets per second. Larger packets are detected from 50,000, or if the target answers them with
-   small ones. Below that, for example with UDP, the model sees normal traffic. This needs a model trained on such
-   attacks. The accuracy in the README is valid for its own dataset only. The limits work in both directions:
-   a cache or DNS server with more than about 16,500 small packets per second for one client is blocked, and so is
-   a transfer of more than about 600 Mbit/s in normal 1,500 byte frames.
-3. **A copied identity is not recognised.** One packet with the MAC address of another host makes the switches
-   send that host's new conversations to the attacker, until the controller sees a packet of the owner again. An
-   attacker who copies both the MAC and the IP address cannot be told apart from the owner. While a port is flooded with random MAC addresses,
-   real new hosts behind the same port are ignored too. An attacker who changes both addresses every second is
-   blocked each time, but only after about a second, so half of the flood gets through. If the addresses change faster
-   than the counters are read, nothing is noticed.
-4. **The controller expects one address per host.** Behind a router, at most 10 clients keep working while a
-   block for forged addresses is active, and one client that floods keeps new ones out for a minute. Raise
-   `MAX_SOURCES_PER_HOST` if you add one.
+2. **The model misses slower floods.** It decides like one rule: packets below 128 bytes on average and more than about
+   16,500 per second. Stage 2 added rules for sums, connection attempts and packets that nobody answers, but slower floods
+   and requests that a server really answers are still missed. This is the first item of stage 3 (SG-A1). The accuracy in the
+   README is valid for its own dataset only.
+3. **Only described ports are protected against changed and copied addresses.** At ports without a type in the
+   [network policy](../../README.md#network-policy), the controller still guesses. A host port without `macs` belongs to the
+   first network card that is seen there.
+4. **A flood can hide in a real connection.** Whoever downloads something can send small packets within the same connection,
+   up to one for each 1,000 bytes that it gets. The server drops them, but they arrive.
 5. **The token is in `localStorage`**, where a cross-site scripting bug could read it. None was found
    and the CSP reduces the risk. An `HttpOnly` cookie would be stronger, but needs CSRF protection.
 6. **No TLS.** Before opening the dashboard to a network, put a reverse proxy with HTTPS on the same

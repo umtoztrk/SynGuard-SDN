@@ -90,7 +90,7 @@ A port can also have details: `{"type": "host", "macs": ["00:00:00:00:00:02"]}` 
 | ARP | Checked for forged addresses, at most 500 per port within 10 seconds, together with other packets without a rule | Forwarded by the switch |
 | IPv6 | `IPV6=forward` (default): forwarded by the switch, **not examined**. Only if one port sends more than 50,000 small packets per second, its IPv6 is limited to that number. `IPV6=limit`: at most 10,000 packets per second from each port. `IPV6=drop`: dropped | Always forwarded, whatever the setting is |
 | Others, such as MPLS or PPPoE | Forwarded by the controller, at most 500 packets per port within 10 seconds | Forwarded by the switch |
-| VLAN tags | Read, but not kept apart: a host can reach other VLANs through this network | Forwarded by the switch |
+| VLAN tags | One tag is read, but VLANs are not kept apart: a host can reach other VLANs through this network. Packets with two tags count as "others" | Forwarded by the switch |
 
 If your servers have IPv6 addresses, an attacker can use IPv6 to get around the detection. Choose `limit` or `drop`, or do not give them such addresses.
 
