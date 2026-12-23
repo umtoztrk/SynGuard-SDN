@@ -1,4 +1,5 @@
 """Tests the controller's logic with fake switches. No network and no Mininet needed."""
+import itertools
 import json
 import os
 import struct
@@ -736,6 +737,29 @@ class WatchingSwitches(ControllerTest):
             self.answer(self.switch, flow(60000, 11))
         report.assert_called()
 
+    def test_a_reconnect_while_another_thread_adds_counters(self):
+        """S3-14. The handler ended half way, so the switch got no counters for its ports."""
+        stop, errors = threading.Event(), []
+
+        def add():
+            numbers = itertools.count()
+            while not stop.is_set():
+                self.controller.exact_since[(1, next(numbers) % 500, "a", "b")] = (0,)
+        thread = threading.Thread(target=add)
+        self.addCleanup(sys.setswitchinterval, sys.getswitchinterval())
+        sys.setswitchinterval(1e-6)  # The threads take turns as often as possible
+        thread.start()
+        try:
+            for _ in range(300):
+                try:
+                    self.connect(FakeSwitch(1))
+                except RuntimeError as e:
+                    errors.append(e)
+        finally:
+            stop.set()
+            thread.join()
+        self.assertEqual(errors, [])
+
     def test_a_number_that_is_used_already_is_not_taken_again(self):
         """S2-26. Three threads send messages, and OS-Ken counts them without a lock."""
         self.decision = "drop"
@@ -1124,7 +1148,7 @@ class Blocking(ControllerTest):
         self.assertEqual(role(answer, [forged]), "victim", "h4 never asked")
         self.assertEqual(role(answer, [forged, refusal], opener=SERVER), "victim")
         self.assertEqual(role(refusal, [answer]), "unclear")
-        self.controller.shared[flow(1, 1).match["eth_src"], MAC[SERVER], "10.0.0.4", "10.0.0.2", 6] = (40000, self.controller.clock)
+        self.controller.shared[flow(1, 1).match["eth_src"], MAC[SERVER], "10.0.0.4", "10.0.0.2", 6] = (40000, 40000, self.controller.clock)
         self.assertEqual(role(refusal, [answer], opener=4), "victim", "another switch has seen somebody else with its address")
         self.assertEqual(role(flow(40000, 1, protocol=17), [answer]), "source", "another protocol is no reason")
 

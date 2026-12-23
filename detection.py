@@ -11,7 +11,7 @@ from control_channel import MAX_NORMAL_PKTS_PER_S, SMALL_FLOOD_PKTS_PER_S, SMALL
 from described import DescribedPorts
 from guessing import UnknownPorts
 from limits import (
-    AI_PAUSE_SECONDS, AI_URL, BLOCK_SECONDS, CHARTED_FLOWS, FLOWS_PER_REQUEST, LOAD_SECONDS, MAX_EXACT_COUNTERS,
+    AI_PAUSE_SECONDS, AI_URL, BLOCK_SECONDS, CHARTED_FLOWS, FLOWS_PER_REQUEST, LOAD_SECONDS, MAX_EXACT_COUNTERS, MAX_LOAD_SECONDS,
     MAX_REPORTED_RATE, MIN_BYTES_PER_CONFIRMATION, MIN_RATE_FOR_COUNTERS, MIN_UNCLEAR_FLAGS, NOT_COUNTED, OLD_RULE_SECONDS, say)
 import switch_rules
 from switch_rules import COUNT_COOKIE, FORWARD_PRIORITY, IPV4, IPV6, SLOW_PRIORITY, WIDE_PRIORITY
@@ -98,6 +98,11 @@ class Detection(DescribedPorts, UnknownPorts):
         previous = self.flow_stats.get(dpid, {})
         old_connection, old_received = self.measured.get(dpid, (datapath, received))
         current, is_first = {}, dpid not in self.flow_stats
+        if not is_first:
+            self.intervals[dpid] = received - old_received
+        # If the computer is busy, the switches are measured less often. Then two measurements in a row are further apart.
+        slowest = max((seconds for switch, seconds in list(self.intervals.items()) if switch in self.datapaths), default=0)
+        self.window = min(max(LOAD_SECONDS, 2.5 * slowest), MAX_LOAD_SECONDS)
         flows, active, counts = [], set(), Counter()
         flags, exact, complete, ipv6 = defaultdict(dict), defaultdict(dict), set(), []
 
@@ -255,49 +260,56 @@ class Detection(DescribedPorts, UnknownPorts):
 
     # The connection attempts, refusals and small packets per second of a port, or None if nobody has counted them
     # Returns None for a port that has no counters for all of its packets, or if they are too old
-    def _flags(self, here, seconds=LOAD_SECONDS):
-        note = self.flags.get(here)
+    def _flags(self, here, seconds=None):
+        note, seconds = self.flags.get(here), seconds or self.window
         return note[:2] if note and self.clock - note[2] <= seconds else None
 
     # The most connection attempts per second of a port in the last seconds. The refusals of another switch are measured
     # at another moment, so they can belong to attempts that have been stopped meanwhile.
     def _opened(self, here):
         rate, when = self.opened.get(here, (0, 0))
-        return rate if self.clock - when <= LOAD_SECONDS else 0
+        return rate if self.clock - when <= self.window else 0
 
     # Which share of a TCP flow opens connections, and which one refuses them. The counters are for the whole port, and
     # nobody can tell from them whose packets these are. So if they are many, the switch gets counters for this conversation
     # alone, and the next measurement knows. Until then the answer is 0. at_most: what it can be at most, instead of at least.
-    def _shares(self, dpid, flow, seconds=LOAD_SECONDS, at_most=False):
-        flags = self._flags((dpid, flow.port), seconds)
+    # importance: the rate of the flow that depends on this, if that is another one.
+    def _shares(self, dpid, flow, at_most=False, importance=0):
+        flags = self._flags((dpid, flow.port))
         if not flags or flow.key[4] != 6:
             return 0, 0
         name = (dpid, flow.port, *flow.key[2:4])
         syn, rst, when, total = self.exact_flags.get(name, (0, 0, None, 0))
-        if when is None or self.clock - when > seconds:
+        if when is None or self.clock - when > self.window:
             if flow.rate >= MIN_RATE_FOR_COUNTERS and max(flags) >= MIN_UNCLEAR_FLAGS:
-                self._count_exactly(name)
+                self._count_exactly(name, max(flow.rate, importance))
             (syn, rst), total = flags if at_most else (0, 0), flow.rate
         return min(1, syn / max(total, 1)), min(1, rst / max(total, 1))
 
-    def _count_exactly(self, name):
+    # rate: of the flow that depends on this. Whoever is above the fixed limit always gets counters. There cannot be many of
+    # them, and otherwise somebody could use up all counters first and then flood.
+    def _count_exactly(self, name, rate):
         dpid, now = name[0], time.monotonic()
         datapath, asked = self.datapaths.get(dpid), self.exact_since.get(name)
         if datapath is None or asked and now - asked[0] < BLOCK_SECONDS:
             return
-        if sum(other[0] == dpid and now - since < BLOCK_SECONDS for other, (since,) in list(self.exact_since.items())) < MAX_EXACT_COUNTERS:
+        if rate > MAX_NORMAL_PKTS_PER_S or sum(other[0] == dpid and now - since < BLOCK_SECONDS for other, (since,) in list(self.exact_since.items())) < MAX_EXACT_COUNTERS:
             self.exact_since[name] = (now,)
             self._send_optional(datapath, switch_rules.exact_counters(datapath, *name[1:]), "TCP flags")
 
     # Returns True only for the first measurement that notices something. What seems to be missing may just be late.
     # measured: when it was measured, if that is another switch. Its old counters must not be noticed twice.
     def _is_new(self, name, measured=None):
+        return self._lasts(name, measured) < 0.5
+
+    # For how long something has been noticed in each measurement
+    def _lasts(self, name, measured=None):
         now = measured or self.clock
         since, last = self.noticed.get(name, (now, now))
-        if now - last > LOAD_SECONDS:
+        if now - last > self.window:
             since = now
         self.noticed[name] = (since, now)
-        return now - since < 0.5
+        return now - since
 
     # The network card that has sent the first packet between these two IP addresses. Whoever has sent it cannot make another
     # one the first, whatever addresses it has written into the packet.

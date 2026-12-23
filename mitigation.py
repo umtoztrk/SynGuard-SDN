@@ -133,6 +133,11 @@ class Mitigation:
     # state: why a rule is not there any more
     def _end_block(self, block, state):
         self.rules.pop((block.dpid, block.message["cookie"]), None)
+        datapath = self.datapaths.get(block.dpid)
+        others = [other.free for other in list(self.rules.values()) if other.dpid == block.dpid]
+        for key in block.free if datapath else ():
+            if not any(key in free for free in others):  # Otherwise it would also be an exception from the next limit
+                switch_rules.end_exception(datapath, block.message["match"]["in_port"], key)
         if state != "expired" or not any(other.event is block.event and other.dpid == block.dpid for other in list(self.rules.values())):
             block.event.states[block.dpid] = state
         if state == "expired" and block.name[:1] == ("slow",):
@@ -173,6 +178,8 @@ class Mitigation:
             name, before = (block.dpid, block.name), block.flow.rate if block.flow else block.event.rate or 0
             if not (block.flow or is_pair) or block.is_dropping and block.rate >= before / 10:
                 continue
+            if is_pair and any(other.flow and other.dpid == block.dpid and other.flow.key[:2] == block.name[3:5] and other.is_dropping for other in dropping):
+                continue  # Its packets do not get as far as this limit, because they are blocked already
             # Only once, and not because of packets from its own port: an attacker could send the other direction itself
             port = block.message["match"]["in_port"]
             if now - self.released.get(name, (-BLOCK_SECONDS,))[0] < BLOCK_SECONDS or not any(

@@ -160,9 +160,17 @@ def exact_counters(datapath, port, src_ip, dst_ip):
                 [go_to(datapath, FORWARD)], COUNT_COOKIE, hard_timeout=BLOCK_SECONDS, flags=ofp.OFPFF_RESET_COUNTS) for value in (SYN, RST)]
 
 
-def exception(datapath, match):
-    """Longer than any limit, because it does nothing without one."""
-    return add(datapath, LIMITS, FREE_PRIORITY, match, [go_to(datapath, COUNT)], KNOWN_COOKIE, hard_timeout=EXCEPTION_SECONDS)
+def conversation(port, key):
+    return dict(zip(("in_port", "eth_type", "eth_src", "eth_dst", "ipv4_src", "ipv4_dst", "ip_proto"), (port, IPV4, *key)))
+
+
+def exception(datapath, port, key):
+    """Somebody who is not limited. It ends with the limit, see _end_block. The time is only for the case that nobody does that."""
+    return add(datapath, LIMITS, FREE_PRIORITY, conversation(port, key), [go_to(datapath, COUNT)], KNOWN_COOKIE, hard_timeout=EXCEPTION_SECONDS)
+
+
+def end_exception(datapath, port, key):
+    delete(datapath, KNOWN_COOKIE, table=LIMITS, **conversation(port, key))
 
 
 def is_block(cookie):

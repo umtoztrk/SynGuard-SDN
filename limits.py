@@ -1,4 +1,5 @@
 """The numbers that decide what counts as an attack, and small helpers that every part of the controller needs."""
+from control_channel import MAX_NORMAL_PKTS_PER_S
 from network_policy import Port
 
 AI_URL = "http://127.0.0.1:8000"
@@ -138,7 +139,7 @@ SYN_SHARE = 0.7
 # There are services over UDP that never answer, for example video, so they may be faster.
 ANSWERED_SHARE = 1 / 100
 FULL_PACKET_BYTES = 1500
-MAX_UNANSWERED = {"TCP": 5000, "all": 20000}  # Packets per second with TCP, and with all protocols together
+MAX_UNANSWERED = {"TCP": 5000, "all": 20000, "any": MAX_NORMAL_PKTS_PER_S}  # Packets per second with TCP, with all protocols, and also answered ones
 # The counters for TCP flags are for a whole port. If it is not clear to which conversation this many per second belong,
 # the switch gets a counter for this conversation alone, before anybody is blamed.
 MIN_UNCLEAR_FLAGS = 200
@@ -147,6 +148,9 @@ MAX_EXACT_COUNTERS = 100       # Conversations with own counters, for each switc
 REFUSED_SHARE = 0.4            # A transfer of which more than this is refused (RST) is no transfer
 REFUSING_SECONDS = 1.5         # A host that refuses packets gets this time until the flood behind them is found
 LOAD_SECONDS = 3               # Measurements of different switches belong together within this time
+MAX_LOAD_SECONDS = 15          # It grows with the time between two measurements, if the computer is busy, up to this
+OFTEN_SECONDS = 600            # Whoever has been excused several times within this time is not excused again
+USUAL_SECONDS = 120            # How fast a rate becomes the usual one of a sender
 
 # IPv6 is not examined. At most the number of its packets from one port is limited.
 IPV6_SETTINGS = ("forward", "limit", "drop")

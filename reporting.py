@@ -8,7 +8,7 @@ import uuid
 from os_ken.lib import hub
 import requests
 
-from limits import AI_URL, BLOCK_SECONDS, EVENTS_PER_REPORT, HEARTBEAT_SECONDS, MAX_RETRY_SECONDS, say
+from limits import AI_URL, BLOCK_SECONDS, EVENTS_PER_REPORT, HEARTBEAT_SECONDS, LOAD_SECONDS, MAX_RETRY_SECONDS, say
 
 
 @dataclass
@@ -155,6 +155,8 @@ class Reporting:
         (since, before), (_, packets) = self.packet_ins[0], self.packet_ins[-1]
         problems = [f"Switch {dpid} does not support {what}" for dpid, what in sorted(self.without)]
         problems += [f"Switch {dpid} does not count packets" for dpid in sorted(self.uncounted)]
+        if self.window > LOAD_SECONDS:
+            problems.append("The computer is busy: the switches are measured less often than every second, so floods are found later")
         if self.unsent.problem:
             problems.append("Waiting incidents are not on the disk: " + self.unsent.problem)
         return {

@@ -23,10 +23,10 @@ from detection import Detection
 from event_store import EventStore
 from limits import (
     BLOCK_SECONDS, BUSY_SECONDS, CARD_SECONDS, ENTRY_SECONDS, EVALUATING, EVENTS_PER_REPORT, FORGET_SWITCH_SECONDS, IDLE_SECONDS,
-    IPV6_PACKETS_PER_SECOND, IPV6_SETTINGS, MAX_ARP_PER_SECOND, MAX_BROADCASTS_PER_SECOND, MAX_CARD_BLOCKS,
+    IPV6_PACKETS_PER_SECOND, IPV6_SETTINGS, LOAD_SECONDS, MAX_ARP_PER_SECOND, MAX_BROADCASTS_PER_SECOND, MAX_CARD_BLOCKS,
     MAX_KNOWN_HOSTS, MAX_MEASUREMENTS, MAX_NEW_HOSTS_PER_PORT, MAX_PACKETS_PER_SECOND_AND_PORT, MAX_PACKETS_WHILE_BUSY,
     MAX_PACKETS_WITHOUT_RULE, MAX_SOURCES_PER_HOST, MAX_WAITING_PACKETS, MOVE_SECONDS, NEXT_CARD_SECONDS,
-    SOURCE_WINDOW_SECONDS, STATS_TIMEOUT_SECONDS, THREAD_SWITCH_SECONDS, WAITING_SECONDS, is_group_address, say)
+    OFTEN_SECONDS, SOURCE_WINDOW_SECONDS, STATS_TIMEOUT_SECONDS, THREAD_SWITCH_SECONDS, WAITING_SECONDS, is_group_address, say)
 from mitigation import Mitigation
 from network_policy import load_policy
 from reporting import Reporting
@@ -167,6 +167,8 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.exact_since = {}  # For the same: when the switch got counters for it.
         self.ended_limits = {}  # Per switch and what was limited: when the limit has ended.
         self.often = {}  # Per port and target: who was new there with packets that nobody answers, and when.
+        self.intervals = {}  # Per switch: seconds between its last two measurements.
+        self.window = LOAD_SECONDS  # Measurements belong together within this time.
         self.was_forged = {}  # Per flow: when somebody has used the address of its receiver the last time.
         self.was_caused = {}  # Per flow: when its sender got something for it the last time.
         self.usual = {}  # Per switch, target and sender: how much it sends when there is no flood, and when that was.
@@ -323,8 +325,8 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             self._forget_requests(datapath.id)  # Forget what the old connection still owed us
             # The switch may have lost its rules, so do not rely on what was installed before
             for notes in (self.installed, self.sources, self.new_hosts, self.blocked_hosts, self.without_rule, self.exact_since, self.exact_flags):
-                for key in [key for key in notes if key[0] == datapath.id]:
-                    del notes[key]
+                for key in [key for key in list(notes) if key[0] == datapath.id]:  # The evaluation can add to them meanwhile
+                    notes.pop(key, None)
             self.rule_counts.pop(datapath.id, None)
             self.active.pop(datapath.id, None)
             for port in list(getattr(datapath, "ports", ())):  # OS-Ken has asked for them already
@@ -750,12 +752,12 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
                     self.homes.pop(mac, None)
         # Longer than they count, because the evaluation can be late
         for notes, seconds in ((self.floods, 2 * BLOCK_SECONDS), (self.patience, 2 * BLOCK_SECONDS), (self.exact_since, BLOCK_SECONDS),
-                               (self.usual, 5 * BLOCK_SECONDS), (self.released, BLOCK_SECONDS), (self.often, BLOCK_SECONDS), (self.was_caused, STATS_TIMEOUT_SECONDS), (self.was_forged, STATS_TIMEOUT_SECONDS),
+                               (self.usual, 5 * BLOCK_SECONDS), (self.released, BLOCK_SECONDS), (self.often, OFTEN_SECONDS), (self.was_caused, 3 * STATS_TIMEOUT_SECONDS), (self.was_forged, 3 * STATS_TIMEOUT_SECONDS),
                                (self.ended_limits, BLOCK_SECONDS), *((notes, 3 * STATS_TIMEOUT_SECONDS) for notes in (
                 self.flags, self.noticed, self.suspects, self.shared, self.opened, self.attackers))):
             for key in [key for key, note in list(notes.items()) if now - note[-1] > seconds]:
                 notes.pop(key, None)
-        for key in [key for key, note in list(self.exact_flags.items()) if now - note[2] > STATS_TIMEOUT_SECONDS]:
+        for key in [key for key, note in list(self.exact_flags.items()) if now - note[2] > 3 * STATS_TIMEOUT_SECONDS]:
             self.exact_flags.pop(key, None)
         for notes in (self.blocked_hosts, self.caught):
             for key in [key for key, until in list(notes.items()) if now >= until]:
