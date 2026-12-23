@@ -12,6 +12,7 @@ from ipaddress import IPv4Address
 import itertools
 import os
 from pathlib import Path
+import random
 import ssl
 import struct
 import threading
@@ -125,7 +126,8 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.excused = {}
         self.blocks = {}  # Per switch and block rule: when it was sent.
         self.rules = {}  # Per switch and cookie: the Block that is installed there.
-        self.block_numbers = itertools.count(1)
+        # Not from 1, because blocks of the last run may still be on the switches
+        self.block_numbers = itertools.count(random.getrandbits(31))
         self.active = {}  # Per switch: the conversations that have a rule.
         self.rule_counts = {}  # Per switch: how many rules it has for the packets of each port.
         # Per switch, port, and whether they start conversations: since when counted, and the packets.
@@ -551,7 +553,12 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
 
     # The conversation goes on, although no packet reaches the controller
     def _hear(self, dpid, port, mac, when):
-        cards = self.cards.get((dpid, port), {})
+        here = (dpid, port)
+        if mac not in self.homes and self.policy.port(dpid, port).is_entry:
+            # The rule is older than this controller. Its host was accepted at this port, or the rule would not exist.
+            self.cards.setdefault(here, {}).setdefault(mac, (when, when))
+            self.homes.setdefault(mac, here)
+        cards = self.cards.get(here, {})
         if mac in cards:
             cards[mac] = (cards[mac][0], max(cards[mac][1], when))
 
@@ -646,7 +653,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
                 del cards[mac]
                 if self.homes.get(mac) == here:
                     del self.homes[mac]
-        for notes, seconds in ((self.floods, BLOCK_SECONDS), (self.flags, LOAD_SECONDS), (self.noticed, LOAD_SECONDS)):
+        for notes, seconds in ((self.floods, BLOCK_SECONDS), (self.flags, STATS_TIMEOUT_SECONDS), (self.noticed, LOAD_SECONDS)):
             for key in [key for key, note in list(notes.items()) if now - note[-1] > seconds]:
                 notes.pop(key, None)
         for notes in (self.blocked_hosts, self.caught):

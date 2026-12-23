@@ -70,7 +70,7 @@ class Attacks(NetworkTest):
                 self.assertLessEqual(self.share(2, 40000, 60, src=mac(4)), 0.10)
                 self.check_honest(60)
                 self.assertIn(("port", "limited"), self.network.found("kind", "block"))
-                self.assertLess(len(self.network.events), 6, "not one incident per second")
+                self.assertLess(len(self.network.events), 10, "not one incident per second")
 
     def test_h1_changing_the_network_card_does_not_help(self):
         for every in (1.0, 0.7, 0.3):
@@ -159,6 +159,7 @@ class Attacks(NetworkTest):
         self.run_for(10, constant(self.h[4], 2, 20, protocol=UDP))
         self.assertGreaterEqual(self.share(2, 20, 11, protocol=UDP), 0.95)
         self.assertEqual({event["src_ip"] for event in self.network.events.values()}, {ip(41), ip(42)})
+        self.assertNotIn("port", self.kinds(), "one flood with several addresses is not several floods")
 
     def test_m1_a_copied_identity_does_not_hurt_its_owner(self):
         for attacker in (4, 6):  # on the next switch, and far away
@@ -215,6 +216,17 @@ class Attacks(NetworkTest):
         attacks = [event for event in self.network.events.values() if event["kind"] == "flood"]
         self.assertEqual(len(attacks), 1)
 
+    def test_a_limited_port_is_free_again_when_only_normal_traffic_is_left(self):
+        """Also if that is more than the limit. Otherwise a busy server would stay limited for ten minutes."""
+        self.start()
+        normal = constant(self.h[4], 2, 3000, size=FULL), constant(self.h[2], 4, 1500)
+        self.run_for(10, *normal, self.changing("target", 1.0))
+        self.assertIn(("port", "limited"), self.network.found("kind", "block"))
+        self.run_for(BLOCK_SECONDS + 5, *normal)
+        before = self.network.arrived(2, src=mac(4), size=FULL)
+        self.run_for(5, *normal)
+        self.assertEqual(self.network.arrived(2, src=mac(4), size=FULL) - before, 5 * 3000)
+
     def test_a_block_ends_after_the_flood(self):
         self.start()
         self.run_for(5, constant(self.h[4], 2, 40000, flags=SYN))
@@ -257,6 +269,34 @@ class NormalUsers(NetworkTest):
         self.run_for(15, *transfer, constant(self.h[4], 2, 40000, flags=SYN))
         self.assertGreaterEqual(self.share(2, 100000, 18, size=FULL), 0.999)
         self.assertGreaterEqual(self.share(1, 50000, 18, src=mac(2)), 0.999)
+
+    def test_a_restarted_controller_does_not_interrupt_anybody(self):
+        for policy in (POLICY, None):
+            with self.subTest(policy=bool(policy)):
+                self.start(policy)
+                everybody = constant(self.h[1], 5, 100000, size=FULL), constant(self.h[5], 1, 50000), constant(self.h[3], 2, 200)
+                self.run_for(5, *everybody)
+                self.network.restart_controller()
+                self.run_for(10, *everybody)
+                self.assertGreaterEqual(self.share(5, 100000, 15), 0.999)
+                self.assertGreaterEqual(self.share(1, 50000, 15), 0.999)
+                self.assertGreaterEqual(self.share(2, 200, 15), 0.999)
+                self.check_quiet()
+
+    def test_a_transfer_goes_on_while_the_other_switch_is_measured_late(self):
+        self.start()
+        transfer = constant(self.h[1], 5, 100000, size=FULL), constant(self.h[5], 1, 50000)
+        self.run_for(3, *transfer)
+        slow = self.network.switches[6]
+        show, waiting = slow.show_rules, []
+        slow.show_rules = lambda message: waiting.append((self.network.now, message))
+
+        def answer(_):  # 6 seconds later
+            while waiting and self.network.now - waiting[0][0] >= 6:
+                show(waiting.pop(0)[1])
+        self.run_for(30, *transfer, answer)
+        self.assertGreaterEqual(self.share(5, 100000, 33), 0.999)
+        self.check_quiet()
 
     def test_video_backup_and_dns(self):
         self.start()

@@ -102,7 +102,7 @@ if mode == "serve":
     u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind(("", 5300)); threading.Thread(target=answer, args=(u,), daemon=True).start()
     six = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM); six.bind(("::", 5301)); threading.Thread(target=answer, args=(six,), daemon=True).start()
     sink = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); sink.bind(("", 5302))
-    l = socket.create_server(("", 9000)); 
+    l = socket.create_server(("", 9000))
     while True:
         s, _ = l.accept(); threading.Thread(target=pump, args=(s, s.recv(1) == b"D"), daemon=True).start()
 end, total, last, pause = time.time() + seconds, 0, time.time(), 0

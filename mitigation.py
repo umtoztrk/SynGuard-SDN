@@ -129,7 +129,7 @@ class Mitigation:
             stat = found.get(cookie)
             if stat is not None:
                 self._count_block(block, stat.packet_count, stat.byte_count, received)
-                is_running = block.rate >= max(MIN_RENEWED_RATE, SLOW_PACKETS_PER_SECOND if block.meter else (block.event.rate or 0) / 2)
+                is_running = block.rate >= max(MIN_RENEWED_RATE, (block.event.rate or 0) / 2)
                 if is_running and block.seconds == BLOCK_SECONDS and age >= BLOCK_SECONDS - RENEW_SECONDS and block.renewals < MAX_RENEWALS:
                     self._renew(datapath, block)
             elif age >= block.seconds - 1:

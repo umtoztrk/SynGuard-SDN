@@ -18,6 +18,7 @@ from os_ken.ofproto import ofproto_v1_3, ofproto_v1_3_parser
 import detection
 import event_store
 import limits
+import mitigation
 import reporting
 import sdn_controller
 import switch_rules
@@ -1683,6 +1684,56 @@ class Reporting(ControllerTest):
         (event,) = self.sent_events()
         self.assertEqual(event["block"], "installed", "the latest state is sent, under the same ID")
         self.assertEqual(len(self.controller.unsent), 0)
+
+    def test_the_pauses_between_attempts_grow_and_end_with_the_first_success(self):
+        self.report_status = 502
+        pauses = []
+        with mock.patch.object(reporting.hub, "sleep", side_effect=pauses.append), mock.patch.object(reporting.random, "uniform", return_value=1), \
+                mock.patch.object(reporting, "HEARTBEAT_SECONDS", 0.001):
+            for _ in range(8):
+                self.controller._send_reports()
+            self.assertEqual(pauses, [1, 2, 4, 8, 16, 30, 30, 30])
+            self.report_status = 200
+            self.controller._send_reports()
+            self.report_status = 502
+            self.controller._send_reports()
+        self.assertEqual(pauses[8:], [1])
+
+    def test_a_change_during_the_report_is_sent_later(self):
+        self.decision = "drop"
+        self.answer(self.switch, flow(60000, 1))
+        states = []
+
+        def report(url, json, timeout, allow_redirects):
+            for event in json["events"]:
+                states.append((event["revision"], event["block"]))
+            if len(states) == 1:  # The switch confirms the block while the report is on its way
+                self.confirm(self.switch)
+                self.controller._store_reports()
+            return SimpleNamespace(status_code=200)
+        self.controller.report_session = SimpleNamespace(post=report)
+        for _ in range(3):
+            self.sent_events()
+        self.assertEqual(states, [(1, "pending"), (2, "installed")])
+        self.assertEqual(len(self.controller.unsent), 0)
+
+    def test_the_worst_state_of_all_switches_is_reported(self):
+        event = reporting.Event("flood", "x")
+        for states, expected in ((("dropping", "installed"), "dropping"), (("dropping", "failed"), "failed"), (("installed", "missing"), "missing"),
+                                 (("dropping", "pending"), "pending"), (("expired", "installed"), "installed"), (("expired", "none"), "expired"), ((), "none")):
+            event.states = dict(enumerate(states))
+            self.assertEqual(event.as_report()["block"], expected, states)
+
+    def test_the_number_of_blocks_on_a_switch_is_limited(self):
+        self.decision = "drop"
+        with mock.patch.object(mitigation, "MAX_BLOCKS_PER_SWITCH", 3):
+            flows = [flow(60000 - n, 1) for n in range(5)]
+            for n, f in enumerate(flows):
+                f.match["ipv4_src"] = f"10.9.0.{n}"
+            self.answer(self.switch, *flows)
+        self.assertEqual(len(self.switch.rules(BLOCK_PRIORITY)), 3)
+        self.confirm(self.switch)
+        self.assertEqual(sorted(e["block"] for e in self.sent_events()), ["failed", "failed", "installed", "installed", "installed"])
 
     def test_waiting_incidents_cannot_fill_the_memory(self):
         self.report_status = 502

@@ -332,21 +332,32 @@ class Host:
 class Network:
     def __init__(self, test, policy=POLICY, without=(), **settings):
         """test: the TestCase, to end the simulated clock with it."""
-        self.time = 1000.0
+        self.time, self.test = 1000.0, test
         # Plain functions. A Mock would remember every call, and there are hundreds of thousands.
         for patch in (mock.patch.object(time, "monotonic", lambda: self.time), mock.patch("builtins.print", lambda *args, **options: None)):
             patch.start()
             test.addCleanup(patch.stop)
         self.later, self.reactions, self.sizes = [], [], {}
-        settings = {"CONTROLLER_API_KEY": "c" * 48, "EVENT_STORE": "", **({"NETWORK_POLICY": str(policy)} if policy else {}), **settings}
-        with mock.patch.object(sdn_controller.hub, "spawn"), mock.patch.dict(os.environ, settings, clear=True):
-            self.controller = sdn_controller.DDoSDetectionController()
-        self.controller.ai_session = SimpleNamespace(post=self.model)
-        self.controller.report_session = SimpleNamespace(post=self.dashboard)
+        self.settings = {"CONTROLLER_API_KEY": "c" * 48, "EVENT_STORE": "", **({"NETWORK_POLICY": str(policy)} if policy else {}), **settings}
+        self.start_controller()
         self.events, self.health = {}, None
         self.backend_works = True
         self.hosts = {number: Host(self, number, listens=number == 2) for number in HOSTS}
         self.switches = {number: Switch(self, number, without) for number in range(1, 8)}
+        for switch in self.switches.values():
+            self.connect(switch)
+        self.settle()
+
+    def start_controller(self):
+        with mock.patch.object(sdn_controller.hub, "spawn"), mock.patch.dict(os.environ, self.settings, clear=True):
+            self.controller = sdn_controller.DDoSDetectionController()
+        self.controller.ai_session = SimpleNamespace(post=self.model)
+        self.controller.report_session = SimpleNamespace(post=self.dashboard)
+
+    def restart_controller(self):
+        """The switches keep their rules, and everything that the controller knew is gone."""
+        self.later.clear()
+        self.start_controller()
         for switch in self.switches.values():
             self.connect(switch)
         self.settle()

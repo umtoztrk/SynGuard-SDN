@@ -50,48 +50,32 @@ Acceptance criteria:
 
 ## Stage 2: reliability
 
-In this order, because each step uses the one before. The letters in brackets are findings of the stage 1 reviews
-(G: Gemini, O: Opus, 1 to 3: the round) that were confirmed but need a design decision or the lab, so they were not
-fixed in stage 1.
+Finished parts, with the letters of the stage 1 findings (G: Gemini, O: Opus, 1 to 3: the round):
 
-1. **Know the ports.** A policy file says which switch port leads to a single host, a router or another switch.
-   Most open problems come from guessing this. With it, a MAC address can be bound to its port, a host port can be
-   closed after several floods from new MAC addresses, and a router may use many addresses.
-   The port then becomes part of every measured rule and every block, instead of addresses that the sender chooses.
-   After several floods from one port, the port itself is limited on its switch, and small packets are added up per port.
-   Closes: a copied identity (G1 F-02.1, O2 F5, O3 F6 and F7), **changing addresses faster than they are measured**
-   (O3 F1, G1 F-05.1, G2 F-02), many cards that get an
-   honest client blocked (O2 F3), changing between addresses that were prepared before (G1 F-02.3), gateways that are
-   blocked (O1 L2), a switch that claims the ID of another one (G1 F-06), hosts that move without a link change
-   (O2 F6), VLANs (G2 F-06).
-   *Done when* the attacks of these findings run in the lab, and the honest host keeps at least 95 % of its packets.
-   A flood that changes its addresses arrives for at most 10 % of the time.
-   The tests get a network of switches with real rule tables for this (O2 F14, O3 F13, G2 F-11).
-2. **Finish the protection of the control channel.** Since stage 1 each port has a rate limit on the switch and a
-   limit for new conversations. Open: a switch without meters has only the second one, and the total number of rules is
-   not limited (rest of O1 M3, O2 F16, O3 F8). The dashboard shows dropped packets.
-3. **Know what a block does.** The barrier only proves that the switch has processed the rule. The statistics answers
-   already contain the block rules and their counters, so no extra requests are needed.
-   States: pending, installed, dropping (its packet counter grows), expired, failed, missing.
-   *Done when* a lab run shows the dropped packets per incident, and a rule that is deleted by hand becomes "missing".
-4. **Keep incidents on disk.** A SQLite file next to the controller, written only by the reporter thread. It is in the
-   Python standard library, and the event ID already prevents doubles. Backoff with a limit, a maximum size, and a
-   count of waiting and lost incidents in the dashboard. The backend database gets WAL mode, a limit for old rows, and
-   does not lose audit entries while it is locked (G1 F-11, G2 F-12, O3 F14).
-   *Done when* incidents survive a killed controller and a backend that is away for longer than a test run, and the
-   packet handler is not slower than before.
-5. **Separate forwarding from security.** Monitor mode must not drop anything because of a security decision. Today the
-   packet backlog and IPv6 are exceptions (O2 F10). IPv6 needs a decision, see [Decisions](#decisions-for-the-owner).
-   *Done when* the same traffic arrives completely in monitor mode and with a plain learning switch.
-6. **Block less, and find more.** Forwarding rules get the IP protocol, so that a UDP flood no longer blocks TCP between
-   the same hosts, and large UDP packets cannot hide small TCP ones. The limits are given per link speed and service in
-   the policy file, and also cover the sum of large packets to one target (G1 F-05.2, O1 M2, O2 F2 and F9,
-   O3 F2 and F11). SYN
-   packets need a counter of their own, so that they do not pass as the confirmations of a download (G2 F-03).
-   OpenFlow 1.3 cannot match them, but Open vSwitch can.
-   *Done when* DNS, backup, video and download profiles run in the lab, with the rate of wrong blocks written down.
-7. **Run for a long time.** A soak test with reconnecting switches and services that stop, with memory and queue sizes
-   recorded, and a health answer for each service.
+1. **Know the ports.** Done with the [network policy](README.md#network-policy). The port is part of every measured rule and
+   of every block. At described ports a network card is bound to its port, and floods are added up per port. This closed a
+   copied identity (G1 F-02.1, O2 F5, O3 F6 and F7), changing addresses (O3 F1, G1 F-05.1, G2 F-02), many cards (O2 F3),
+   prepared addresses (G1 F-02.3), blocked gateways (O1 L2) and moving hosts (O2 F6). The tests got a network of switches
+   with real rule tables (O2 F14, O3 F13, G2 F-11).
+2. **Protect the control channel.** Rules per switch and per port are limited (rest of O1 M3, O2 F16, O3 F8). Above the
+   limit conversations share rules instead of failing.
+3. **Know what a block does.** Pending, installed, dropping, expired, failed, missing, with the dropped packets.
+4. **Keep incidents on disk.** A SQLite file next to the controller. The archive and the audit log of the backend have a
+   limit, and audit entries wait while the database is locked (G1 F-11, G2 F-12, O3 F14).
+5. **Separate forwarding from security.** Three tables on each switch. In monitor mode the switches forward everything
+   themselves (O2 F10). IPv6 is a setting.
+6. **Block less, and find more.** Rules know the IP protocol, transfers that are confirmed have no limit, services can be
+   allowed, and TCP connection attempts have their own counter (G2 F-03, O1 M2, O2 F2 and F9, O3 F2 and F11).
+7. **Run for a long time.** See the report of this stage in the [security review](docs/security/SECURITY_REVIEW.md).
+
+Moved to later, with the reason:
+
+| Item | Stage | Reason |
+| --- | --- | --- |
+| A switch that claims the ID of another one (G1 F-06) | 4e | It needs a list of certificates and switch numbers. Mutual TLS already keeps strangers out. |
+| VLANs that are kept apart (G2 F-06) | 4d | It changes how every address is learned. The limits are in the README. |
+| Loops in the network | 4d | It needs the real topology, which stage 4d reads from the switches. |
+| WAL mode of the backend database | rejected | All programs that open the file need shared memory. On bind mounts of Docker Desktop that is not reliable, and one process does not need it. |
 
 ## Stage 3: the model
 

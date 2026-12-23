@@ -35,7 +35,7 @@ flowchart TB
 1. **Network Layer:** Mininet generates realistic benign and malicious traffic.
 2. **Control Layer:** OS-Ken SDN Controller captures flow statistics and routes them to the AI engine.
 3. **AI Layer:** The Python API classifies extracted flow features using the XGBoost model.
-4. **Backend & Database:** Node.js logs the incidents into a persistent SQLite volume and broadcasts WebSocket alerts. The controller sends an incident again until it is stored. It keeps up to 1,000 of them while the dashboard cannot be reached.
+4. **Backend & Database:** Node.js logs the incidents into a persistent SQLite volume and broadcasts WebSocket alerts. The controller writes each incident to its own disk first and sends it again until it is stored, also after a restart (see [When something fails](#when-something-fails)).
 5. **Presentation Layer:** The React dashboard visualizes the data for the on-duty admin.
 
 ## 📊 Model Performance
@@ -60,23 +60,64 @@ The evaluation script uses `TCP-SYNC DATASET.csv`, removes infinite and missing 
 
 A split made when evaluating a saved model does not by itself establish an independent test set. The model's training rows must be excluded from evaluation, and related flows from the same capture or traffic-generation session should be kept in the same split. The training/evaluation overlap and session independence have not been established here. For reproducible benchmarking, record the dataset source and version, class counts, training split, model artifact, and evaluation script together.
 
+### Network policy
+
+A switch sees only what a sender writes into its packets, and an attacker can write anything. What it cannot change is the switch port that its cable is plugged into. So tell the controller where the ports lead, in a JSON file:
+
+```bash
+NETWORK_POLICY=policies/start-topology.json python3 sdn_controller.py   # start.sh does this
+```
+
+| Port type | Meaning | What the controller does there |
+| --- | --- | --- |
+| `host` | One device | Only the first network card may use the port, until the cable is unplugged. After three floods within a minute, the whole port is limited to 1,000 packets per second. |
+| `shared` | Several devices behind a switch without OpenFlow, an access point or virtual machines | Each network card is judged alone. After three floods, only the way to the attacked target is limited. |
+| `router` | Other networks, or users who share one address (NAT) | Any number of IP addresses. Each one is judged alone. If a flood only opens connections, only new connections to the target are blocked, and the existing ones of all others behind the address go on. |
+| `switch` | Another switch of this controller | Nothing. The packets have been checked where they entered. |
+| `unknown` | Not described | The controller guesses, see the limits below. |
+
+A port can also have details: `{"type": "host", "macs": ["00:00:00:00:00:02"]}` ties it to a network card. Do this for servers, because without it the first one to use an address keeps it. `"cards"` allows more cards at a host port, `"new_conversations"` (within 10 seconds) and `"new_connections"` (per second) raise two limits. `"other_ports"` is the type of all ports that are not listed, and `"max_rules_per_switch"` limits the forwarding rules (default 10,000). `"services"` lists servers that may be faster than usual, for example a DNS server with 40,000 small packets per second from each client. [`policies/example-router.json`](policies/example-router.json) shows all of this. A mistake in the file stops the start.
+
+### Protocols
+
+| Protocol | With `MITIGATION=block` (default) | With `MITIGATION=monitor` |
+| --- | --- | --- |
+| IPv4 | Examined. One rule per conversation | Examined, never dropped |
+| ARP | Checked for forged addresses, at most 500 per port within 10 seconds, together with other packets without a rule | Forwarded by the switch |
+| IPv6 | `IPV6=forward` (default): forwarded by the switch, **not examined**. Only a flood of more than 50,000 small packets per second from one port gets limited. `IPV6=limit`: at most 10,000 packets per second from each port. `IPV6=drop`: dropped | Always forwarded, whatever the setting is |
+| Others, such as MPLS or PPPoE | Forwarded by the controller, at most 500 packets per port within 10 seconds | Forwarded by the switch |
+| VLAN tags | Read, but not kept apart: a host can reach other VLANs through this network | Forwarded by the switch |
+
+If your servers have IPv6 addresses, an attacker can use IPv6 to get around the detection. Choose `limit` or `drop`, or do not give them such addresses.
+
 ### Known limits
 
-* **Slow floods.** The model recognises floods of small packets (below 128 bytes on average) from about 16,500 packets per second. A fixed limit treats more than 50,000 packets per second as an attack, whatever the packets contain, and less than 10 as normal. Small packets from several hosts to one target are added up and may not exceed 50,000 per second together. A flood of larger packets below that limit is found only if the target answers it with small ones, as it does with SYN packets. Others, such as UDP floods, are missed. This needs a model trained on such attacks.
-* **Busy services and fast networks.** A service that exchanges more than about 16,500 small packets per second with one client, such as a cache or a DNS server, looks like a flood and is blocked. The confirmations of downloads are recognised. The limits were measured in Mininet, where one packet can carry 64 KB. With normal 1,500 byte frames, a transfer of more than about 600 Mbit/s exceeds 50,000 packets per second and is blocked as well.
-* **Changing identities.** Each new combination of addresses gets about a second until it is measured, and no limit covers the port behind it. In a simulation, a flood of 40,000 packets per second that changed its MAC address, or the IP address it attacks, once per second reached the target for half of the time. Changing three times per second, all of it arrived and nothing was reported. Only a new IP address of the sender is refused after a flood.
-* **IPv4 only.** The switches drop IPv6 packets, so IPv6 does not work in this network.
-* **Broadcasts and new conversations.** They have no rule on the switch, so each of these packets goes to the controller. A switch passes on at most 1,000 per second from each port. From the port where they enter the network, the controller accepts 500 broadcasts or packets to unknown targets and 300 new conversations within 10 seconds, and reports more as "Controller Overload". Everything behind a router, or behind a switch without OpenFlow, shares these limits. Protocols other than IPv4 never get a rule, so they are limited to 500 packets as well. During such a flood, new conversations of other hosts behind the same port can fail. The limit on the switch needs OpenFlow meters, which Open vSwitch supports. Without them, or in monitor mode, such a flood delays new conversations in the whole network.
-* **A block covers all services** between the two addresses for 60 seconds, not only the attacked port.
-* **Copied addresses.** One packet with the MAC address of another host makes the switches send the traffic of new conversations with that host to the wrong port, until the controller sees a packet of the real one again. A host that also uses its IP address is not told apart from it: three seconds of a flood with both addresses get the real one blocked for a minute.
-* **Floods from many network cards.** An attacker who uses many forged cards, each slower than an honest client, can get the client blocked instead: the sum of small packets to one target is limited, and the fastest sender is stopped first.
-* **Floods behind a download.** Small packets count as confirmations of a download if the other side sends at least 1,000 bytes for each of them. Up to 50,000 packets per second of a flood can hide behind a fast download from the same server.
+* **Slow floods.** The model recognises floods of small packets (below 128 bytes on average) from about 16,500 packets per second. At ports of the policy, more is found: small packets of one sender to one target are added up, TCP connection attempts from 2,000 per second if they are most of what a port sends (otherwise from 10,000), and large packets that nobody answers from 5,000 (TCP) or 20,000 (UDP) per second. Slower floods are missed. So are floods of requests that a server really answers, for example web pages. This needs a better model.
+* **Busy services.** A client that exchanges more than about 16,500 small packets per second with one server, for example with a cache, looks like a flood. Several clients together may send 50,000 to one server. List such services in the policy. Confirmed TCP transfers may be as fast as the line allows: 5.6 Gbit/s with packets of 1,500 bytes were not blocked in the lab.
+* **Ports that nobody has described.** Without a policy, a flood that changes its MAC address or its target several times per second gets through almost completely, and somebody who copies the MAC and IP address of a host can get it blocked for a minute. Many forged network cards can get an honest client blocked. These risks (SG-H1, SG-H3 and SG-M1 in the [roadmap](ROADMAP.md#risk-register)) are closed only at ports with a type.
+* **Who was first.** A host port without `macs` belongs to the first network card that is seen there. If an attacker uses the address of a server before the server has sent anything, the server is refused at its own port, and the dashboard shows it.
+* **The first second.** The switches are measured about once per second. So the first one or two seconds of every new flood arrive.
+* **Broadcasts and new conversations.** They have no rule on the switch, so each of these packets goes to the controller. A switch passes on at most 1,000 per second from each port. From the port where they enter the network, the controller accepts 500 broadcasts or packets to unknown targets and 300 new conversations within 10 seconds (3,000 from a router), and reports more as "Controller Overload". The limit on the switch needs OpenFlow meters, which Open vSwitch supports.
+* **Many conversations.** If a switch has more rules than allowed, or one port uses half of them, new conversations between two network cards share one rule. Nobody loses the connection, but they are only measured together, so slower floods among them are missed.
 * **Loops and VLANs.** The network must not contain loops, because broadcasts would circle in them. `custom_topo.py` has one. VLANs are not kept apart.
-* **Routers.** The controller expects one address per host. Behind a router, at most 10 clients keep working while a block for forged addresses is active.
+* **Switches.** They need OpenFlow 1.3 with three tables. Meters, TCP flags and the action NORMAL are used if they exist. The dashboard lists what a switch does not support. Only Open vSwitch was tested.
 
 ### Monitor mode
 
-Try the detection in a new network without letting it interrupt anyone: start the controller with `MITIGATION=monitor`. It measures and reports as usual, but installs no block. Two things are still dropped: IPv6, and the packets of a new conversation after the 20th one that arrive before its rule works. The dashboard marks every incident as "Monitor only, not blocked".
+Try the detection in a new network without letting it interrupt anyone: start the controller with `MITIGATION=monitor`. Every switch then forwards all packets itself, like a switch without a controller, and only sends copies of the first ones. No rule drops or limits anything, and if the controller stops, the network goes on. In the lab, a flood of 342,992 packets arrived as completely as with switches that have no controller at all. The dashboard marks every incident as "Monitor only, not blocked".
+
+### When something fails
+
+| What fails | What happens |
+| --- | --- |
+| Dashboard backend | Attacks are still blocked. Incidents wait in `controller_data/events.db` next to the controller (another place: `EVENT_STORE`), and are sent again after 1, 2, 4 ... 30 seconds. They survive a restart and a crash of the controller. Each has an ID, so none is stored twice. |
+| Too many waiting incidents | The file keeps at most 10,000 incidents and 64 MB. Then the oldest are given up, first those that are no attacks. The dashboard shows how many are waiting and lost. |
+| Full or broken disk of the controller | Up to 1,000 incidents wait in the memory. A damaged file is kept under another name. The dashboard shows it. |
+| AI service | Fixed limits still work: connection attempts, unanswered packets, and more than 50,000 packets per second. The dashboard says so. |
+| Controller | Existing conversations go on, and blocks end after 60 seconds. New conversations fail until it is back. In monitor mode nothing changes. |
+| Database locked by another program | Incidents wait in the controller. Entries of the audit log wait in the memory of the backend and keep their time. |
+
+The archive keeps 100,000 incidents and 100,000 audit entries (`INCIDENT_LIMIT` and `AUDIT_LIMIT` of the backend). An archive that is already larger is not cut at an upgrade, it only stops growing. `GET /api/health` of the backend and `GET /health` of the AI service are for monitoring tools and need no login. **System Health** in the dashboard shows the state of the controller.
 
 ## 📸 Screenshots
 
@@ -178,8 +219,8 @@ Log in with the admin account from `.env`. Admins can add more users under **Use
 
 * Dashboard data and live connections require a login. User management is limited to admins.
 * The controller sends `X-Controller-Key` to the local inference service. The inference service passes the reports of the controller on with a separate `X-Service-Key`, which only it and the dashboard backend know. Both the XGBoost and optional LSTM services require their two keys in the process environment. Compose supplies them to XGBoost.
-* An attack is blocked for 60 seconds per pair of addresses. A host that forges many addresses is blocked on its own switch port only, and addresses that were in use before keep working. If a flood uses only the IP address of another host, that host keeps its connection to the target. If this happens more than five times within a minute, it loses the connection for 5 seconds each time, because the controller cannot tell it from a helper of the attacker any more.
-* Every block is confirmed by the switch. The dashboard shows whether an attack is really blocked, and says so when the detection is not running.
+* An attack is blocked for 60 seconds per pair of addresses, protocol and switch port. While the flood goes on, the block is renewed for up to ten minutes, and then judged again. A host that forges many addresses is blocked on its own switch port only, and addresses that were in use before keep working. If a flood uses only the IP address of another host, that host keeps its connection to the target. If this happens more than five times within a minute, it loses the connection for 5 seconds each time, because the controller cannot tell it from a helper of the attacker any more.
+* Every block is confirmed by the switch, and its counters are read every second. The dashboard shows whether a rule is only installed or really drops packets, how many it has dropped, and when it has ended or is gone. It says so when the detection is not running.
 * If the AI service does not answer, the controller still applies the fixed limit of 50,000 packets per second.
 * A logout ends the session on the server and in all tabs of the browser. The login page says so if the server could not be reached.
 * Logins and account changes are recorded. Admins can read them at `GET /api/audit-log`.
@@ -214,7 +255,15 @@ The optional lab helper runs a privileged container. Use a disposable Linux lab 
 SYNGUARD/
 ├── api_server_xgboost.py       # AI Engine (XGBoost prediction API)
 ├── api_server_lstm.py          # Alternative AI Engine (LSTM, not part of the Docker setup)
-├── sdn_controller.py           # OS-Ken SDN Manager/Controller script
+├── sdn_controller.py           # OS-Ken SDN Manager/Controller script: switches and packets
+├── detection.py                # Part of the controller: measures and decides
+├── mitigation.py               # Part of the controller: blocks, and watches what the blocks do
+├── reporting.py                # Part of the controller: incidents and its own health
+├── event_store.py              # Incidents that wait for the dashboard, on the disk
+├── switch_rules.py             # The tables and rules on the switches
+├── limits.py                   # The numbers that decide what is an attack
+├── network_policy.py           # Reads the network policy
+├── policies/                   # Policy of the network of start.sh, and an example with a router
 ├── inference_api.py            # Web API shared by both AI engines
 ├── control_channel.py          # Controller key and fixed limits
 ├── start.sh                    # Automated Launch sequence (SDN & Mininet)
@@ -237,6 +286,8 @@ SYNGUARD/
     │   ├── server.js           # Main API and WebSocket server
     │   ├── auth.js             # JWT, role and service key checks
     │   ├── incidents.js        # Incident archive
+    │   ├── retention.js        # Limits the size of the archive
+    │   ├── audit.js            # Audit log that survives a locked database
     │   ├── liveState.js        # Current alert and state of the detection
     │   ├── passwords.js        # Limits simultaneous password checks
     │   ├── recovery.js         # Local recovery of locked legacy accounts
