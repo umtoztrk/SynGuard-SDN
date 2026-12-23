@@ -7,6 +7,7 @@ COUNT     counts packets that need a counter of their own. It never drops anythi
 FORWARD   sends each packet to its target. One rule per conversation, and its counters are measured."""
 from os_ken.ofproto import ofproto_v1_3 as ofp
 
+import fast_openflow
 from limits import BLOCK_SECONDS, MAX_RENEWALS
 
 SECURITY, LIMITS, COUNT, FORWARD = 0, 1, 2, 3
@@ -58,7 +59,7 @@ SYN, RST = (0x02, 0x12), (0x04, 0x04)  # TCP flags and mask: SYN without ACK, an
 def add(datapath, table, priority, match, instructions, cookie, **options):
     """Returns the message that installs a rule."""
     parser = datapath.ofproto_parser
-    return parser.OFPFlowMod(datapath=datapath, table_id=table, priority=priority, match=parser.OFPMatch(**match),
+    return parser.OFPFlowMod(datapath=datapath, table_id=table, priority=priority, match=fast_openflow.match(**match),
                              instructions=instructions, cookie=cookie, **options)
 
 

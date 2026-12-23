@@ -21,6 +21,7 @@ from os_ken.controller.controller import CONF
 from control_channel import host_key
 from detection import Detection
 from event_store import EventStore
+import fast_openflow
 from limits import (
     BLOCK_SECONDS, BUSY_SECONDS, CARD_SECONDS, ENTRY_SECONDS, EVALUATING, EVENTS_PER_REPORT, FORGET_SWITCH_SECONDS, IDLE_SECONDS,
     IPV6_PACKETS_PER_SECOND, IPV6_SETTINGS, LOAD_SECONDS, MAX_ARP_PER_SECOND, MAX_BROADCASTS_PER_SECOND, MAX_CARD_BLOCKS,
@@ -98,6 +99,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         super(DDoSDetectionController, self).__init__(*args, **kwargs)
         key = host_key()
         configure_openflow(os.environ)
+        fast_openflow.install()
         # "monitor" detects and reports, but never drops anything. Meant for a first test in a new network.
         mitigation = os.environ.get("MITIGATION", "block")
         if mitigation not in ("block", "monitor"):
