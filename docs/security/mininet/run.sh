@@ -5,7 +5,7 @@
 #
 # Usage: docs/security/mininet/run.sh <git-ref> <scenario> [ai-container]   (default: synguard_ai)
 #   docker compose up -d --build && docs/security/mininet/run.sh HEAD basic
-# Scenarios: basic, forged, misuse, hide, control, evade, users, monitor, blocks. See scenario.py.
+# Scenarios: basic, forged, misuse, hide, control, evade, turn, users, monitor, blocks. See scenario.py.
 # Settings of the controller, if the version knows them:
 #   NETWORK_POLICY  a file in policies/, or empty for none. Default: start-topology.json, for users example-router.json
 #   MITIGATION      block or monitor. Default: monitor for the scenario monitor, otherwise block

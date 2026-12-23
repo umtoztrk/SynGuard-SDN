@@ -15,10 +15,12 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from virtual_network import ACK, EVERYONE, HOSTS, ICMP, PING, PONG, POLICY, RST, STEP, SYN, TCP, UDP, Network, constant, ip, mac
+from virtual_network import ACK, ARP, EVERYONE, HOSTS, ICMP, PING, PONG, POLICY, RST, STEP, SYN, TCP, UDP, Network, constant, ip, mac
 
 from control_channel import MAX_NORMAL_PKTS_PER_S
-from limits import BLOCK_SECONDS, IPV6_PACKETS_PER_SECOND, MAX_CARD_BLOCKS, MAX_NEW_HOSTS_PER_PORT, SLOW_PACKETS_PER_SECOND
+from limits import (
+    BLOCK_SECONDS, IPV6_PACKETS_PER_SECOND, MAX_ARP_PER_SECOND, MAX_CARD_BLOCKS, MAX_NEW_HOSTS_PER_PORT,
+    MAX_PACKETS_WITHOUT_RULE, SLOW_PACKETS_PER_SECOND)
 import mitigation
 import switch_rules
 
@@ -778,6 +780,35 @@ class NormalUsers(NetworkTest):
                      *[constant(self.h[4], 1, 2500, protocol=UDP, size=200, src_ip=f"192.0.2.{n}") for n in range(10)])
         self.assertGreaterEqual(self.share(4, 25000, 15), 0.999)
         self.check_quiet()
+
+    def test_hosts_find_each_other_while_a_server_looks_for_thousands(self):
+        """Found in the lab. A server answers every forged address of its own network, and asks everybody who has it. Its
+        answers to others who look for it got lost among these questions, and after some seconds nobody could reach it."""
+        for policy in (self.policy(h4="router"), None):
+            with self.subTest(policy=bool(policy)):
+                self.start(policy)
+                numbers = itertools.count()
+
+                def ask(_):
+                    for n in itertools.islice(numbers, 500):
+                        self.h[2].send(1, dst=EVERYONE, kind=ARP, protocol=None, dst_ip=f"10.{n // 62500 + 60}.{n // 250 % 250}.{n % 250}")
+
+                def flood(_):
+                    for n in itertools.islice(numbers, 500):
+                        self.h[4].send(2, flags=SYN, src_ip=f"10.{n // 62500 + 60}.{n // 250 % 250}.{n % 250}")
+                self.run_for(20, ask, flood, *[constant(self.h[a], b, 2, kind=ARP, protocol=None) for a, b in ((4, 2), (2, 4), (5, 2), (2, 5))])
+                for host, sender in ((2, 4), (4, 2), (2, 5), (5, 2)):
+                    self.assertGreaterEqual(self.share(host, 2, 20, kind=ARP, src=mac(sender), dst=mac(host)), 0.95)
+
+    def test_a_flood_of_arp_packets_does_not_reach_the_controller(self):
+        """At its own switch, and those of others still arrive."""
+        self.start()
+        self.run_for(20, constant(self.h[4], 2, 20000, kind=ARP, protocol=None), constant(self.h[3], 2, 5, kind=ARP, protocol=None),
+                     constant(self.h[2], 3, 5, kind=ARP, protocol=None))
+        self.assertLessEqual(self.network.switches[4].packet_ins[2], 21 * MAX_ARP_PER_SECOND + 100)
+        self.assertLessEqual(self.network.arrived(2, kind=ARP, src=mac(4)), 2 * MAX_PACKETS_WITHOUT_RULE)
+        for host, sender in ((2, 3), (3, 2)):
+            self.assertGreaterEqual(self.share(host, 5, 20, kind=ARP, src=mac(sender)), 0.95)
 
     def test_a_few_refusals_during_a_download_are_normal(self):
         self.start()

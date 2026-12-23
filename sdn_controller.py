@@ -22,9 +22,10 @@ from detection import Detection
 from event_store import EventStore
 from limits import (
     BLOCK_SECONDS, CARD_SECONDS, ENTRY_SECONDS, EVALUATING, EVENTS_PER_REPORT, FORGET_SWITCH_SECONDS, IDLE_SECONDS,
-    IPV6_PACKETS_PER_SECOND, IPV6_SETTINGS, MAX_CARD_BLOCKS, MAX_KNOWN_HOSTS, MAX_MEASUREMENTS, MAX_NEW_HOSTS_PER_PORT,
-    MAX_PACKETS_PER_SECOND_AND_PORT, MAX_PACKETS_WITHOUT_RULE, MAX_SOURCES_PER_HOST, MAX_WAITING_PACKETS,
-    MOVE_SECONDS, NEXT_CARD_SECONDS, SOURCE_WINDOW_SECONDS, STATS_TIMEOUT_SECONDS, WAITING_SECONDS, is_group_address, say)
+    IPV6_PACKETS_PER_SECOND, IPV6_SETTINGS, MAX_ARP_PER_SECOND, MAX_BROADCASTS_PER_SECOND, MAX_CARD_BLOCKS,
+    MAX_KNOWN_HOSTS, MAX_MEASUREMENTS, MAX_NEW_HOSTS_PER_PORT, MAX_PACKETS_PER_SECOND_AND_PORT,
+    MAX_PACKETS_WITHOUT_RULE, MAX_SOURCES_PER_HOST, MAX_WAITING_PACKETS, MOVE_SECONDS, NEXT_CARD_SECONDS,
+    SOURCE_WINDOW_SECONDS, STATS_TIMEOUT_SECONDS, WAITING_SECONDS, is_group_address, say)
 from mitigation import Mitigation
 from network_policy import load_policy
 from reporting import Reporting
@@ -35,6 +36,10 @@ from switch_rules import (
     SETUP_COOKIE, TO_CONTROLLER, WATCH_COOKIE, WIDE_PRIORITY)
 
 VLAN_TAGS = (0x8100, 0x88A8)
+
+
+# What the limits of a port count separately
+CONVERSATIONS, ARP_PACKETS, BROADCASTS = "new conversations", "ARP packets", "broadcasts or packets to unknown targets"
 
 
 # Reads only the headers that are needed. The general parser of OS-Ken also opens TCP, and a single
@@ -275,9 +280,11 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.limited_ports.add((datapath.id, port))
         if port > datapath.ofproto.OFPP_MAX:
             return  # The switch itself. Its number is not allowed for a meter.
-        switch_rules.set_meter(datapath, port, MAX_PACKETS_PER_SECOND_AND_PORT)
-        datapath.send_msg(switch_rules.add(datapath, FORWARD, LIMIT_PRIORITY, {"in_port": port},
-                                           self._to_controller(datapath, port), LIMIT_COOKIE))
+        for meter, rate, priority, match in ((port, MAX_PACKETS_PER_SECOND_AND_PORT, LIMIT_PRIORITY, {}),
+                                             (switch_rules.ARP_METERS + port, MAX_ARP_PER_SECOND, switch_rules.ARP_PRIORITY, {"eth_type": ARP}),
+                                             (switch_rules.BROADCAST_METERS + port, MAX_BROADCASTS_PER_SECOND, switch_rules.BROADCAST_PRIORITY, {"eth_dst": switch_rules.EVERYONE})):
+            switch_rules.set_meter(datapath, meter, rate)
+            datapath.send_msg(switch_rules.add(datapath, FORWARD, priority, {"in_port": port, **match}, self._to_controller(datapath, meter), LIMIT_COOKIE))
 
     # Instructions that send a packet to the controller, limited by the meter of a port if one is given.
     @staticmethod
@@ -409,7 +416,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         out_port = self.mac_to_port.get(dpid, {}).get(dst, ofproto.OFPP_FLOOD)
         # If destination is found (not FLOOD), an IPv4 (Internet) packet gets a rule on the switch.
         # A multicast stream gets one as well, which sends it everywhere. In monitor mode the switch finds the way.
-        is_multicast = is_group_address(dst) and dst != "ff:ff:ff:ff:ff:ff"
+        is_multicast = is_group_address(dst) and dst != switch_rules.EVERYONE
         needs_rule = kind == IPV4 and header is not None and (out_port != ofproto.OFPP_FLOOD or is_multicast or self.monitor_only)
         if kind == IPV4 and header is not None:
             flow = (src, dst, header.src, header.dst, header.proto)
@@ -448,7 +455,8 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         if waiting > MAX_WAITING_PACKETS:
             return None
         answers = needs_rule and self._answers(flow)
-        if enters_here and waiting == 0 and not answers and self._keeps_the_controller_busy(datapath, in_port, needs_rule):
+        if enters_here and waiting == 0 and not answers and self._keeps_the_controller_busy(
+                datapath, in_port, CONVERSATIONS if needs_rule else ARP_PACKETS if kind == ARP and out_port != ofproto.OFPP_FLOOD else BROADCASTS):
             if needs_rule:  # Otherwise its next packet would look like one that was waiting for the rule
                 del self.installed[(dpid, *flow)]
             return None
@@ -648,11 +656,10 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
 
     # Returns True for packets that are too many for the controller. Neither a block rule nor a limit for each
     # network card would help: the sender can use the address of another host, or many addresses.
-    def _keeps_the_controller_busy(self, datapath, port, is_conversation):
+    def _keeps_the_controller_busy(self, datapath, port, what):
         now, dpid = time.monotonic(), datapath.id
-        limit, what = ((self.policy.port(dpid, port).new_conversations, "new conversations") if is_conversation else
-                       (MAX_PACKETS_WITHOUT_RULE, "broadcasts or packets to unknown targets"))
-        sender = (dpid, port, is_conversation)
+        limit = self.policy.port(dpid, port).new_conversations if what == CONVERSATIONS else MAX_PACKETS_WITHOUT_RULE
+        sender = (dpid, port, what)
         started, count = self.without_rule.get(sender, (now, 0))
         if now - started > SOURCE_WINDOW_SECONDS:
             started, count = now, 0

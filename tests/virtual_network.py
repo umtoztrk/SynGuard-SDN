@@ -27,6 +27,7 @@ from control_channel import SMALL_PACKET_BYTES, apply_limits
 POLICY = Path(__file__).parent.parent / "policies" / "start-topology.json"
 TCP, UDP, ICMP = 6, 17, 1
 FIN, SYN, RST, ACK = 1, 2, 4, 16
+ARP = 0x0806
 PING, PONG = 8, 0  # In the field "flags", for ICMP
 EVERYONE = "ff:ff:ff:ff:ff:ff"
 # Where the hosts are connected, and the links between the switches, as in policies/start-topology.json

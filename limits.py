@@ -81,6 +81,10 @@ MAX_NEW_CONVERSATIONS = Port().new_conversations  # The network policy can chang
 # of all others wait behind them. So the switch itself drops what one port sends beyond this rate.
 # It must allow more than MAX_PACKETS_WITHOUT_RULE, or such a flood would not be reported any more.
 MAX_PACKETS_PER_SECOND_AND_PORT = 1000
+# ARP between hosts that know each other, and broadcasts, have limits of their own. A server that is flooded from forged
+# addresses asks everybody for each of them. If its answers to others had to wait behind that, nobody could reach it.
+MAX_ARP_PER_SECOND = 300
+MAX_BROADCASTS_PER_SECOND = 300
 
 # Only the port where a packet enters the network counts it. Between two switches, an attacker could use up the
 # limits of the hosts behind the same port. A packet passes all switches within this time.

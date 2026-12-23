@@ -370,7 +370,7 @@ class PacketsToTheController(ControllerTest):
             self.at(second)
             self.arp_in(self.switch, 4)
             self.arp_in(other, 4, port=9)
-        self.assertEqual({key: count for key, (_, count) in self.controller.without_rule.items()}, {(2, 4, False): 1, (1, 4, False): 3})
+        self.assertEqual({key: count for key, (_, count) in self.controller.without_rule.items()}, {(2, 4, sdn_controller.BROADCASTS): 1, (1, 4, sdn_controller.BROADCASTS): 3})
 
     def test_a_repeated_broadcast_of_another_host_is_counted(self):
         """h7 sends a broadcast on switch 2. h4 hears it on switch 1 and repeats it."""
@@ -386,7 +386,7 @@ class PacketsToTheController(ControllerTest):
         self.assertEqual([e["reason"][-16:] for e in self.sent_events()], ["switch 1, port 4"])
 
     def counted(self, port, is_conversation=False, dpid=1):
-        return self.controller.without_rule.get((dpid, port, is_conversation), (0, 0))[1]
+        return self.controller.without_rule.get((dpid, port, sdn_controller.CONVERSATIONS if is_conversation else sdn_controller.BROADCASTS), (0, 0))[1]
 
     def test_a_host_on_the_same_switch_cannot_repeat_packets_uncounted(self):
         for port in [4] * 10 + [5] * 7:
@@ -501,7 +501,7 @@ class PacketsToTheController(ControllerTest):
         self.packet_in(self.switch, src=SERVER, dst=3)
         for _ in range(MAX_WAITING_PACKETS):
             self.packet_in(self.switch, src=4)
-        self.assertEqual(self.controller.without_rule[(1, 4, True)][1], 1)
+        self.assertEqual(self.controller.without_rule[(1, 4, sdn_controller.CONVERSATIONS)][1], 1)
 
     def test_a_group_address_cannot_be_a_sender(self):
         for mac in ("ff:ff:ff:ff:ff:ff", "01:00:5e:00:00:01"):

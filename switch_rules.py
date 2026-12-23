@@ -25,6 +25,8 @@ FREE_PRIORITY = 71      # Exception from it for users who were there before
 # Priorities in FORWARD. Priority 0 sends everything unknown to the controller.
 LIMIT_PRIORITY = 1      # The same for one port, but with a limited rate
 NATIVE_PRIORITY = 2     # Protocols that the switch forwards without the controller
+ARP_PRIORITY = 3        # Like LIMIT_PRIORITY, but only for ARP to one host
+BROADCAST_PRIORITY = 4  # and for broadcasts
 FORGED_PRIORITY = 5     # Drops the forged addresses of a host, but not its running conversations
 KNOWN_PRIORITY = 6      # Exception from it for the addresses the host really uses
 WIDE_PRIORITY = 8       # All conversations between two network cards, if there are too many rules
@@ -41,12 +43,14 @@ BLOCK_COOKIE = 0x5D5 << 32          # The lower half is the number of the block
 CLASS_MASK, EXACT = 0xFFFFFFFF00000000, 0xFFFFFFFFFFFFFFFF
 
 # Meters. The numbers must not overlap, and ports have at most 16 bits here.
-IPV6_METERS, TARGET_METERS = 0x10000, 0x20000  # Below: one for each port, for what it sends to the controller
+# Below: one for each port, for what it sends to the controller
+IPV6_METERS, TARGET_METERS, ARP_METERS, BROADCAST_METERS = 0x10000, 0x20000, 0x30000, 0x40000
 MAX_PORT = 0xFFFF
 
 EXCEPTION_SECONDS = BLOCK_SECONDS * (MAX_RENEWALS + 2)
 
 IPV4, ARP, IPV6 = 0x0800, 0x0806, 0x86DD
+EVERYONE = "ff:ff:ff:ff:ff:ff"
 SYN, RST = (0x02, 0x12), (0x04, 0x04)  # TCP flags and mask: SYN without ACK, and RST
 
 

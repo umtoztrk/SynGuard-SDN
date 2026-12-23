@@ -6,7 +6,8 @@ misuse  attackers use the addresses of the server to have it blocked or to hide,
 hide    attackers use forged network cards to look like the victim of somebody else
 control a broken packet, broadcasts and thousands of new conversations against the controller itself
 evade   attackers change, copy and split their addresses, or hide behind a download (SG-H1 to SG-H4, SG-M1)
-users   nobody attacks: a fast transfer, video, DNS and IPv6 (SG-M2). Then a flood from behind the same address
+turn    attackers try to have the server blocked instead of themselves, or to lose a limit (S2-01, S2-02)
+users   nobody attacks: a fast transfer, video, DNS and IPv6 (SG-M2). Then floods from behind the same address
 monitor counts what arrives in a flood. Compare it with the same scenario and "plain", without a controller
 blocks  what a block does: installed, dropping, deleted by hand, and expired
 
@@ -41,6 +42,10 @@ def send(target, sender, source=None, address=None, options=b""):
     ip = struct.pack("!BBHHHBBH", 69, 0, 20 + len(tcp), 1, 0, 64, 6, 0) + (source or bytes([10]) + os.urandom(3)) + (address or bytes([10, 0, 0, target]))
     ip = ip[:10] + struct.pack("!H", checksum(ip)) + ip[12:]
     s.send(bytes([0, 0, 0, 0, 0, target]) + sender + struct.pack("!H", 0x0800) + ip + tcp)
+def ping(sender, source):  # An echo request of 98 bytes. The payload is zero, so the checksum is simple.
+    ip = struct.pack("!BBHHHBBH", 69, 0, 84, 1, 0, 64, 1, 0) + source + bytes([10, 0, 0, 2])
+    ip = ip[:10] + struct.pack("!H", checksum(ip)) + ip[12:]
+    return bytes([0, 0, 0, 0, 0, 2]) + sender + struct.pack("!H", 0x0800) + ip + struct.pack("!BBHHH", 8, 0, 0xf7ff, 0, 0) + bytes(56)
 own = dict(sender=bytes([0, 0, 0, 0, 0, me]), source=bytes([10, 0, 0, me]))
 def limited(rate, seconds):  # Yields for each packet, not faster than this many per second
     begin, count = time.time(), 0
@@ -52,8 +57,9 @@ def limited(rate, seconds):  # Yields for each packet, not faster than this many
             count += 1
         time.sleep(0.0005)
     print(f"{count} sent")
-if mode in ("target", "card", "copy", "split", "cards40", "syn", "udp"):
+if mode in ("target", "card", "copy", "split", "cards40", "syn", "pings", "random"):
     rate, seconds = int(sys.argv[3]), float(sys.argv[4])
+    pings = [ping(own["sender"], bytes([10, 0, 6, 40 + n])) for n in range(3)]
     for now, n in limited(rate, seconds):
         step = int(now / 0.3)
         if mode == "target": send(2, address=bytes([10, 0, 7, step % 250]), **own)
@@ -62,6 +68,8 @@ if mode in ("target", "card", "copy", "split", "cards40", "syn", "udp"):
         elif mode == "split": send(2, own["sender"], bytes([10, 0, 6, me * 10 + n % 3]))
         elif mode == "cards40": send(2, bytes([2, 0, 0, 0, 3, n % 40]), bytes([10, 0, 5, n % 40]))
         elif mode == "syn": send(2, **own)
+        elif mode == "pings": s.send(pings[n % 3])
+        elif mode == "random": send(2, own["sender"])
     sys.exit()
 if mode == "broken":
     for target in (2, 3, 99): send(target, options=bytes([99, 0, 0, 0]), **own)
@@ -162,16 +170,16 @@ def dump(switch):
 def blocked():
     flows = "".join(dump(s) for s in net.switches)
     names = set()
-    # 100: one conversation, 70: a port with a limited rate, 60: other network cards at a port, 5: the forged addresses of one host
-    for priority, rule in re.findall(r"priority=(100|70|60|5),(\S*)", flows):
+    # 100: one conversation, 70 and 65: a limited rate, 60: other network cards at a port, 5: the forged addresses of one host
+    for priority, rule in re.findall(r"priority=(100|70|65|60|5),(\S*)", flows):
         part = dict(re.findall(r"(in_port|dl_src|dl_dst|nw_src|nw_dst)=\"?([\w.:-]+)", rule))
         # Mininet numbers the network cards like the hosts, so h4 has 00:00:00:00:00:04
         sender = f"h{int(part['dl_src'][-2:], 16)}" if "dl_src" in part else None
         if priority == "5" and "in_port" in part:  # Newer versions block a forger on its port only, and not the owner of the address
             names.add(f"new addresses with the MAC of {sender} on one port")
             continue
-        if priority in ("70", "60"):
-            names.add(("limited: " if priority == "70" else "other cards at ") + (sender or f"port {part.get('in_port')}"))
+        if priority in ("70", "65", "60"):
+            names.add({"70": "limited: ", "65": "new connections limited: ", "60": "other cards at "}[priority] + (sender or f"port {part.get('in_port')}"))
             continue
         address = part.get("nw_src", "").replace("10.0.0.", "h") or None
         name = f"{sender} as {address}" if sender and address and sender != address else address or sender
@@ -373,6 +381,32 @@ def evade():
     run("h2", "ss -s > /tmp/ss.log")
 
 
+def turn():
+    start_streams()
+
+    def attack(what, host, command, seconds):
+        print(f"== {what}", flush=True)
+        background("h1", f"python3 /tmp/streams.py pull {seconds}", "download")
+        background("h5", f"python3 /tmp/streams.py ask {seconds} 300 {SERVER} 5300 64", "honest")
+        background(host, command, "attack")
+        for _ in range(3):
+            time.sleep(seconds / 3)
+            report(("h1", "h5"))
+        time.sleep(1)
+        print(f"      h1 downloads from the server: {result('download')}\n      h5 asks the server: {result('honest')}", flush=True)
+    for n in range(3):
+        run("h4", f"ip addr add 10.0.6.{40 + n}/8 dev h4-eth0")
+        run("h2", f"ping -c 1 -W 2 10.0.6.{40 + n}")
+    attack("S2-01: h2 has sent a ping to three addresses of h4. Then h4 sends 120,000 pings/s from them", "h4", "python3 /tmp/raw.py h4-eth0 pings 120000 20", 21)
+    print("      the attacker: " + result("attack"), flush=True)
+    before = arriving()
+    attack("S2-02: h6 floods, and pulls its cable every 4 s to get a new network card address", "h6",
+           "for n in 1 2 3 4 5 6; do ip link set h6-eth0 down; ip link set h6-eth0 address 02:00:00:00:06:0$n; ip link set h6-eth0 up; "
+           "python3 /tmp/raw.py h6-eth0 target 40000 3.6; done", 24)
+    sent = sum(map(int, re.findall(r"(\d+) sent", result("attack"))))
+    print(f"      {arriving() - before} of {sent} packets of the attacker arrived (with the answers for the download)", flush=True)
+
+
 def users():
     start_streams()
     streams = (("h1", "push 15", "fast upload, on the switch of the server"), ("h5", "pull 15", "fast download, through five switches"),
@@ -385,7 +419,17 @@ def users():
     for host, _, name in streams:
         print(f"      {host}, {name}: {result(host)}", flush=True)
     report()
-    print("== h4 is a router: a download of 20 s. After 5 s somebody else behind the same address floods the server for 10 s", flush=True)
+    print("== h4 is a router: a download of 15 s. After 3 s, 5,000 connection attempts/s from behind it, each with another address", flush=True)
+    background("h4", "python3 /tmp/streams.py pull 15", "download")
+    background("h4", "python3 /tmp/streams.py ask 15 200 10.0.0.2 5300 64", "questions")
+    time.sleep(3)
+    background("h4", "python3 /tmp/raw.py h4-eth0 random 5000 10", "flood")
+    for _ in range(3):
+        time.sleep(3)
+        report(("h1", "h5"))
+    time.sleep(5)
+    print(f"      the download: {result('download')}\n      other questions: {result('questions')}", flush=True)
+    print("== a download of 20 s. After 5 s somebody else behind the same address floods the server for 10 s", flush=True)
     background("h4", "python3 /tmp/streams.py pull 20", "download")
     background("h4", "python3 /tmp/streams.py ask 20 200 10.0.0.2 5300 64", "questions")
     time.sleep(5)
@@ -448,7 +492,7 @@ try:
     print("h2 is the web server. ok = host reaches it, -- = it does not.\n\n== normal traffic", flush=True)
     time.sleep(8)
     report()
-    {"basic": basic, "forged": forged, "misuse": misuse, "hide": hide, "control": control, "evade": evade, "users": users,
+    {"basic": basic, "forged": forged, "misuse": misuse, "hide": hide, "control": control, "evade": evade, "turn": turn, "users": users,
      "monitor": monitor, "blocks": blocks}[sys.argv[1]]()
 finally:
     for host in net.hosts:
