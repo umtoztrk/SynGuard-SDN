@@ -41,6 +41,9 @@ MIN_FLOOD_PKTS_PER_S = 10
 # at full speed reached 21,000 in the Mininet lab.
 MAX_NORMAL_PKTS_PER_S = 50000
 
+# What the present model does: more small packets than this are a flood. Used only while the model does not answer.
+SMALL_FLOOD_PKTS_PER_S = 16500
+
 # Up to this average size a flow counts as "without content". The model was trained on flows
 # whose size is exactly 0, but a SYN packet has 54 to 74 bytes on the wire. With the old limit of
 # 70 bytes, ordinary SYN options or 1 % of large packets were enough to hide a flood.

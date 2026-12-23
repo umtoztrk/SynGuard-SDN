@@ -94,6 +94,19 @@ describe('reports on /api/traffic-log', () => {
         await server.sql(`UPDATE incidents SET updated_at = '2026-01-01T00:00:00.000Z' WHERE event_id IN (${events.map((e) => `'${e.event_id}'`).join(',')})`);
         const later = await shown();
         assert.deepEqual(events.map((e) => later[e.event_id]), ['unknown', 'unknown', 'unknown', 'expired', 'failed', 'limited']);
+
+        const port = attack({ block: 'limited', kind: 'port' }); // This one has a rule on the switch
+        await server.report({ events: [port] });
+        assert.equal((await incidents())[0].block, 'limited');
+        await server.sql(`UPDATE incidents SET updated_at = '2026-01-01T00:00:00.000Z' WHERE event_id = '${port.event_id}'`);
+        assert.equal((await incidents())[0].block, 'unknown');
+    });
+
+    test('whoever turns out to be a victim is not shown as an attacker any more', async () => {
+        const event = attack({ revision: 1 });
+        for (const kind of ['flood', 'reply']) await server.report({ events: [{ ...event, kind, revision: event.revision += 1 }] });
+        const [row] = await incidents();
+        assert.deepEqual([row.attack_type, row.severity], ['Reply to a Flood', 'INFO']);
     });
 
     test('no source address is exempt, not even the one of the lab server', async () => {

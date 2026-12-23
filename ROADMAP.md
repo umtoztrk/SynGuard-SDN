@@ -62,7 +62,7 @@ Finished parts, with the letters of the stage 1 findings (G: Gemini, O: Opus, 1 
 3. **Know what a block does.** Pending, installed, dropping, expired, failed, missing, with the dropped packets.
 4. **Keep incidents on disk.** A SQLite file next to the controller. The archive and the audit log of the backend have a
    limit, and audit entries wait while the database is locked (G1 F-11, G2 F-12, O3 F14).
-5. **Separate forwarding from security.** Three tables on each switch. In monitor mode the switches forward everything
+5. **Separate forwarding from security.** Four tables on each switch. In monitor mode the switches forward everything
    themselves (O2 F10). IPv6 is a setting.
 6. **Block less, and find more.** Rules know the IP protocol, transfers that are confirmed have no limit, services can be
    allowed, and TCP connection attempts have their own counter (G2 F-03, O1 M2, O2 F2 and F9, O3 F2 and F11).

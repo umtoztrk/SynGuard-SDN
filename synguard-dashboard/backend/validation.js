@@ -87,6 +87,18 @@ const CONTROLLER = {
     policy: optional(isPlainText(255)),
     problems: optional(isList(10, isPlainText(200))),
 };
+const NEEDED = ['switches', 'oldest_measurement', 'ai_works', 'mitigation'];
+
+// What the controller tells about itself must not be a reason to refuse its incidents. So a value that is not valid is
+// left out, and the dashboard names it. Only without the first four nothing works.
+function cleanController(controller) {
+    if (!isObject(controller)) return controller;
+    const wrong = Object.keys(CONTROLLER).filter((key) => !NEEDED.includes(key) && !CONTROLLER[key](controller[key]));
+    if (wrong.length === 0) return controller;
+    const problems = wrong.includes('problems') ? [] : controller.problems ?? [];
+    const clean = Object.fromEntries(Object.entries(controller).filter(([key]) => !wrong.includes(key)));
+    return { ...clean, problems: [...problems.slice(0, 9), `The controller sends values that are not valid: ${wrong.join(', ')}`] };
+}
 
 function checkReport({ measurements, events, controller }) {
     const problemIn = (name, rules, value) => {
@@ -101,4 +113,4 @@ function checkReport({ measurements, events, controller }) {
         || events.reduce((problem, e) => problem || problemIn('event', EVENT, e), null);
 }
 
-module.exports = { checkNewPassword, checkNewUser, checkCredentials, checkReport, isText };
+module.exports = { checkNewPassword, checkNewUser, checkCredentials, checkReport, cleanController, isText };

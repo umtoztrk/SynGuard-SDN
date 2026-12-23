@@ -1,19 +1,26 @@
-"""The rules on a switch, and the OpenFlow messages that install them. Three tables, so that forwarding does
+"""The rules on a switch, and the OpenFlow messages that install them. Four tables, so that forwarding does
 not depend on security:
 
-SECURITY  drops or limits what the detection has found. In monitor mode it lets everything through.
+SECURITY  drops what the detection has found. In monitor mode it lets everything through.
+LIMITS    limits the rate of a port. In monitor mode it lets everything through as well.
 COUNT     counts packets that need a counter of their own. It never drops anything.
 FORWARD   sends each packet to its target. One rule per conversation, and its counters are measured."""
 from os_ken.ofproto import ofproto_v1_3 as ofp
 
-SECURITY, COUNT, FORWARD = 0, 1, 2
+from limits import BLOCK_SECONDS, MAX_RENEWALS
+
+SECURITY, LIMITS, COUNT, FORWARD = 0, 1, 2, 3
 
 # Priorities in SECURITY, from weak to strong
 IPV6_PRIORITY = 2       # What the setting for IPv6 says
 CARD_PRIORITY = 60      # Drops network cards that do not belong to a port
 OWN_CARD_PRIORITY = 61  # Exception from it for the cards of this port
-SLOW_PRIORITY = 70      # A limited rate for a port that has sent several floods
 BLOCK_PRIORITY = 100    # Drops one conversation that is a flood
+
+# Priorities in LIMITS
+SYN_PRIORITY = 65       # A limited rate for the TCP connection attempts of a port
+SLOW_PRIORITY = 70      # A limited rate for a port that has sent several floods, or for a part of it
+FREE_PRIORITY = 71      # Exception from it for users who were there before
 
 # Priorities in FORWARD. Priority 0 sends everything unknown to the controller.
 LIMIT_PRIORITY = 1      # The same for one port, but with a limited rate
@@ -36,6 +43,8 @@ CLASS_MASK, EXACT = 0xFFFFFFFF00000000, 0xFFFFFFFFFFFFFFFF
 # Meters. The numbers must not overlap, and ports have at most 16 bits here.
 IPV6_METERS, TARGET_METERS = 0x10000, 0x20000  # Below: one for each port, for what it sends to the controller
 MAX_PORT = 0xFFFF
+
+EXCEPTION_SECONDS = BLOCK_SECONDS * (MAX_RENEWALS + 2)
 
 IPV4, ARP, IPV6 = 0x0800, 0x0806, 0x86DD
 SYN, RST = (0x02, 0x12), (0x04, 0x04)  # TCP flags and mask: SYN without ACK, and RST
@@ -90,14 +99,12 @@ def delete(datapath, cookie, mask=EXACT, table=ofp.OFPTT_ALL, port=ofp.OFPP_ANY,
         out_port=port, out_group=ofp.OFPG_ANY, cookie=cookie, cookie_mask=mask))
 
 
-def clean(datapath, monitor_only, ipv6):
-    """Deletes what an older version, the other mode or another setting has left behind. The permanent rules must
-    be installed already, so that no packet is lost meanwhile. Other rules of this mode stay, so that a restarted
-    controller does not interrupt anybody."""
+def clean(datapath, monitor_only):
+    """Deletes what an older version or the other mode has left behind. The permanent rules must be installed
+    already, so that no packet is lost meanwhile. Other rules of this mode stay, so that a restarted controller
+    does not interrupt anybody."""
     delete(datapath, FORWARD_COOKIE, table=SECURITY)  # Older versions had only one table
     delete(datapath, 0, table=SECURITY)
-    if ipv6 != "drop" or monitor_only:
-        delete(datapath, SETUP_COOKIE, table=SECURITY, eth_type=IPV6)
     if monitor_only:
         for cookie in (LIMIT_COOKIE, KNOWN_COOKIE, FORWARD_COOKIE):
             delete(datapath, cookie)
@@ -106,10 +113,17 @@ def clean(datapath, monitor_only, ipv6):
         delete(datapath, WATCH_COOKIE)
 
 
+def forget_ipv6(datapath):
+    """Deletes the rules of the last setting for IPv6. Two of them together would be undefined."""
+    for table, cookie in ((SECURITY, SETUP_COOKIE), (LIMITS, SETUP_COOKIE), (COUNT, COUNT_COOKIE), (FORWARD, SETUP_COOKIE)):
+        delete(datapath, cookie, table=table, eth_type=IPV6)
+
+
 def setup(datapath, monitor_only, ipv6, with_normal=True):
     """Returns the permanent rules of a switch, and which of them need the switch to forward by itself."""
     rules = [
-        add(datapath, SECURITY, 0, {}, [go_to(datapath, COUNT)], SETUP_COOKIE),
+        add(datapath, SECURITY, 0, {}, [go_to(datapath, LIMITS)], SETUP_COOKIE),
+        add(datapath, LIMITS, 0, {}, [go_to(datapath, COUNT)], SETUP_COOKIE),
         add(datapath, COUNT, 0, {}, [go_to(datapath, FORWARD)], SETUP_COOKIE),
     ]
     # Something must always work, also until the switch has refused what it does not support
@@ -132,6 +146,11 @@ def counters(datapath, port, ipv6):
         return add(datapath, COUNT, 1, {"in_port": port, **match}, [go_to(datapath, FORWARD)], COUNT_COOKIE, flags=ofp.OFPFF_RESET_COUNTS)
     return ([count({"eth_type": IPV4, "ip_proto": 6, "tcp_flags": value}) for value in (SYN, RST)],
             [count({"eth_type": IPV6})] if ipv6 else [])
+
+
+def exception(datapath, match):
+    """Longer than any limit, because it does nothing without one."""
+    return add(datapath, LIMITS, FREE_PRIORITY, match, [go_to(datapath, COUNT)], KNOWN_COOKIE, hard_timeout=EXCEPTION_SECONDS)
 
 
 def is_block(cookie):

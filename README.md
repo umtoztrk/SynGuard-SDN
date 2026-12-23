@@ -70,13 +70,17 @@ NETWORK_POLICY=policies/start-topology.json python3 sdn_controller.py   # start.
 
 | Port type | Meaning | What the controller does there |
 | --- | --- | --- |
-| `host` | One device | Only the first network card may use the port, until the cable is unplugged. After three floods within a minute, the whole port is limited to 1,000 packets per second. |
-| `shared` | Several devices behind a switch without OpenFlow, an access point or virtual machines | Each network card is judged alone. After three floods, only the way to the attacked target is limited. |
-| `router` | Other networks, or users who share one address (NAT) | Any number of IP addresses. Each one is judged alone. If a flood only opens connections, only new connections to the target are blocked, and the existing ones of all others behind the address go on. |
+| `host` | One device | Only the first network card may use the port, until the cable is unplugged or the card is silent for a minute. Another port can use its address only after ten minutes of silence. After three floods within a minute, the whole port is limited to 1,000 packets per second. |
+| `shared` | Several devices behind a switch without OpenFlow, an access point or virtual machines | Each network card is judged alone. After three floods, the card is limited, or the way to the attacked target if several cards take part. A device can change from one shared port to another within three seconds. |
+| `router` | Other networks, or users who share one address (NAT) | Any number of IP addresses. Each one is judged alone. If a flood only opens connections, only new connections to the target are blocked, and the existing ones of all others behind the address go on. After three floods, the way to the attacked target is limited. |
 | `switch` | Another switch of this controller | Nothing. The packets have been checked where they entered. |
 | `unknown` | Not described | The controller guesses, see the limits below. |
 
-A port can also have details: `{"type": "host", "macs": ["00:00:00:00:00:02"]}` ties it to a network card. Do this for servers, because without it the first one to use an address keeps it. `"cards"` allows more cards at a host port, `"new_conversations"` (within 10 seconds) and `"new_connections"` (per second) raise two limits. `"other_ports"` is the type of all ports that are not listed, and `"max_rules_per_switch"` limits the forwarding rules (default 10,000). `"services"` lists servers that may be faster than usual, for example a DNS server with 40,000 small packets per second from each client. [`policies/example-router.json`](policies/example-router.json) shows all of this. A mistake in the file stops the start.
+If others use a port as well, a limit does not affect the up to 100 fastest connections that were there more than ten seconds before.
+
+**Who has started it?** An attacked host answers, and its answers can be just as many as the attack. The controller asks where the packets enter, who has sent the first one, and whether somebody else uses the same address. If that is not certain, it only blocks the packets between these two hosts, never the whole port. A moment later the truth is visible: whoever only answers falls silent when the other side is stopped. Its block is removed, and the incident becomes a "Reply to a Flood".
+
+A port can also have details: `{"type": "host", "macs": ["00:00:00:00:00:02"]}` ties it to a network card. Do this for servers, because without it the first one to use an address keeps it. `"cards"` allows more cards at a host port, `"new_conversations"` (within 10 seconds) and `"new_connections"` (per second) raise two limits. `"other_ports"` is the type of all ports that are not listed, and `"max_rules_per_switch"` limits the forwarding rules (default 10,000). `"services"` lists servers that may be faster than usual, for example a DNS server with 40,000 packets per second. This limit is for everything that one sender (a port, or a network card at a shared port) sends to the service, whatever addresses it uses, and only for clients that use their own address. [`policies/example-router.json`](policies/example-router.json) shows all of this. A mistake in the file stops the start.
 
 ### Protocols
 
@@ -84,7 +88,7 @@ A port can also have details: `{"type": "host", "macs": ["00:00:00:00:00:02"]}` 
 | --- | --- | --- |
 | IPv4 | Examined. One rule per conversation | Examined, never dropped |
 | ARP | Checked for forged addresses, at most 500 per port within 10 seconds, together with other packets without a rule | Forwarded by the switch |
-| IPv6 | `IPV6=forward` (default): forwarded by the switch, **not examined**. Only a flood of more than 50,000 small packets per second from one port gets limited. `IPV6=limit`: at most 10,000 packets per second from each port. `IPV6=drop`: dropped | Always forwarded, whatever the setting is |
+| IPv6 | `IPV6=forward` (default): forwarded by the switch, **not examined**. Only if one port sends more than 50,000 small packets per second, its IPv6 is limited to that number. `IPV6=limit`: at most 10,000 packets per second from each port. `IPV6=drop`: dropped | Always forwarded, whatever the setting is |
 | Others, such as MPLS or PPPoE | Forwarded by the controller, at most 500 packets per port within 10 seconds | Forwarded by the switch |
 | VLAN tags | Read, but not kept apart: a host can reach other VLANs through this network | Forwarded by the switch |
 
@@ -92,15 +96,17 @@ If your servers have IPv6 addresses, an attacker can use IPv6 to get around the 
 
 ### Known limits
 
-* **Slow floods.** The model recognises floods of small packets (below 128 bytes on average) from about 16,500 packets per second. At ports of the policy, more is found: small packets of one sender to one target are added up, TCP connection attempts from 2,000 per second if they are most of what a port sends (otherwise from 10,000), and large packets that nobody answers from 5,000 (TCP) or 20,000 (UDP) per second. Slower floods are missed. So are floods of requests that a server really answers, for example web pages. This needs a better model.
+* **Slow floods.** The model recognises floods of small packets (below 128 bytes on average) from about 16,500 packets per second. At ports of the policy, more is found: small packets of one sender to one target are added up, TCP connection attempts from 2,000 per second if they are most of what a port sends (otherwise from 5,000, or 20,000 from a router), and large packets that nobody answers from 5,000 (TCP) or 20,000 (all others) per second. Slower floods are missed. So are floods of requests that a server really answers, for example web pages. This needs a better model.
 * **Busy services.** A client that exchanges more than about 16,500 small packets per second with one server, for example with a cache, looks like a flood. Several clients together may send 50,000 to one server. List such services in the policy. Confirmed TCP transfers may be as fast as the line allows: 5.6 Gbit/s with packets of 1,500 bytes were not blocked in the lab.
+* **Hiding behind a download.** Whoever really downloads something can send small packets within the same connection that look like confirmations, up to one for each 1,000 bytes that it gets. The server drops them, but they arrive.
+* **Two routers.** If the confirmations of an upload come back through a router at another switch, that switch does not see the upload. More than about 16,500 confirmations per second (some 400 Mbit/s) then look like a flood.
 * **Ports that nobody has described.** Without a policy, a flood that changes its MAC address or its target several times per second gets through almost completely, and somebody who copies the MAC and IP address of a host can get it blocked for a minute. Many forged network cards can get an honest client blocked. These risks (SG-H1, SG-H3 and SG-M1 in the [roadmap](ROADMAP.md#risk-register)) are closed only at ports with a type.
 * **Who was first.** A host port without `macs` belongs to the first network card that is seen there. If an attacker uses the address of a server before the server has sent anything, the server is refused at its own port, and the dashboard shows it.
-* **The first second.** The switches are measured about once per second. So the first one or two seconds of every new flood arrive.
+* **The first seconds.** The switches are measured about once per second. So the first one or two seconds of every new flood arrive. If a victim has contacted the attacker first, it takes up to four. If the computer of the controller is busy, it takes longer, but the decisions stay the same.
 * **Broadcasts and new conversations.** They have no rule on the switch, so each of these packets goes to the controller. A switch passes on at most 1,000 per second from each port. From the port where they enter the network, the controller accepts 500 broadcasts or packets to unknown targets and 300 new conversations within 10 seconds (3,000 from a router), and reports more as "Controller Overload". The limit on the switch needs OpenFlow meters, which Open vSwitch supports.
 * **Many conversations.** If a switch has more rules than allowed, or one port uses half of them, new conversations between two network cards share one rule. Nobody loses the connection, but they are only measured together, so slower floods among them are missed.
 * **Loops and VLANs.** The network must not contain loops, because broadcasts would circle in them. `custom_topo.py` has one. VLANs are not kept apart.
-* **Switches.** They need OpenFlow 1.3 with three tables. Meters, TCP flags and the action NORMAL are used if they exist. The dashboard lists what a switch does not support. Only Open vSwitch was tested.
+* **Switches.** They need OpenFlow 1.3 with four tables. Meters, TCP flags and the action NORMAL are used if they exist. Without meters, a port that would be limited is closed for a minute. The dashboard lists what a switch does not support. Only Open vSwitch was tested.
 
 ### Monitor mode
 
@@ -113,7 +119,7 @@ Try the detection in a new network without letting it interrupt anyone: start th
 | Dashboard backend | Attacks are still blocked. Incidents wait in `controller_data/events.db` next to the controller (another place: `EVENT_STORE`), and are sent again after 1, 2, 4 ... 30 seconds. They survive a restart and a crash of the controller. Each has an ID, so none is stored twice. |
 | Too many waiting incidents | The file keeps at most 10,000 incidents and 64 MB. Then the oldest are given up, first those that are no attacks. The dashboard shows how many are waiting and lost. |
 | Full or broken disk of the controller | Up to 1,000 incidents wait in the memory. A damaged file is kept under another name. The dashboard shows it. |
-| AI service | Fixed limits still work: connection attempts, unanswered packets, and more than 50,000 packets per second. The dashboard says so. |
+| AI service | Fixed rules still work: connection attempts, unanswered packets, more than 16,500 small or 50,000 other packets per second. The dashboard says so. |
 | Controller | Existing conversations go on, and blocks end after 60 seconds. New conversations fail until it is back. In monitor mode nothing changes. |
 | Database locked by another program | Incidents wait in the controller. Entries of the audit log wait in the memory of the backend and keep their time. |
 

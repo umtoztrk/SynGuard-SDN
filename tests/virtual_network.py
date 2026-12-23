@@ -6,6 +6,7 @@ the rules do, not how fast something is. The Mininet lab in docs/security/minine
 from collections import Counter, defaultdict
 import os
 from pathlib import Path
+import random
 import struct
 import sys
 import time
@@ -17,6 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from os_ken.controller.handler import DEAD_DISPATCHER, MAIN_DISPATCHER
 from os_ken.ofproto import ofproto_v1_3 as ofp, ofproto_v1_3_parser as parser
+import requests
 
 import sdn_controller
 import switch_rules
@@ -25,6 +27,7 @@ from control_channel import SMALL_PACKET_BYTES, apply_limits
 POLICY = Path(__file__).parent.parent / "policies" / "start-topology.json"
 TCP, UDP, ICMP = 6, 17, 1
 FIN, SYN, RST, ACK = 1, 2, 4, 16
+PING, PONG = 8, 0  # In the field "flags", for ICMP
 EVERYONE = "ff:ff:ff:ff:ff:ff"
 # Where the hosts are connected, and the links between the switches, as in policies/start-topology.json
 HOSTS = {1: (3, 1), 2: (3, 2), 3: (4, 1), 4: (4, 2), 5: (6, 1), 6: (6, 2), 7: (7, 1), 8: (7, 2)}
@@ -119,7 +122,7 @@ class Switch:
         self.exact, self.rules = defaultdict(dict), defaultdict(list)
         self.meters = {}  # Per number: rate, tokens, time, dropped packets and bytes
         self.addresses = {}  # What the switch itself has learned, for packets that it forwards without the controller
-        self.xid = 0
+        self.xid, self.is_connected = 0, True
         self.packet_ins = Counter()
 
     def all_rules(self):
@@ -142,6 +145,8 @@ class Switch:
 
     # Answers arrive later, as in reality
     def answer(self, handler, request, **content):
+        if not self.is_connected:
+            return
         message = SimpleNamespace(datapath=self, xid=request.xid, **content)
         self.network.later.append(lambda: getattr(self.network.controller, handler)(SimpleNamespace(msg=message)))
 
@@ -284,7 +289,7 @@ class Switch:
             others = [target for target in targets if target != ofp.OFPP_CONTROLLER]
             if others:
                 self.output(port, others, packet, now)
-            if asks:
+            if asks and self.is_connected:
                 self.packet_ins[port] += now
                 message = SimpleNamespace(datapath=self, match={"in_port": port}, data=packet.frame(), buffer_id=ofp.OFP_NO_BUFFER)
                 for _ in range(now):
@@ -306,34 +311,47 @@ class Switch:
 
 
 class Host:
-    """A computer. It answers what it did not expect, like a real one: a listening server with SYN/ACK, others with RST."""
+    """A computer that answers like Linux: a listening server answers connection attempts with SYN/ACK, others with RST. It
+    refuses every SYN/ACK that it has not asked for, also from a server that it is talking to, and it answers pings.
+
+    is_raw: its attempts come from a tool such as hping3. Its system knows nothing about them and refuses all answers."""
     def __init__(self, network, number, listens=False):
         self.network, self.number, self.listens = network, number, listens
         self.mac, self.ip = mac(number), ip(number)
         self.received = Counter()  # Per packet
-        self.expected = set()  # Addresses that this host has contacted
+        self.opened = Counter()  # Per IP address: connection attempts without an answer yet
+        self.is_raw = False
 
     def send(self, to, count=1, **change):
         packet = Packet(self.mac, mac(to), self.ip, ip(to))._replace(**change)
-        if packet.kind == 0x0800 and packet.src_ip == self.ip:
-            self.expected.add(packet.dst_ip)
+        if packet.kind == 0x0800 and packet.src_ip == self.ip and packet.protocol == TCP and packet.flags & (SYN | ACK) == SYN and not self.is_raw:
+            self.opened[packet.dst_ip] += count
         self.network.send(self.number, packet, count)
 
     def receive(self, packet, count):
         self.received[packet] += count
-        if packet.dst != self.mac or packet.kind != 0x0800 or packet.dst_ip != self.ip or packet.protocol != TCP or packet.flags & RST:
+        if packet.kind != 0x0800 or packet.dst_ip != self.ip:
             return
         answer = Packet(self.mac, self.network.owner_of(packet.src_ip) or packet.src, self.ip, packet.src_ip)
-        if packet.flags & SYN and not packet.flags & ACK:
+        if packet.protocol == ICMP and packet.flags == PING:  # Linux also answers one that was sent to everybody
+            self.network.reactions.append((self.number, answer._replace(protocol=ICMP, flags=PONG, size=packet.size), count))
+        if packet.dst != self.mac or packet.protocol != TCP or packet.flags & RST or not packet.flags & SYN:
+            return
+        if not packet.flags & ACK:
             self.network.reactions.append((self.number, answer._replace(flags=SYN | ACK if self.listens else RST), count))
-        elif packet.flags & SYN and packet.src_ip not in self.expected:
-            self.network.reactions.append((self.number, answer._replace(flags=RST), count))
+            return
+        expected = min(count, self.opened[packet.src_ip])
+        self.opened[packet.src_ip] -= expected
+        if count > expected:
+            self.network.reactions.append((self.number, answer._replace(flags=RST), count - expected))
 
 
 class Network:
     def __init__(self, test, policy=POLICY, without=(), **settings):
         """test: the TestCase, to end the simulated clock with it."""
         self.time, self.test = 1000.0, test
+        self.order, self.late, self.waiting = random.Random(1), 0, []  # late: seconds until the counters are evaluated
+        self.is_mixed = True  # Who sends first is different in every step
         # Plain functions. A Mock would remember every call, and there are hundreds of thousands.
         for patch in (mock.patch.object(time, "monotonic", lambda: self.time), mock.patch("builtins.print", lambda *args, **options: None)):
             patch.start()
@@ -342,7 +360,7 @@ class Network:
         self.settings = {"CONTROLLER_API_KEY": "c" * 48, "EVENT_STORE": "", **({"NETWORK_POLICY": str(policy)} if policy else {}), **settings}
         self.start_controller()
         self.events, self.health = {}, None
-        self.backend_works = True
+        self.backend_works, self.is_ai_down = True, False
         self.hosts = {number: Host(self, number, listens=number == 2) for number in HOSTS}
         self.switches = {number: Switch(self, number, without) for number in range(1, 8)}
         for switch in self.switches.values():
@@ -352,7 +370,7 @@ class Network:
     def start_controller(self):
         with mock.patch.object(sdn_controller.hub, "spawn"), mock.patch.dict(os.environ, self.settings, clear=True):
             self.controller = sdn_controller.DDoSDetectionController()
-        self.controller.ai_session = SimpleNamespace(post=self.model)
+        self.controller.ai_session = SimpleNamespace(post=self.ask_ai)
         self.controller.report_session = SimpleNamespace(post=self.dashboard)
 
     def restart_controller(self):
@@ -368,16 +386,23 @@ class Network:
         return self.time - 1000
 
     def connect(self, switch):
+        switch.is_connected = True
         self.controller.switch_features_handler(SimpleNamespace(msg=SimpleNamespace(datapath=switch, n_tables=254)))
         self.controller._state_change_handler(SimpleNamespace(datapath=switch, state=MAIN_DISPATCHER))
 
     def disconnect(self, switch):
+        switch.is_connected = False
         self.controller._state_change_handler(SimpleNamespace(datapath=switch, state=DEAD_DISPATCHER))
 
     def port_status(self, host, is_up):
         switch, port = HOSTS[host]
         self.controller._port_status_handler(SimpleNamespace(msg=SimpleNamespace(
             datapath=self.switches[switch], reason=ofp.OFPPR_MODIFY, desc=SimpleNamespace(port_no=port, state=0 if is_up else ofp.OFPPS_LINK_DOWN))))
+
+    def ask_ai(self, *args, **options):
+        if self.is_ai_down:
+            raise requests.ConnectionError("refused")
+        return self.model(*args, **options)
 
     # The same decisions as the real model, see test_the_model_decides_like_this_rule in test_ai_service.py
     @staticmethod
@@ -423,6 +448,12 @@ class Network:
         self.controller._request_all_stats()
         self.settle()
         while not self.controller.stats_queue.empty():
+            self.waiting.append(self.controller.stats_queue.get())
+        due = [answer for answer in self.waiting if self.time - answer[-1] >= self.late]
+        self.waiting = [answer for answer in self.waiting if self.time - answer[-1] < self.late]
+        self.order.shuffle(due)  # A real network has no fixed order
+        for answer in due:
+            self.controller.stats_queue.put(answer)
             self.controller._evaluate_next()
         self.settle()
         self.report()
@@ -440,7 +471,8 @@ class Network:
             reactions, self.reactions = self.reactions, []
             for host, packet, count in reactions:
                 self.send(host, packet, count)
-            for send in traffic:
+            # Nobody is always the first to use what a limit lets through
+            for send in self.order.sample(traffic, len(traffic)) if self.is_mixed else traffic:
                 send(self.now - start)
             self.settle()
             self.time = round(self.time + STEP, 3)

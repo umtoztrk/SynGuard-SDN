@@ -471,7 +471,7 @@ class PacketsToTheController(ControllerTest):
             for n in range(80):
                 self.packet_in(self.switch, src=5, dst_ip=f"10.50.0.{n}")
                 self.answer(self.switch, flow(10 * (n + 2), n + 2))
-            self.assertEqual(self.controller._opener(detection.Flow((MAC[4], MAC[SERVER], "10.0.0.4", "10.0.0.2", 6), "", 1, 54)), (MAC[4], "10.0.0.4"))
+            self.assertEqual(self.controller._opener(detection.Flow((MAC[4], MAC[SERVER], "10.0.0.4", "10.0.0.2", 6), "", 1, 54)), MAC[4])
             self.assertEqual(len(self.controller.openers), 50)
 
     def test_refused_conversations_do_not_push_out_notes(self):
@@ -557,7 +557,7 @@ class PacketsToTheController(ControllerTest):
             self.packet_in(self.switch, src=SERVER, dst=4, port=6)
         self.packet_in(self.switch, src=4)
         key = (MAC[4], MAC[SERVER], "10.0.0.4", "10.0.0.2", 6)
-        self.assertEqual(self.controller._opener(detection.Flow(key, "", 1, 54)), (MAC[4], "10.0.0.4"))
+        self.assertEqual(self.controller._opener(detection.Flow(key, "", 1, 54)), MAC[4])
 
     def test_a_multicast_stream_gets_a_rule_that_sends_it_everywhere(self):
         self.packet_in(self.switch, src=4, dst_mac="01:00:5e:01:01:01", dst_ip="239.1.1.1")
@@ -705,6 +705,44 @@ class WatchingSwitches(ControllerTest):
         self.assertIs(self.controller.datapaths[1], new)
         self.disconnect(new)
         self.assertEqual(self.controller.datapaths, {})
+
+    def test_a_replaced_connection_is_closed(self):
+        """OS-Ken would keep two threads for it otherwise. Found in a run of 15 minutes, with 18 threads too many."""
+        self.switch.send = mock.Mock()
+        with mock.patch.object(sdn_controller.hub, "spawn", side_effect=lambda work, *args: work(*args)):
+            self.connect(self.switch)
+            self.switch.send.assert_not_called()
+            new = self.connect(FakeSwitch(1))
+        self.switch.send.assert_called_once_with(b"", True)
+        self.assertIs(self.controller.datapaths[1], new)
+
+    def test_reconnects_leave_nothing_behind(self):
+        """S2-25. Nobody refuses most of the optional rules, so they were remembered for ever."""
+        switch, sizes = self.switch, []
+        for n in range(30):
+            self.disconnect(switch)
+            switch = FakeSwitch(1)
+            switch.last_xid = 1000 * n
+            self.connect(switch)
+            sizes.append(len(self.controller.optional))
+        self.assertEqual(len(set(sizes)), 1)
+
+    def test_a_number_that_is_used_already_is_not_taken_again(self):
+        """S2-26. Three threads send messages, and OS-Ken counts them without a lock."""
+        self.decision = "drop"
+        self.answer(self.switch, flow(100, 10))
+        self.answer(self.switch, flow(60000, 11))
+        (used,) = self.controller.unconfirmed
+        take, tries = self.switch.set_xid, []
+
+        def take_twice(msg):
+            is_block = isinstance(msg, ofproto_v1_3_parser.OFPFlowMod) and switch_rules.is_block(msg.cookie) and True not in tries
+            tries.append(is_block)
+            msg.set_xid(used[1]) if is_block else take(msg)
+        self.switch.set_xid = take_twice
+        self.answer(self.switch, flow(60000, 12), flow(60000, 1, src=5))
+        self.assertIn(True, tries)
+        self.assertEqual(len(self.controller.unconfirmed), 2)
 
     def test_a_switch_is_asked_again_only_after_its_whole_answer_is_evaluated(self):
         ask, requests = self.controller._request_all_stats, self.switch.stats_requests
@@ -854,7 +892,7 @@ class Blocking(ControllerTest):
         (rule,) = self.switch.rules(BLOCK_PRIORITY)
         self.assertEqual(dict(rule.match.items()), {
             "in_port": 4, "eth_type": 0x0800, "eth_src": MAC[4], "ipv4_src": "10.0.0.4", "ipv4_dst": "10.0.0.2", "ip_proto": 6})
-        self.assertEqual(rule.hard_timeout, BLOCK_SECONDS)
+        self.assertEqual((rule.table_id, rule.hard_timeout), (switch_rules.SECURITY, BLOCK_SECONDS))
         self.assertEqual(rule.instructions[0].actions, [], "no action means drop")
 
     def blocks(self, switch=None):
@@ -1058,29 +1096,38 @@ class Blocking(ControllerTest):
         self.answer(self.switch, flow(80000, 2, src=1, mac=MAC[6]))
         self.assertEqual(self.blocks()[-1], (MAC[6], BLOCK_SECONDS))
 
-    def test_who_is_the_source_of_a_flood(self):
+    def test_who_has_started_a_flood(self):
         """h2 is a server. h4 floods it, or h6 does with the address of h4."""
         def role(suspect, others, opener=None):
             flows = [detection.Flow(tuple(f.match[n] for n in ("eth_src", "eth_dst", "ipv4_src", "ipv4_dst", "ip_proto")), str(n), f.packet_count, 54, f.match["in_port"])
                      for n, f in enumerate([suspect, *others])]
             self.controller.openers.clear()
             if opener:
-                sender, receiver = [((MAC[n], f"10.0.0.{n}")) for n in opener]
-                self.controller._note_opener(sender, receiver)
-            return self.controller._role(detection.Seen(1, flows), flows[0])
+                self.controller._note_opener((MAC[opener], *flows[0].key[1:]))
+            return self.controller._role(detection.Seen(1, flows, self.controller._is_same_place), flows[0])
         flood, answer, forged = flow(40000, 1), flow(39000, 1, src=SERVER, dst=4), flow(40000, 1, mac=MAC[6])
         refusal = flow(38000, 1)
         self.assertEqual(role(flood, []), "source", "nobody answers")
         self.assertEqual(role(flood, [flow(9000, 1, src=SERVER, dst=4)]), "source", "few answers")
-        self.assertEqual(role(flood, [answer], opener=(4, SERVER)), "source")
-        self.assertEqual(role(answer, [flood], opener=(4, SERVER)), "unclear", "both send the same")
+        self.assertEqual(role(flood, [answer], opener=4), "starter")
+        self.assertEqual(role(answer, [flood], opener=4), "unclear")
+        self.assertEqual(role(flood, [answer], opener=SERVER), "unclear", "somebody made the server call first")
         self.assertEqual(role(answer, [forged]), "victim", "h4 never asked")
-        # The server was seen first, because h6 had used another network card. h4 refuses its answers.
-        self.assertEqual(role(answer, [forged, refusal], opener=(SERVER, 4)), "victim")
-        self.assertEqual(role(refusal, [answer], opener=(SERVER, 4)), "unclear")
-        self.controller.shared[refusal.match["eth_src"], MAC[SERVER], "10.0.0.4", "10.0.0.2", 6] = (40000, sdn_controller.time.monotonic())
-        self.assertEqual(role(refusal, [answer], opener=(4, SERVER)), "victim", "another switch has seen somebody else with its address")
+        self.assertEqual(role(answer, [forged, refusal], opener=SERVER), "victim")
+        self.assertEqual(role(refusal, [answer]), "unclear")
+        self.controller.shared[flow(1, 1).match["eth_src"], MAC[SERVER], "10.0.0.4", "10.0.0.2", 6] = (40000, self.controller.clock)
+        self.assertEqual(role(refusal, [answer], opener=4), "victim", "another switch has seen somebody else with its address")
         self.assertEqual(role(flow(40000, 1, protocol=17), [answer]), "source", "another protocol is no reason")
+
+    def test_nobody_can_make_somebody_else_the_first(self):
+        """h4 writes the address of the server into a packet, or sends one to everybody. It is still the first."""
+        def opener():
+            return self.controller._opener(detection.Flow((MAC[4], MAC[SERVER], "10.0.0.4", "10.0.0.2", 6), "", 1, 54))
+        for trick in (dict(ip="10.0.0.2", dst_ip="10.0.0.4"), dict(dst_mac="ff:ff:ff:ff:ff:ff")):
+            self.start()
+            self.packet_in(self.switch, src=4, **trick)
+            self.packet_in(self.switch, src=SERVER, dst=4)
+            self.assertEqual(opener(), MAC[4])
 
     def test_an_attack_is_blocked_at_once_even_if_the_answers_are_faster(self):
         self.decision = "drop"

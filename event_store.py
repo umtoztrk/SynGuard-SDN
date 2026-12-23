@@ -27,6 +27,7 @@ class EventStore:
         self.sent = {}            # Per ID: revision of rows that are sent, but could not be deleted
         self.lost = self.refused = 0
         self.problem = None if path else "No file is configured"
+        self.is_first = True      # Not opened yet in this run
         self.next_try = 0
         with self.lock:
             self._open()
@@ -63,11 +64,12 @@ class EventStore:
             db.execute("""CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, revision INTEGER, important INTEGER,
                 created REAL, seen REAL, refused INTEGER DEFAULT 0, report TEXT)""")
             db.execute("CREATE TABLE IF NOT EXISTS totals (name TEXT PRIMARY KEY, value INTEGER)")
-            totals = dict(db.execute("SELECT name, value FROM totals"))
-            self.lost += totals.get("lost", 0)
-            # A newer dashboard may accept what an older one has refused
-            db.execute("UPDATE events SET refused = 0")
-            self._end_old_blocks(db)
+            if self.is_first:  # Not after a problem with the disk, because then we know better than the file
+                self.lost += dict(db.execute("SELECT name, value FROM totals")).get("lost", 0)
+                # A newer dashboard may accept what an older one has refused
+                db.execute("UPDATE events SET refused = 0")
+                self._end_old_blocks(db)
+                self.is_first = False
         except BaseException:
             db.close()
             raise
@@ -79,7 +81,7 @@ class EventStore:
             report = json.loads(text)
             if report["block"] == "pending":
                 report["block"] = "failed"  # Nobody knows whether the switch has installed it
-            elif report["block"] in ("installed", "dropping") and self.now() - seen > FINAL_SECONDS:
+            elif report["block"] in ("installed", "dropping", "limited") and self.now() - seen > FINAL_SECONDS:
                 report["block"] = "expired"
             else:
                 continue
@@ -100,7 +102,8 @@ class EventStore:
         self.next_try = time.monotonic() + RETRY_SECONDS
 
     # Runs a write with everything it needs to be complete. Returns False if the disk does not work.
-    def _write(self, work, may_make_room=True):
+    # tries: how often a tenth of the rows may be given up to make room
+    def _write(self, work, tries=10):
         self._open()
         if not self.db or time.monotonic() < self.next_try:
             return False
@@ -114,13 +117,14 @@ class EventStore:
             return True
         except sqlite3.Error as e:
             self.lost = lost
+            is_at_its_limit = tries and self._is_at_its_limit()  # Before the rollback, or the pages of this work are missing
             try:
                 if self.db.in_transaction:
                     self.db.execute("ROLLBACK")
             except sqlite3.Error:
                 pass
-            if may_make_room and self._is_at_its_limit() and self._write(lambda db: self._drop(db, None), False):
-                return self._write(work, False)
+            if is_at_its_limit and self._write(lambda db: self._drop(db, None), 0):
+                return self._write(work, tries - 1)
             self._fails(e)
             return False
 

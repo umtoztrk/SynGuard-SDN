@@ -81,7 +81,7 @@ for n in range(start, start + 100000):
         first.put([row(1, block="pending"), row(2, block="dropping", age=100), row(3, block="installed", age=5), row(4, block="limited", age=100)])
         first.close()
         states = {report["reason"][-1]: (report["block"], report["revision"]) for _, _, report in self.open().take(10)}
-        self.assertEqual(states, {"1": ("failed", 2), "2": ("expired", 2), "3": ("installed", 1), "4": ("limited", 1)})
+        self.assertEqual(states, {"1": ("failed", 2), "2": ("expired", 2), "3": ("installed", 1), "4": ("expired", 2)})
 
     def test_an_incident_that_was_stored_is_not_sent_again_after_a_restart(self):
         first = self.open()
@@ -192,6 +192,32 @@ class Limits(StoreTest):
             self.assertEqual((self.reasons(store), len(store)), (["attack 2"], 1))
         store.put([row(3)])  # Now it works, so the old row is removed as well
         self.assertEqual(store.db.execute("SELECT count(*) FROM events").fetchone()[0], 2)
+
+
+    def test_a_problem_with_the_disk_changes_neither_the_count_nor_the_states(self):
+        store = self.open(max_events=3)
+        store.put([row(n, block="pending") for n in range(7)])
+        for _ in range(5):
+            store._fails(OSError("no access"))
+            store.next_try = 0
+            store.put([])
+        self.assertEqual((store.state()["lost"], store.state()["on_disk"]), (4, True))
+        self.assertEqual({(report["block"], revision) for _, revision, report in store.take(10)}, {("pending", 1)})
+
+
+    def test_many_incidents_at_once_find_room_too(self):
+        """They need more than the tenth of a small file that is made free in one step."""
+        for count in (20, 40):
+            with self.subTest(count=count):
+                self.path = self.path.with_name(f"{count}.db")
+                store = self.open(max_bytes=200 * 1024)
+                for n in range(0, 400, count):
+                    store.put([row(n + i, age=400 - n - i, text="x" * 1000) for i in range(count)])
+                state = store.state()
+                self.assertTrue(state["on_disk"], store.problem)
+                self.assertEqual(state["waiting"] + state["lost"], 400)
+                self.assertIn(f"{399:032x}", [name for name, _, _ in store.take(1000)], "the newest one is there")
+                self.assertLessEqual(self.path.stat().st_size, 200 * 1024)
 
 
 class BrokenFile(StoreTest):

@@ -117,13 +117,17 @@ class Policy:
     def port(self, dpid, number):
         return self.ports.get((dpid, number), self.other_ports)
 
+    def __post_init__(self):
+        self.by_address = {}  # Asked for every flow, and there can be thousands
+        for service in self.services:
+            self.by_address.setdefault((str(service.address), service.protocol), []).append(service)
+
     def service(self, src_ip, dst_ip, protocol):
         """The service that this traffic belongs to, in either direction."""
-        for service in self.services:
-            if service.protocol == protocol:
-                for server, client in ((dst_ip, src_ip), (src_ip, dst_ip)):
-                    if IPv4Address(server) == service.address and IPv4Address(client) in service.clients:
-                        return service
+        for server, client in ((dst_ip, src_ip), (src_ip, dst_ip)):
+            for service in self.by_address.get((server, protocol), ()):
+                if IPv4Address(client) in service.clients:
+                    return service
         return None
 
 

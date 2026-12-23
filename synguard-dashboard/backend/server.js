@@ -8,7 +8,7 @@ const { Server } = require('socket.io');
 const sqlite3 = require('sqlite3').verbose();
 const { loadConfig, initialAdmin, ConfigError } = require('./config');
 const { createAuth, requireServiceKey, fail } = require('./auth');
-const { checkCredentials, checkNewPassword, checkNewUser, checkReport, isText } = require('./validation');
+const { checkCredentials, checkNewPassword, checkNewUser, checkReport, cleanController, isText } = require('./validation');
 const { prepareIncidents, storeIncidents, readIncidents, limitIncidents, isAttack } = require('./incidents');
 const { createAudit } = require('./audit');
 const { createRetention } = require('./retention');
@@ -299,7 +299,7 @@ app.get('/api/system', requireAuth, async (req, res) => {
 // The controller sends what it has measured, decided and done. Nothing is judged again here: an
 // exception for single addresses would hide every attack that uses such an address as its source.
 app.post('/api/traffic-log', async (req, res) => {
-    const report = req.body ?? {};
+    const report = { ...req.body, controller: cleanController(req.body?.controller) };
     const problem = checkReport(report);
     if (problem) return fail(res, 400, problem);
 

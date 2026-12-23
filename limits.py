@@ -104,8 +104,18 @@ MAX_FLOODS_PER_PORT = 3
 MAX_BLOCKS_PER_FLOOD = 5       # With more addresses than this at the same time, the port is limited at once
 MIN_SHARE_OF_FLOOD = 0.05      # Of several flows that are a flood together, those below this share are left alone
 SLOW_PACKETS_PER_SECOND = 1000
+MAX_UNCERTAIN_BLOCKS = 20      # At the same time, if it is not certain who has started the flood
+MAX_KNOWN_USERS = 100          # Users of a shared port or router who keep their connection when the port is limited
+MAX_CARD_BLOCKS = 20           # Rules for single network cards that belong to another port, for each port
 # How long a host with its cable still plugged in may be silent before another port can use its network card address
 CARD_SECONDS = 600
+# How long the card of a port may be silent before another one can use the same port, for example of a new computer behind
+# the same socket. Whoever is there already controls the port, so this only has to be longer than a flood needs. It is
+# shorter than a block, or the new computer would be refused again as soon as its block has ended.
+NEXT_CARD_SECONDS = 50
+# A phone that changes from one access point to another sends at once at the new port, and nothing at the old one. A copy
+# of its card sends at both. This is how long to wait to see the difference.
+MOVE_SECONDS = 2
 # TCP connection attempts per second that are a flood, if they are most of what the port sends, except refusals (RST).
 # A client that really works sends at least three packets per connection. Each port also has a fixed limit, see
 # network_policy.py.
@@ -113,7 +123,7 @@ MIN_SYN_FLOOD = 2000
 SYN_SHARE = 0.7
 # A receiver confirms at least every 64 KB, which are 45 full packets. Without that nobody wants the packets.
 # There are services over UDP that never answer, for example video, so they may be faster.
-ANSWERED_SHARE = 1 / 200
+ANSWERED_SHARE = 1 / 100
 MAX_UNANSWERED = {6: 5000, 17: 20000}  # Packets per second with TCP, and with UDP and all others
 REFUSED_SHARE = 0.4            # A transfer of which more than this is refused (RST) is no transfer
 REFUSING_SECONDS = 1.5         # A host that refuses packets gets this time until the flood behind them is found

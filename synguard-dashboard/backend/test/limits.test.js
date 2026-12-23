@@ -107,12 +107,24 @@ describe('the state of the system', () => {
         assert.equal(json.archive.waiting_audit_entries, 0);
     });
 
-    test('a controller cannot send anything it likes as its state', async () => {
-        for (const change of [{ policy: '<\u0000>' }, { problems: Array(11).fill('x') }, { problems: ['x'.repeat(201)] }, { queue: { waiting: 1 } },
+    test('a controller cannot send anything it likes as its state, but its incidents are stored all the same', async () => {
+        const token = await server.tokenFor(ADMIN);
+        const health = async () => (await server.request('GET', '/api/system', { token })).json.detection.health;
+        for (const change of [{ policy: 'a\u011f-politikas\u0131.json' }, { problems: Array(11).fill('x') }, { problems: ['x'.repeat(201)] }, { queue: { waiting: 1 } },
             { queue: { waiting: 1, lost: 0, refused: 0, on_disk: 'yes' } }, { ipv6: 'maybe' }, { blocks: 3 }, { memory_mb: -1 }]) {
+            const event = attack();
+            const [name] = Object.keys(change);
+            assert.equal((await server.report({ events: [event], controller: { ...CONTROLLER, ...change } })).status, 200, JSON.stringify(change));
+            assert.equal((await server.request('GET', '/api/incidents', { token })).json[0].event_id, event.event_id);
+            const shown = await health();
+            assert.deepEqual(shown.problems, [`The controller sends values that are not valid: ${name}`]);
+            assert.ok(name === 'problems' || !(name in shown));
+        }
+        for (const change of [{ switches: 'many' }, { mitigation: 'off' }, { ai_works: undefined }]) {
             assert.equal((await server.report({ controller: { ...CONTROLLER, ...change } })).status, 400, JSON.stringify(change));
         }
-        assert.equal((await server.report({ controller: CONTROLLER })).status, 200, 'an older controller does not send these values');
+        assert.equal((await server.report({ controller: CONTROLLER })).status, 200, 'an older controller does not send the other values');
+        assert.equal((await health()).problems, undefined);
     });
 });
 

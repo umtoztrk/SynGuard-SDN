@@ -56,7 +56,8 @@ async function prepareIncidents({ dbAll, dbRun }) {
 }
 
 // Resolves when the rows are really in the database. An event sent again only updates its state, and an
-// older report that arrives late changes nothing.
+// older report that arrives late changes nothing. The kind can change: at first nobody knows for sure who has
+// started a flood and who only answers.
 // One statement for the whole report: with one per event, a slow disk needed longer than the
 // controller waits, so that it sent the same events again for ever.
 function storeIncidents(dbRun, events, adminId) {
@@ -66,6 +67,7 @@ function storeIncidents(dbRun, events, adminId) {
             detection_time, probability, reason, packets_per_second, switches, block, revision, dropped_packets, dropped_bytes, updated_at, user_id)
         VALUES ${events.map(() => row).join(', ')}
         ON CONFLICT (event_id) DO UPDATE SET switches = excluded.switches, block = excluded.block,
+            attack_type = excluded.attack_type, severity = excluded.severity,
             packets_per_second = excluded.packets_per_second, revision = excluded.revision, updated_at = excluded.updated_at,
             dropped_packets = excluded.dropped_packets, dropped_bytes = excluded.dropped_bytes
             WHERE excluded.revision >= incidents.revision`,
@@ -83,11 +85,12 @@ function storeIncidents(dbRun, events, adminId) {
 function readIncidents(dbAll, before) {
     return dbAll(`SELECT id, timestamp, source_ip, attack_type, severity, detection_time, probability, user_id, event_id, source_mac,
             target_ip, reason, packets_per_second, switches, dropped_packets, dropped_bytes, updated_at,
-            CASE WHEN block IN ('pending', 'installed', 'dropping') AND updated_at < ? THEN 'unknown' ELSE block END AS block
+            CASE WHEN updated_at < ? AND (block IN ('pending', 'installed', 'dropping') OR block = 'limited' AND attack_type = ?)
+                THEN 'unknown' ELSE block END AS block
         FROM incidents
         WHERE ? IS NULL OR (timestamp, id) < (SELECT timestamp, id FROM incidents WHERE id = ?)
         ORDER BY timestamp DESC, id DESC LIMIT 100`,
-    [new Date(Date.now() - SILENT_MINUTES * 60_000).toISOString(), before, before]);
+    [new Date(Date.now() - SILENT_MINUTES * 60_000).toISOString(), KINDS.port.type, before, before]);
 }
 
 // Deletes the oldest rows above the limit, first those that are no attacks. Resolves with their number.
