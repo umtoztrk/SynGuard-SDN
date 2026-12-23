@@ -76,6 +76,40 @@
       "switches": [
         "1"
       ]
+    },
+    {
+      "event_id": "00000000000000000000000000000003",
+      "kind": "overload",
+      "reason": "More than 500 broadcasts or packets to unknown targets from switch 1, port 6",
+      "age": 3.0,
+      "seen_ago": 3.0,
+      "src_mac": null,
+      "src_ip": null,
+      "dst_ip": null,
+      "packets_per_second": null,
+      "probability": null,
+      "decision_ms": null,
+      "block": "limited",
+      "switches": [
+        "1"
+      ]
+    },
+    {
+      "event_id": "00000000000000000000000000000004",
+      "kind": "new_hosts",
+      "reason": "More than 50 new MAC addresses on switch 1, port 7",
+      "age": 3.0,
+      "seen_ago": 3.0,
+      "src_mac": null,
+      "src_ip": null,
+      "dst_ip": null,
+      "packets_per_second": null,
+      "probability": null,
+      "decision_ms": null,
+      "block": "limited",
+      "switches": [
+        "1"
+      ]
     }
   ],
   "controller": {

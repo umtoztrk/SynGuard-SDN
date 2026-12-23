@@ -75,11 +75,12 @@ describe('reports on /api/traffic-log', () => {
     test('no source address is exempt, not even the one of the lab server', async () => {
         const kinds = ['flood', 'reply', 'echo', 'distributed', 'forged', 'new_hosts', 'overload'];
         // All at the same moment, so that the order of the report decides
-        const events = kinds.map((kind) => attack({ kind, src_ip: '10.0.0.2' }));
+        const events = kinds.map((kind) => attack({ kind, src_ip: '10.0.0.2', block: kind === 'overload' ? 'limited' : 'installed' }));
         assert.equal((await server.report({ events })).status, 200);
         const rows = (await incidents()).slice(0, 7).reverse();
         assert.deepEqual(rows.map((r) => [r.event_id, r.source_ip]), events.map((e) => [e.event_id, '10.0.0.2']));
         assert.deepEqual(rows.map((r) => r.severity), ['CRITICAL', 'INFO', 'INFO', 'CRITICAL', 'CRITICAL', 'CRITICAL', 'CRITICAL']);
+        assert.equal(rows.at(-1).block, 'limited');
     });
 
     test('normal measurements are not incidents', async () => {

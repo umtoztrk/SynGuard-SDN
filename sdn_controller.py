@@ -135,8 +135,7 @@ MAX_KNOWN_HOSTS = 10000
 
 # Packets for which no rule exists reach the controller: broadcasts, packets to unknown hosts, and the
 # first one of every conversation. More than this from one port within SOURCE_WINDOW_SECONDS would keep
-# the controller busy for everyone. The rest is ignored. Only the port where a packet enters the network
-# counts it: between two switches, an attacker could use up the share of the hosts behind the same port.
+# the controller busy for everyone. The rest is ignored.
 # Every switch sends such a packet to the controller again: with the seven switches of start.sh, seven times.
 MAX_PACKETS_WITHOUT_RULE = 500
 # A new conversation also leaves a rule behind. Reading the counters of 6000 rules takes the controller about half
@@ -148,7 +147,8 @@ MAX_NEW_CONVERSATIONS = 300
 # It must allow more than MAX_PACKETS_WITHOUT_RULE, or such a flood would not be reported any more.
 MAX_PACKETS_PER_SECOND_AND_PORT = 1000
 
-# A packet passes all switches within this time. Seen later again, it has entered the network once more.
+# Only the port where a packet enters the network counts it. Between two switches, an attacker could use up the
+# limits of the hosts behind the same port. A packet passes all switches within this time.
 ENTRY_SECONDS = 2
 
 # Everything known about a switch is forgotten when it has been away for this long
@@ -227,12 +227,12 @@ class Event:
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     started: float = field(default_factory=lambda: time.monotonic())
     last_seen: float = field(default_factory=lambda: time.monotonic())
-    states: dict = field(default_factory=dict)  # Per switch: pending, installed, failed, monitor or none
+    states: dict = field(default_factory=dict)  # Per switch: pending, installed, failed, monitor, limited or none
 
     def as_report(self):
         states = dict(self.states)
         # The worst state counts: one switch that lets the attack through is what matters
-        block = next((s for s in ("failed", "pending", "monitor", "installed") if s in states.values()), "none")
+        block = next((s for s in ("failed", "pending", "monitor", "limited", "installed") if s in states.values()), "none")
         now = time.monotonic()
         return {
             # Ages instead of times: a report can arrive late, and the clocks of two computers differ
@@ -278,7 +278,10 @@ class DDoSDetectionController(app_manager.OSKenApp):
         self.blocks = {}  # Per switch and block rule: when it was sent.
         # Per switch, port, and whether they start conversations: since when counted, and the packets.
         self.without_rule = {}
-        self.entries = {}  # Per sender and receiver of packets without a rule: when and where they entered the network.
+        # Per sender and receiver of packets that reached us: when they entered the network last, at which switch and
+        # port first, how many we have passed on at each switch where they entered, and how many of those each
+        # switch has shown us since.
+        self.entries = {}
         self.arrivals = {}  # Per switch and flow: when its rule was installed, and at which port its packets arrive.
         self.caught = {}  # Per switch and MAC address: until when it may not use new IP addresses.
         self.installed = {}  # Per switch and flow: when its rule was installed and the packets handled since.
@@ -444,14 +447,28 @@ class DDoSDetectionController(app_manager.OSKenApp):
         if is_group_address(src):
             return  # Not allowed. Learning it would send all broadcasts to this port only.
         self._forget_old_notes()
-        if self._is_one_new_host_too_many(dpid, in_port, src):
+
+        # If destination MAC port is known, use it; otherwise, send everywhere (FLOOD).
+        out_port = self.mac_to_port.get(dpid, {}).get(dst, ofproto.OFPP_FLOOD)
+        actions = [parser.OFPActionOutput(out_port)]
+        # If destination is found (not FLOOD), an IPv4 (Internet) packet gets a rule on the switch.
+        # A multicast stream gets one as well, which sends it everywhere.
+        is_multicast = is_group_address(dst) and dst != "ff:ff:ff:ff:ff:ff"
+        needs_rule = kind == IPV4 and header is not None and (out_port != ofproto.OFPP_FLOOD or is_multicast)
+        if kind == IPV4 and header is not None:
+            flow = (src, dst, header.src, header.dst)
+        else:
+            flow = (src, dst, getattr(header, "src_ip", None), getattr(header, "dst_ip", None))  # ARP or unknown
+
+        enters_here = self._enters_here(dpid, in_port, flow, needs_rule)
+        if enters_here and self._is_one_new_host_too_many(dpid, in_port, src):
             return
 
         # ARP tells the address of the sender as well, and a forger can lie in both
         ipv4_pkt = header if kind == IPV4 else None
         if header is not None:
             address = header.src if kind == IPV4 else header.src_ip
-            if self._uses_forged_addresses(datapath, in_port, src, address):
+            if self._uses_forged_addresses(datapath, in_port, src, address, enters_here):
                 return
 
         # Learning Phase: Record the port for this MAC address in the dictionary.
@@ -471,30 +488,19 @@ class DDoSDetectionController(app_manager.OSKenApp):
             else:
                 self.moved[(dpid, src)] = (now, in_port)
 
-        # A known host on another port may be a forger, who wants to look like the one who was attacked
-        if ipv4_pkt is not None and (is_home or now - self.moved.get((dpid, src), (-SOURCE_WINDOW_SECONDS,))[0] >= SOURCE_WINDOW_SECONDS):
-            self._note_opener((src, ipv4_pkt.src), (dst, ipv4_pkt.dst))
-
-        # If destination MAC port is known, use it; otherwise, send everywhere (FLOOD).
-        out_port = self.mac_to_port[dpid].get(dst, ofproto.OFPP_FLOOD)
-        actions = [parser.OFPActionOutput(out_port)]
-
-        # If destination is found (not FLOOD), install an IP-based RULE on the switch!
-        # If it's an IPv4 (Internet) packet. A multicast stream gets one as well, which sends it everywhere.
-        is_multicast = is_group_address(dst) and dst != "ff:ff:ff:ff:ff:ff"
-        needs_rule = ipv4_pkt is not None and (out_port != ofproto.OFPP_FLOOD or is_multicast)
-        if ipv4_pkt is not None:
-            flow = (src, dst, ipv4_pkt.src, ipv4_pkt.dst)
-        else:
-            flow = (src, dst, getattr(header, "src_ip", None), getattr(header, "dst_ip", None))  # ARP or unknown
         waiting = self._waiting_packets((dpid, *flow)) if needs_rule else 0
         if waiting > MAX_WAITING_PACKETS:
             return
         answers = needs_rule and self._answers((src, ipv4_pkt.src), (dst, ipv4_pkt.dst))
-        if waiting == 0 and not answers and self._keeps_the_controller_busy(dpid, in_port, flow, needs_rule):
+        if enters_here and waiting == 0 and not answers and self._keeps_the_controller_busy(dpid, in_port, needs_rule):
             if needs_rule:  # Otherwise its next packet would look like one that was waiting for the rule
                 del self.installed[(dpid, *flow)]
             return
+
+        # A known host on another port may be a forger, who wants to look like the one who was attacked
+        if ipv4_pkt is not None and (is_home or now - self.moved.get((dpid, src), (-SOURCE_WINDOW_SECONDS,))[0] >= SOURCE_WINDOW_SECONDS):
+            self._note_opener((src, ipv4_pkt.src), (dst, ipv4_pkt.dst))
+
         if out_port == in_port:
             return  # The receiver is behind the same port and has the packet already
         if needs_rule:
@@ -509,6 +515,8 @@ class DDoSDetectionController(app_manager.OSKenApp):
             mod = parser.OFPFlowMod(datapath=datapath, priority=FORWARD_PRIORITY, match=match, instructions=inst,
                                     idle_timeout=IDLE_SECONDS, cookie=FORWARD_COOKIE)
             datapath.send_msg(mod)
+        if enters_here:
+            self.entries[flow][2][dpid] += 1
 
         # Physically forward this first packet to its target port.
         data = None
@@ -516,6 +524,26 @@ class DDoSDetectionController(app_manager.OSKenApp):
             data = msg.data
         out = parser.OFPPacketOut(datapath=datapath, buffer_id=msg.buffer_id, in_port=in_port, actions=actions, data=data)
         datapath.send_msg(out)
+
+    # Returns False if another switch has passed this packet on. Then it has been checked and counted there.
+    def _enters_here(self, dpid, port, flow, needs_rule):
+        now = time.monotonic()
+        entry = self.entries.get(flow)
+        if entry is None or now - entry[0] > ENTRY_SECONDS:
+            # A switch that has lost its rules reports conversations that others still have a rule for
+            if needs_rule and any(flow_id(other, flow) in self.flow_stats.get(other, ()) for other in list(self.datapaths) if other != dpid):
+                return False
+            self.entries[flow] = [now, (dpid, port), defaultdict(int), defaultdict(int)]
+            return True
+        _, first, passed_on, seen = entry
+        if first == (dpid, port):
+            entry[0] = now
+            return True
+        # More packets than we have passed on elsewhere come from somebody who repeats them. Only if there is a
+        # rule, the other switches pass on more than we know of.
+        elsewhere = sum(count for switch, count in passed_on.items() if switch != dpid)
+        seen[dpid] += 1
+        return seen[dpid] > elsewhere and not (needs_rule and elsewhere)
 
     # Returns True if a port shows more new hosts than can be real. They are ignored, not learned.
     def _is_one_new_host_too_many(self, dpid, port, mac):
@@ -529,19 +557,14 @@ class DDoSDetectionController(app_manager.OSKenApp):
         self.new_hosts[(dpid, port)] = (started, count + 1)
         if count == MAX_NEW_HOSTS_PER_PORT:
             say(f"[🛡️ DEFENSE] Too many new MAC addresses on switch {dpid}, port {port}: IGNORING new ones!")
-            self._report(self._event("new_hosts", (dpid, port), {dpid: "none"}, reason=
+            self._report(self._event("new_hosts", (dpid, port), {dpid: "monitor" if self.monitor_only else "limited"}, reason=
                          f"More than {MAX_NEW_HOSTS_PER_PORT} new MAC addresses on switch {dpid}, port {port}"))
         return count >= MAX_NEW_HOSTS_PER_PORT and not self.monitor_only
 
     # Returns True for packets that are too many for the controller. Neither a block rule nor a limit for each
     # network card would help: the sender can use the address of another host, or many addresses.
-    def _keeps_the_controller_busy(self, dpid, port, key, is_conversation):
+    def _keeps_the_controller_busy(self, dpid, port, is_conversation):
         now = time.monotonic()
-        since, *place = self.entries.get(key, (now, dpid, port))
-        if now - since <= ENTRY_SECONDS and place[0] != dpid:
-            return False  # Another switch has passed it on, and has counted it
-        if now - since > ENTRY_SECONDS or place == [dpid, port]:
-            self.entries[key] = (now, dpid, port)
         limit, what = ((MAX_NEW_CONVERSATIONS, "new conversations") if is_conversation else
                        (MAX_PACKETS_WITHOUT_RULE, "broadcasts or packets to unknown targets"))
         sender = (dpid, port, is_conversation)
@@ -552,7 +575,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
         if count == limit:
             reason = f"More than {limit} {what} from switch {dpid}, port {port}"
             say(f"[🛡️ DEFENSE] {reason}: {'only reported' if self.monitor_only else 'the rest is ignored'}")
-            self._report(self._event("overload", (dpid, port), {dpid: "monitor" if self.monitor_only else "none"}, reason=reason))
+            self._report(self._event("overload", (dpid, port), {dpid: "monitor" if self.monitor_only else "limited"}, reason=reason))
         return count >= limit and not self.monitor_only
 
     # Removes everything that is no longer needed, at most once per SOURCE_WINDOW_SECONDS. Doing it
@@ -625,7 +648,7 @@ class DDoSDetectionController(app_manager.OSKenApp):
     # the owner: it is limited to the port of the forger, and it stops only new addresses. The ones
     # that this MAC address has used already keep working. That matters between switches, where the
     # forger and the owner share a port.
-    def _uses_forged_addresses(self, datapath, port, mac, ip):
+    def _uses_forged_addresses(self, datapath, port, mac, ip, enters_here):
         if ip == "0.0.0.0":
             return False  # A host that does not have an address yet
         now = time.monotonic()
@@ -637,6 +660,9 @@ class DDoSDetectionController(app_manager.OSKenApp):
             return ip not in known
         if ip in known and now - known[ip][0] > SOURCE_WINDOW_SECONDS:
             known[ip][1] = now
+            return False
+        if not enters_here:
+            self._know(known, ip, now)
             return False
 
         started, addresses = self.sources.get(host, (now, set()))
@@ -980,10 +1006,15 @@ class DDoSDetectionController(app_manager.OSKenApp):
                     continue 
                 flows.append(Flow(key, name, delta_pkts / delta_time, delta_bytes / delta_pkts))
                 # The conversation goes on, although no packet reaches the controller
-                note = self._opener_note(flows[-1])
                 address = self.known_addresses.get(datapath.id, {}).get(src_mac, {}).get(src_ip)
-                for last_use in filter(None, (note, address)):
-                    last_use[1] = max(last_use[1], received)
+                if address:
+                    address[1] = max(address[1], received)
+                pair = frozenset(((src_mac, src_ip), (dst_mac, dst_ip)))
+                with self.openers_lock:
+                    note = self.openers.pop(pair, None)
+                    if note:
+                        note[1] = max(note[1], received)
+                        self.openers[pair] = note  # At the end, because the first ones are forgotten first
 
         # Only flows that still exist are kept, so forged addresses cannot fill the memory
         self.flow_stats[datapath.id] = current
@@ -1016,6 +1047,10 @@ class DDoSDetectionController(app_manager.OSKenApp):
 
         def block(flow, kind, decision, seconds=BLOCK_SECONDS):
             flow.result = "DROP"
+            # The packets from before a block do not make a second incident of another kind
+            is_blocked = time.monotonic() - self.blocks.get((datapath.id, flow.rule), -BLOCK_SECONDS) < BLOCK_TAKES_EFFECT_SECONDS
+            if is_blocked and (kind, flow.rule) not in self.known_attacks:
+                return
             self._block_flow(datapath, report(flow, kind, decision), seconds)
             if kind in ("flood", "distributed") and not self.monitor_only:
                 self.caught[(datapath.id, flow.key[0])] = time.monotonic() + BLOCK_SECONDS
@@ -1129,13 +1164,10 @@ class DDoSDetectionController(app_manager.OSKenApp):
         _, cause, _ = self.attacks.get(frozenset((src_ip, dst_ip)), (0, None, None))
         return cause == flow.opposite
 
-    def _opener_note(self, flow):
+    def _opener(self, flow):
         src_mac, dst_mac, src_ip, dst_ip = flow.key
         with self.openers_lock:
-            return self.openers.get(frozenset(((src_mac, src_ip), (dst_mac, dst_ip))))
-
-    def _opener(self, flow):
-        note = self._opener_note(flow)
+            note = self.openers.get(frozenset(((src_mac, src_ip), (dst_mac, dst_ip))))
         return note[0] if note else None
 
     # Returns for how long to block traffic that seems to be only a reaction to a flood from somebody else:

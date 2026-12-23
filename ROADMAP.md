@@ -1,11 +1,11 @@
 # Roadmap
 
 The plan for branch `feature/platform-v2`. Reliability comes first, new features later. Every stage ends with tests, two
-independent reviews and a local commit. The starting point is the tag `checkpoint-2026-12-23`.
+independent reviews and a local commit (in the third round of stage 1 only one, because the quota for Gemini was used up). The starting point is the tag `checkpoint-2026-12-23`.
 
 | Stage | Content | State |
 | --- | --- | --- |
-| 1 | Protect the current version, plan | In review |
+| 1 | Protect the current version, plan | Done, waiting for the owner |
 | 2 | Reliability and correct blocking | Planned |
 | 3 | Model quality and benchmark | Planned |
 | 4 | Operator features | Planned |
@@ -15,22 +15,25 @@ independent reviews and a local commit. The starting point is the tag `checkpoin
 ## Stage 2: reliability
 
 In this order, because each step uses the one before. The letters in brackets are findings of the stage 1 reviews
-(G: Gemini, O: Opus, 1 or 2: the round) that were confirmed but need a design decision or the lab, so they were not
+(G: Gemini, O: Opus, 1 to 3: the round) that were confirmed but need a design decision or the lab, so they were not
 fixed in stage 1.
 
 1. **Know the ports.** A policy file says which switch port leads to a single host, a router or another switch.
    Most open problems come from guessing this. With it, a MAC address can be bound to its port, a host port can be
    closed after several floods from new MAC addresses, and a router may use many addresses.
    The port then becomes part of every measured rule and every block, instead of addresses that the sender chooses.
-   Closes: a copied identity (G1 F-02.1, O2 F5), changing MAC addresses (G1 F-05.1, G2 F-02), many cards that get an
+   After several floods from one port, the port itself is limited on its switch, and small packets are added up per port.
+   Closes: a copied identity (G1 F-02.1, O2 F5, O3 F6 and F7), **changing addresses faster than they are measured**
+   (O3 F1, G1 F-05.1, G2 F-02), many cards that get an
    honest client blocked (O2 F3), changing between addresses that were prepared before (G1 F-02.3), gateways that are
    blocked (O1 L2), a switch that claims the ID of another one (G1 F-06), hosts that move without a link change
    (O2 F6), VLANs (G2 F-06).
    *Done when* the attacks of these findings run in the lab, and the honest host keeps at least 95 % of its packets.
-   The tests get a switch with a real rule table for this (O2 F14, G2 F-11).
+   A flood that changes its addresses arrives for at most 10 % of the time.
+   The tests get a network of switches with real rule tables for this (O2 F14, O3 F13, G2 F-11).
 2. **Finish the protection of the control channel.** Since stage 1 each port has a rate limit on the switch and a
    limit for new conversations. Open: a switch without meters has only the second one, and the total number of rules is
-   not limited (rest of O1 M3, O2 F16). The dashboard shows dropped packets.
+   not limited (rest of O1 M3, O2 F16, O3 F8). The dashboard shows dropped packets.
 3. **Know what a block does.** The barrier only proves that the switch has processed the rule. The statistics answers
    already contain the block rules and their counters, so no extra requests are needed.
    States: pending, installed, dropping (its packet counter grows), expired, failed, missing.
@@ -38,7 +41,7 @@ fixed in stage 1.
 4. **Keep incidents on disk.** A SQLite file next to the controller, written only by the reporter thread. It is in the
    Python standard library, and the event ID already prevents doubles. Backoff with a limit, a maximum size, and a
    count of waiting and lost incidents in the dashboard. The backend database gets WAL mode, a limit for old rows, and
-   does not lose audit entries while it is locked (G1 F-11, G2 F-12).
+   does not lose audit entries while it is locked (G1 F-11, G2 F-12, O3 F14).
    *Done when* incidents survive a killed controller and a backend that is away for longer than a test run, and the
    packet handler is not slower than before.
 5. **Separate forwarding from security.** Monitor mode must not drop anything because of a security decision. Today the
@@ -46,7 +49,8 @@ fixed in stage 1.
    *Done when* the same traffic arrives completely in monitor mode and with a plain learning switch.
 6. **Block less, and find more.** Forwarding rules get the IP protocol, so that a UDP flood no longer blocks TCP between
    the same hosts, and large UDP packets cannot hide small TCP ones. The limits are given per link speed and service in
-   the policy file, and also cover the sum of large packets to one target (G1 F-05.2, O1 M2, O2 F2 and F9). SYN
+   the policy file, and also cover the sum of large packets to one target (G1 F-05.2, O1 M2, O2 F2 and F9,
+   O3 F2 and F11). SYN
    packets need a counter of their own, so that they do not pass as the confirmations of a download (G2 F-03).
    OpenFlow 1.3 cannot match them, but Open vSwitch can.
    *Done when* DNS, backup, video and download profiles run in the lab, with the rate of wrong blocks written down.
@@ -64,7 +68,7 @@ models. The script that trained them has not been found.
 - A second test set with sessions recorded in the lab, because the columns of the data set are calculated in a different
   way than the live values. It is always reported separately.
 - The rule "below 128 bytes and more than 16,529 packets/s" is the baseline. A model is worth its effort only if it
-  is better (O2 F8, G2 F-08).
+  is better (O2 F8, O3 F12, G2 F-08).
 - The present model files stay unchanged. No new model is activated without the approval of the owner.
 - The data set stays out of Git until its source and licence are known.
 

@@ -69,7 +69,7 @@ test('only a running detection looks good', () => {
 });
 
 test('a block counts as good only when the switches have confirmed it', () => {
-  const good = ['installed', 'pending', 'failed', 'monitor', 'none', null].filter((block) => describeBlock(block).good);
+  const good = ['installed', 'pending', 'failed', 'monitor', 'limited', 'none', null].filter((block) => describeBlock(block).good);
   assert.deepEqual(good, ['installed']);
 });
 

@@ -353,6 +353,137 @@ class PacketsToTheController(ControllerTest):
             self.arp_in(other, 4, port=9)
         self.assertEqual({key: count for key, (_, count) in self.controller.without_rule.items()}, {(2, 4, False): 1, (1, 4, False): 3})
 
+    def test_a_repeated_broadcast_of_another_host_is_counted(self):
+        """h7 sends a broadcast on switch 2. h4 hears it on switch 1 and repeats it."""
+        other = self.connect(FakeSwitch(2))
+        self.at(0)
+        self.arp_in(other, 7)
+        self.assertEqual(len(self.arp_in(self.switch, 7, port=9)), 1, "the broadcast itself")
+        repeated = 0
+        for _ in range(MAX_PACKETS_WITHOUT_RULE + 100):
+            if self.arp_in(self.switch, 7, port=4):
+                repeated += len(self.arp_in(other, 7, port=9))
+        self.assertEqual(repeated, MAX_PACKETS_WITHOUT_RULE, "switch 2 passes on what switch 1 has counted")
+        self.assertEqual([e["reason"][-16:] for e in self.sent_events()], ["switch 1, port 4"])
+
+    def counted(self, port, is_conversation=False, dpid=1):
+        return self.controller.without_rule.get((dpid, port, is_conversation), (0, 0))[1]
+
+    def test_a_host_on_the_same_switch_cannot_repeat_packets_uncounted(self):
+        for port in [4] * 10 + [5] * 7:
+            self.arp_in(self.switch, 4, port=port)
+        self.assertEqual((self.counted(4), self.counted(5)), (10, 7))
+
+    def test_a_late_copy_of_a_stream_is_not_counted_again(self):
+        other = self.connect(FakeSwitch(2))
+        for second in (0, 1.5):
+            self.at(second)
+            self.arp_in(self.switch, 4)
+        self.at(sdn_controller.ENTRY_SECONDS + 0.5)
+        self.arp_in(other, 4, port=9)
+        self.assertEqual((self.counted(4), self.counted(9, dpid=2)), (2, 0))
+
+    def test_packets_behind_a_rule_do_not_enter_at_the_next_switch(self):
+        """Switch 1 has a rule after the first packet, so switch 2 sees more packets than the controller."""
+        other = self.connect(FakeSwitch(2))
+        for switch, port in ((self.switch, 9), (other, SERVER)):
+            self.packet_in(switch, src=SERVER, dst=3, port=port)
+        self.packet_in(self.switch, src=4)
+        for _ in range(5):
+            self.packet_in(other, src=4, port=9)
+        self.assertNotIn((2, 9, MAC[4]), self.controller.sources)
+        self.assertEqual(self.counted(9, True, dpid=2), 0)
+
+    def test_arp_between_two_hosts_with_a_conversation_is_counted(self):
+        other = self.connect(FakeSwitch(2))
+        self.answer(other, flow(10, 1))
+        self.packet_in(self.switch, src=SERVER, dst=3)
+        pkt = packet.Packet()
+        pkt.add_protocol(ethernet.ethernet(src=MAC[4], dst=MAC[SERVER], ethertype=0x0806))
+        pkt.add_protocol(arp.arp(src_mac=MAC[4], src_ip="10.0.0.4", dst_ip="10.0.0.2"))
+        pkt.serialize()
+        passed = sum(bool(self.raw_in(self.switch, 4, pkt.data)) for _ in range(MAX_PACKETS_WITHOUT_RULE + 50))
+        self.assertEqual(passed, MAX_PACKETS_WITHOUT_RULE)
+
+    def test_a_switch_that_has_lost_its_rules_gets_them_back_at_once(self):
+        other = self.connect(FakeSwitch(2))
+        self.at(0)
+        count = 2 * MAX_NEW_CONVERSATIONS
+        targets = [f"10.50.{n // 250}.{n % 250}" for n in range(count)]
+        for switch, port in ((self.switch, 9), (other, SERVER)):
+            self.packet_in(switch, src=SERVER, dst=3, port=port)
+        flows = []
+        for ip in targets:
+            flows.append(flow(10, 1))
+            flows[-1].match["ipv4_dst"] = ip
+        self.answer(self.switch, *flows)  # switch 1 still has its rules, so it does not report the packets
+        self.at(5)
+        for ip in targets:
+            self.packet_in(other, src=4, port=9, dst_ip=ip)
+        self.assertEqual(len({r.match["ipv4_dst"] for r in other.rules(FORWARD_PRIORITY) if r.match["eth_src"] == MAC[4]}), count)
+        self.assertEqual(self.sent_events(), [])
+
+    def test_new_hosts_are_counted_only_where_they_enter(self):
+        other = self.connect(FakeSwitch(2))
+        for n in range(MAX_NEW_HOSTS_PER_PORT + 20):  # a flood of new network cards on switch 1
+            mac = f"02:00:00:00:00:{n:02x}"
+            if self.arp_in(self.switch, 4, mac=mac, ip=f"10.40.0.{n}"):
+                self.arp_in(other, 4, port=9, mac=mac, ip=f"10.40.0.{n}")
+        self.assertTrue(self.arp_in(self.switch, 1))
+        self.assertTrue(self.arp_in(other, 1, port=9), "a real new host behind the same port of switch 2")
+        self.assertEqual([(e["kind"], e["switches"], e["block"]) for e in self.sent_events()], [("new_hosts", ["1"], "limited")])
+
+    def test_addresses_shown_on_another_port_do_not_lock_out_a_new_host(self):
+        """h4 uses the network card address of h3 with as many IP addresses as allowed. h3 is new behind switch 2."""
+        other = self.connect(FakeSwitch(2))
+        self.at(0)
+        for n in range(MAX_SOURCES_PER_HOST):
+            for switch, port in ((self.switch, 4), (other, 9)):
+                self.arp_in(switch, 3, port=port, ip=f"10.40.0.{n}")
+        self.at(1)
+        for switch, port in ((self.switch, 3), (other, 9)):
+            self.assertTrue(self.arp_in(switch, 3, port=port))
+        self.assertEqual((other.rules(FORGED_PRIORITY), self.sent_events()), ([], []))
+
+    def test_who_has_started_an_active_conversation_is_not_forgotten(self):
+        with mock.patch.object(sdn_controller, "MAX_KNOWN_HOSTS", 50):
+            self.packet_in(self.switch, src=SERVER, dst=3)
+            self.packet_in(self.switch, src=4)
+            for n in range(80):
+                self.packet_in(self.switch, src=5, dst_ip=f"10.50.0.{n}")
+                self.answer(self.switch, flow(10 * (n + 2), n + 2))
+            self.assertEqual(self.controller._opener(sdn_controller.Flow((MAC[4], MAC[SERVER], "10.0.0.4", "10.0.0.2"), "", 1, 54)), (MAC[4], "10.0.0.4"))
+            self.assertEqual(len(self.controller.openers), 50)
+
+    def test_refused_conversations_do_not_push_out_notes(self):
+        self.packet_in(self.switch, src=SERVER, dst=3)
+        self.storm("new conversations", MAX_NEW_CONVERSATIONS + 200)
+        self.assertEqual(len(self.controller.openers), MAX_NEW_CONVERSATIONS + 1)
+
+    def test_old_notes_are_removed(self):
+        self.at(0)
+        self.packet_in(self.switch, src=SERVER, dst=3)
+        self.packet_in(self.switch, src=SERVER, dst=3, port=6)
+        self.packet_in(self.switch, src=1)
+        self.answer(self.switch, flow(10, 1, src=1))
+        notes = ("installed", "sources", "entries", "moved", "without_rule", "new_hosts")
+        self.assertTrue(all(getattr(self.controller, name) for name in notes))
+        self.at(IDLE_SECONDS + 1)
+        self.packet_in(self.switch, src=5, dst=3)
+        left = {name: len(getattr(self.controller, name)) for name in notes}
+        self.assertEqual(left, {"installed": 0, "sources": 1, "entries": 1, "moved": 0, "without_rule": 1, "new_hosts": 1}, "only those of h5")
+        self.assertEqual(set(self.controller.arrivals), {(1, MAC[1], MAC[SERVER], "10.0.0.1", "10.0.0.2")}, "the rule is still in use")
+        self.answer(self.switch)
+        self.at(2 * IDLE_SECONDS + 2)
+        self.packet_in(self.switch, src=5, dst=3)
+        self.assertEqual(self.controller.arrivals, {})
+
+    def test_packets_that_wait_for_a_rule_are_not_new_conversations(self):
+        self.packet_in(self.switch, src=SERVER, dst=3)
+        for _ in range(MAX_WAITING_PACKETS):
+            self.packet_in(self.switch, src=4)
+        self.assertEqual(self.controller.without_rule[(1, 4, True)][1], 1)
+
     def test_a_group_address_cannot_be_a_sender(self):
         for mac in ("ff:ff:ff:ff:ff:ff", "01:00:5e:00:00:01"):
             self.packet_in(self.switch, src=4, mac=mac)
@@ -937,9 +1068,9 @@ class Blocking(ControllerTest):
         self.assertEqual((rule.match["eth_src"], rule.match["eth_dst"]), (MAC[4], MAC[SERVER]))
         self.assertGreater(rule.idle_timeout, 0)
 
-    def forge(self, switch, count, port, mac):
+    def forge(self, switch, count, port, mac, net="10.9.0"):
         for n in range(count):
-            self.packet_in(switch, src=4, port=port, mac=mac, dst=3, ip=f"10.9.0.{n + 1}")
+            self.packet_in(switch, src=4, port=port, mac=mac, dst=3, ip=f"{net}.{n + 1}")
 
     def test_a_host_that_forges_many_addresses_is_blocked(self):
         self.forge(self.switch, MAX_SOURCES_PER_HOST, port=4, mac=MAC[4])
@@ -974,6 +1105,9 @@ class Blocking(ControllerTest):
             # h1 uses the MAC address of the server. On switch 2 both arrive through the same port.
             self.forge(self.switch, MAX_SOURCES_PER_HOST + 1, port=1, mac=MAC[SERVER])
             self.forge(other, MAX_SOURCES_PER_HOST + 1, port=SERVER, mac=MAC[SERVER])
+            self.assertEqual(other.rules(FORGED_PRIORITY), [], "switch 1 has checked these packets already")
+            # Another forger is behind the same port as the server, where no other switch can tell them apart
+            self.forge(other, MAX_SOURCES_PER_HOST + 1, port=SERVER, mac=MAC[SERVER], net="10.9.1")
 
             self.assertEqual([r.match["in_port"] for r in self.switch.rules(FORGED_PRIORITY)], [1], "only the port of h1")
             exceptions = [dict(rule.match.items()) for rule in other.rules(KNOWN_PRIORITY)]
@@ -1072,6 +1206,17 @@ class Blocking(ControllerTest):
         self.assertEqual(len(blocked), 4, "just enough to get below the limit")
         self.assertNotIn("10.0.0.9", blocked, "a slow client is not one of them")
         self.assertEqual({e["kind"] for e in self.sent_events()}, {"distributed"})
+
+    def test_packets_from_before_a_block_do_not_make_a_second_incident(self):
+        self.only_small_packets()
+        self.at(0)
+        self.answer(self.switch, flow(17000, 1))
+        self.at(1)  # the rest from before the block is now part of a flood from several hosts
+        self.answer(self.switch, flow(33000, 2), *[flow(12000, 1, src=n) for n in (1, 3, 5, 6, 7)])
+        kinds = {(e["src_mac"], e["kind"]) for e in self.sent_events()}
+        self.assertIn((MAC[4], "flood"), kinds)
+        self.assertNotIn((MAC[4], "distributed"), kinds)
+        self.assertIn("distributed", {kind for _, kind in kinds}, "the others are stopped")
 
     def test_a_flood_to_many_addresses_of_one_network_card_is_found(self):
         flows = [flow(10000, 1, src=n) for n in (4, 5) for _ in range(5)]
@@ -1434,10 +1579,16 @@ class Reporting(ControllerTest):
         self.answer(self.switch, flow(60000, 1), flow(30000, 1, src=SERVER, dst=4), flow(12, 1, src=3, size=700))
         for n in range(MAX_SOURCES_PER_HOST + 1):
             self.packet_in(self.switch, src=5, ip=f"10.9.0.{n}")
+        for _ in range(MAX_PACKETS_WITHOUT_RULE + 1):
+            self.arp_in(self.switch, 6)
+        for n in range(MAX_NEW_HOSTS_PER_PORT + 1):
+            self.arp_in(self.switch, 7, mac=f"02:00:00:00:00:{n:02x}", ip=f"10.8.0.{n}")
         self.confirm(self.switch)
         self.at(3)
         self.sent_events()
         report = self.reports[-1]
+        self.assertEqual({(e["kind"], e["block"]) for e in report["events"]}, {
+            ("flood", "installed"), ("reply", "installed"), ("forged", "installed"), ("overload", "limited"), ("new_hosts", "limited")})
         for n, event in enumerate(report["events"]):
             event["event_id"] = f"{n:032x}"
         path = os.path.join(os.path.dirname(__file__), "example-report.json")

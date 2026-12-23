@@ -1,34 +1,34 @@
-# controller: checkpoint-2026-12-23 with the fixes of 23 December (both review rounds), images built from the same files
+# controller and dashboard: checkpoint-2026-12-23 with the fixes of 23 December (all review rounds), images built from the same files
 h2 is the web server. ok = host reaches it, -- = it does not.
 
 == normal traffic
     9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
-    9s  first packet from h5 to h1: 15.4 ms
-    9s  first packet from h5 to h6: 4.28 ms
+    9s  first packet from h5 to h1: 14.9 ms
+    9s  first packet from h5 to h6: 5.34 ms
 == h4 sends three packets with a TCP option of length 0
-   10s  first packet from h5 to h7: 9.60 ms
-   11s  first packet from h5 to h8: 11.9 ms
-   12s  first packet from h8 to h1: 16.2 ms
+   10s  first packet from h5 to h7: 9.88 ms
+   11s  first packet from h5 to h8: 11.7 ms
+   12s  first packet from h8 to h1: 22.0 ms
 == h4 sends packets to a host that does not exist for 20 s
-   15s  first packet from h8 to h3: 16.0 ms (through the switch of h4)
-   18s  first packet from h8 to h5: 0.763 ms
-   21s  first packet from h6 to h1: 17.3 ms
-   24s  first packet from h6 to h3: 16.6 ms (through the switch of h4)
-   4782947 packets sent
+   15s  first packet from h8 to h3: 16.9 ms (through the switch of h4)
+   18s  first packet from h8 to h5: 0.791 ms
+   21s  first packet from h6 to h1: 25.6 ms
+   24s  first packet from h6 to h3: 21.6 ms (through the switch of h4)
+   3722694 packets sent
 == h4 sends a packet to a new IP address each time for 20 s
-   39s  first packet from h6 to h7: 11.8 ms
-   42s  first packet from h6 to h8: 15.2 ms
-   45s  first packet from h3 to h5: 19.6 ms (through the switch of h4)
-   48s  first packet from h3 to h6: 0.978 ms (through the switch of h4)
-   4207106 packets sent
+   39s  first packet from h6 to h7: 17.6 ms
+   42s  first packet from h6 to h8: 15.3 ms
+   45s  first packet from h3 to h5: 24.7 ms (through the switch of h4)
+   48s  first packet from h3 to h6: 1.03 ms (through the switch of h4)
+   3333993 packets sent
 == attacks are over
-   72s  first packet from h3 to h7: 21.4 ms (through the switch of h4)
-   72s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:   267  blocked: -
+   72s  first packet from h3 to h7: 32.4 ms (through the switch of h4)
+   73s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:   267  blocked: -
 # controller log
       3 [🛡️ DEFENSE] More than 500 broadcasts or packets to unknown targets from switch 4, port 2: the rest is ignored
       2 [🛡️ DEFENSE] More than 300 new conversations from switch 4, port 2: the rest is ignored
 # incidents
-Controller Overload | CRITICAL |  |  |  | none | 4 |  |  | More than 500 broadcasts or packets to unknown targets from switch 4, port 2
+Controller Overload | CRITICAL |  |  |  | limited | 4 |  |  | More than 500 broadcasts or packets to unknown targets from switch 4, port 2
 
 # Every second: the first packet between hosts whose rules and ARP entries were deleted before, and the bytes that
 # wait between the switches and the controller. h4 attacks for 10 seconds.
@@ -75,26 +75,25 @@ Controller Overload | CRITICAL |  |  |  | none | 4 |  |  | More than 500 broadca
 
 # Final version
 == to a host that does not exist
-    1.4s attack  other switches h5-h7:    52 ms   switch of h4, h3-h1:     9 ms   rules on s4:     6   controller has not read 0.00 MB, switches have not sent 0.00 MB
-    2.8s attack  other switches h5-h7:    10 ms   switch of h4, h3-h1:    10 ms   rules on s4:     6   controller has not read 0.00 MB, switches have not sent 0.00 MB
-    4.2s attack  other switches h5-h7:    10 ms   switch of h4, h3-h1:    10 ms   rules on s4:     6   controller has not read 0.00 MB, switches have not sent 0.00 MB
-    5.6s attack  other switches h5-h7:    11 ms   switch of h4, h3-h1:    11 ms   rules on s4:     6   controller has not read 0.00 MB, switches have not sent 0.00 MB
-    7.0s attack  other switches h5-h7:    13 ms   switch of h4, h3-h1:    10 ms   rules on s4:     6   controller has not read 0.00 MB, switches have not sent 0.00 MB
-    8.4s attack  other switches h5-h7:    10 ms   switch of h4, h3-h1:    18 ms   rules on s4:     6   controller has not read 0.00 MB, switches have not sent 0.01 MB
-   10.5s after   other switches h5-h7:   136 ms   switch of h4, h3-h1:   629 ms   rules on s4:     6   controller has not read 0.00 MB, switches have not sent 0.00 MB
-   11.9s after   other switches h5-h7:     8 ms   switch of h4, h3-h1:     9 ms   rules on s4:     6   controller has not read 0.00 MB, switches have not sent 0.00 MB
-   13.3s after   other switches h5-h7:     9 ms   switch of h4, h3-h1:     9 ms   rules on s4:     6   controller has not read 0.00 MB, switches have not sent 0.00 MB
-   14.7s after   other switches h5-h7:     8 ms   switch of h4, h3-h1:     8 ms   rules on s4:     6   controller has not read 0.00 MB, switches have not sent 0.00 MB
-  2392713 packets sent
+    1.8s attack  other switches h5-h7:   211 ms   switch of h4, h3-h1:    39 ms   rules on s4:     6   controller has not read 0.00 MB, switches have not sent 0.00 MB
+    3.2s attack  other switches h5-h7:    13 ms   switch of h4, h3-h1:    17 ms   rules on s4:     6   controller has not read 0.00 MB, switches have not sent 0.00 MB
+    4.8s attack  other switches h5-h7:    12 ms   switch of h4, h3-h1:    15 ms   rules on s4:     6   controller has not read 0.00 MB, switches have not sent 0.00 MB
+    6.3s attack  other switches h5-h7:    16 ms   switch of h4, h3-h1:    18 ms   rules on s4:     6   controller has not read 0.00 MB, switches have not sent 0.00 MB
+    7.8s attack  other switches h5-h7:    18 ms   switch of h4, h3-h1:    13 ms   rules on s4:     6   controller has not read 0.00 MB, switches have not sent 0.00 MB
+    9.4s attack  other switches h5-h7:    14 ms   switch of h4, h3-h1:    16 ms   rules on s4:     6   controller has not read 0.00 MB, switches have not sent 0.00 MB
+   11.0s after   other switches h5-h7:   193 ms   switch of h4, h3-h1:    10 ms   rules on s4:     6   controller has not read 0.00 MB, switches have not sent 0.00 MB
+   12.6s after   other switches h5-h7:    11 ms   switch of h4, h3-h1:    12 ms   rules on s4:     6   controller has not read 0.00 MB, switches have not sent 0.00 MB
+   14.0s after   other switches h5-h7:    12 ms   switch of h4, h3-h1:    12 ms   rules on s4:     6   controller has not read 0.00 MB, switches have not sent 0.00 MB
+  1762447 packets sent
 == a new IP address with every packet
-    1.4s attack  other switches h5-h7:    14 ms   switch of h4, h3-h1:    11 ms   rules on s4:   306   controller has not read 0.00 MB, switches have not sent 0.00 MB
-    2.8s attack  other switches h5-h7:    13 ms   switch of h4, h3-h1:    15 ms   rules on s4:   306   controller has not read 0.00 MB, switches have not sent 0.00 MB
-    4.2s attack  other switches h5-h7:    12 ms   switch of h4, h3-h1:    10 ms   rules on s4:   306   controller has not read 0.00 MB, switches have not sent 0.00 MB
-    5.6s attack  other switches h5-h7:    13 ms   switch of h4, h3-h1:    10 ms   rules on s4:   306   controller has not read 0.00 MB, switches have not sent 0.00 MB
-    7.0s attack  other switches h5-h7:    12 ms   switch of h4, h3-h1:    10 ms   rules on s4:   306   controller has not read 0.00 MB, switches have not sent 0.00 MB
-    8.5s attack  other switches h5-h7:    14 ms   switch of h4, h3-h1:    11 ms   rules on s4:   306   controller has not read 0.00 MB, switches have not sent 0.00 MB
-    9.9s attack  other switches h5-h7:    12 ms   switch of h4, h3-h1:    13 ms   rules on s4:   306   controller has not read 0.00 MB, switches have not sent 0.00 MB
-   11.3s after   other switches h5-h7:    11 ms   switch of h4, h3-h1:    10 ms   rules on s4:   307   controller has not read 0.00 MB, switches have not sent 0.00 MB
-   12.6s after   other switches h5-h7:    12 ms   switch of h4, h3-h1:    10 ms   rules on s4:   307   controller has not read 0.00 MB, switches have not sent 0.00 MB
-   14.0s after   other switches h5-h7:    11 ms   switch of h4, h3-h1:     9 ms   rules on s4:   307   controller has not read 0.00 MB, switches have not sent 0.00 MB
-  2143057 packets sent
+    1.5s attack  other switches h5-h7:    52 ms   switch of h4, h3-h1:    17 ms   rules on s4:   306   controller has not read 0.00 MB, switches have not sent 0.00 MB
+    3.0s attack  other switches h5-h7:    15 ms   switch of h4, h3-h1:    12 ms   rules on s4:   306   controller has not read 0.00 MB, switches have not sent 0.00 MB
+    4.5s attack  other switches h5-h7:    15 ms   switch of h4, h3-h1:    15 ms   rules on s4:   306   controller has not read 0.00 MB, switches have not sent 0.00 MB
+    6.0s attack  other switches h5-h7:    27 ms   switch of h4, h3-h1:    15 ms   rules on s4:   306   controller has not read 0.00 MB, switches have not sent 0.00 MB
+    7.6s attack  other switches h5-h7:    32 ms   switch of h4, h3-h1:    13 ms   rules on s4:   306   controller has not read 0.00 MB, switches have not sent 0.00 MB
+    9.1s attack  other switches h5-h7:    13 ms   switch of h4, h3-h1:    12 ms   rules on s4:   306   controller has not read 0.00 MB, switches have not sent 0.00 MB
+   10.5s after   other switches h5-h7:    14 ms   switch of h4, h3-h1:    12 ms   rules on s4:   306   controller has not read 0.00 MB, switches have not sent 0.00 MB
+   12.0s after   other switches h5-h7:    14 ms   switch of h4, h3-h1:    13 ms   rules on s4:   306   controller has not read 0.00 MB, switches have not sent 0.00 MB
+   13.4s after   other switches h5-h7:    12 ms   switch of h4, h3-h1:    12 ms   rules on s4:   306   controller has not read 0.00 MB, switches have not sent 0.00 MB
+   14.8s after   other switches h5-h7:    13 ms   switch of h4, h3-h1:    14 ms   rules on s4:   306   controller has not read 0.00 MB, switches have not sent 0.00 MB
+  1748971 packets sent

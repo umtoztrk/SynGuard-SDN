@@ -60,7 +60,7 @@ const EVENT = {
     packets_per_second: optional(isNumber(1e12)),
     probability: optional(isNumber(1)),
     decision_ms: optional(isNumber(1e9)),
-    block: isOneOf('pending', 'installed', 'failed', 'monitor', 'none'),
+    block: isOneOf('pending', 'installed', 'failed', 'monitor', 'limited', 'none'),
     switches: isList(1000, isSwitch),
 };
 const CONTROLLER = {

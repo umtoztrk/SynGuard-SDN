@@ -86,6 +86,7 @@ const BLOCKS = {
   pending: { good: false, text: 'Waiting for the switches' },
   failed: { good: false, text: 'NOT blocked' },
   monitor: { good: false, text: 'Monitor only, not blocked' },
+  limited: { good: false, text: 'Limited, the rest is dropped' },
   none: { good: false, text: 'Not blocked' },
 };
 export const describeBlock = (block) => BLOCKS[block] ?? { good: false, text: 'Not recorded' };
