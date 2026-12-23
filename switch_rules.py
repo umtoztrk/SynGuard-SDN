@@ -112,9 +112,11 @@ def setup(datapath, monitor_only, ipv6, with_normal=True):
         add(datapath, SECURITY, 0, {}, [go_to(datapath, COUNT)], SETUP_COOKIE),
         add(datapath, COUNT, 0, {}, [go_to(datapath, FORWARD)], SETUP_COOKIE),
     ]
+    # Something must always work, also until the switch has refused what it does not support
+    rules.append(add(datapath, FORWARD, 0, {}, [output(datapath, TO_CONTROLLER)], SETUP_COOKIE))
     native = []
-    unknown = SWITCH_AND_COPY if monitor_only and with_normal else (TO_CONTROLLER,)
-    (native if monitor_only and with_normal else rules).append(add(datapath, FORWARD, 0, {}, [output(datapath, *unknown)], SETUP_COOKIE))
+    if monitor_only and with_normal:
+        native.append(add(datapath, FORWARD, 0, {}, [output(datapath, *SWITCH_AND_COPY)], SETUP_COOKIE))
     if ipv6 == "drop" and not monitor_only:
         rules.append(add(datapath, SECURITY, IPV6_PRIORITY, {"eth_type": IPV6}, drop(datapath), SETUP_COOKIE))
     elif with_normal:

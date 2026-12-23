@@ -114,7 +114,7 @@ SYN_SHARE = 0.7
 # A receiver confirms at least every 64 KB, which are 45 full packets. Without that nobody wants the packets.
 # There are services over UDP that never answer, for example video, so they may be faster.
 ANSWERED_SHARE = 1 / 200
-MAX_UNANSWERED = {6: 5000, 17: 20000}  # Packets per second with TCP and UDP
+MAX_UNANSWERED = {6: 5000, 17: 20000}  # Packets per second with TCP, and with UDP and all others
 REFUSED_SHARE = 0.4            # A transfer of which more than this is refused (RST) is no transfer
 REFUSING_SECONDS = 1.5         # A host that refuses packets gets this time until the flood behind them is found
 LOAD_SECONDS = 3               # Measurements of different switches belong together within this time

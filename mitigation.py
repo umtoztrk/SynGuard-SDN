@@ -27,8 +27,10 @@ class Block:
     confirmed: float = None  # When the switch has said that it is installed
     renewals: int = 0
     counted: tuple = None   # Last counters of the switch: packets, bytes, time
-    earlier: tuple = (0, 0)  # Packets and bytes from before the counters have started again
+    dropped: tuple = (0, 0)  # Last number of packets and bytes that were dropped. Different from "counted" with a meter
+    earlier: tuple = (0, 0)  # Dropped before the counters have started again
     rate: float = 0         # Packets per second that arrive at the rule
+    is_dropping: bool = False
     reported: float = 0
 
 
@@ -68,10 +70,12 @@ class Mitigation:
             event.states[dpid] = "failed"
             return
         number = next(self.block_numbers)
+        if meter is not None:  # One that no other rule uses, because a new meter deletes the rules of the old one
+            used = {block.meter for block in list(self.rules.values()) if block.dpid == dpid}
+            meter = next(free for free in range(meter, meter + MAX_BLOCKS_PER_SWITCH + 1) if free not in used)
         if meter is None:
             instructions = switch_rules.drop(datapath)
         else:
-            meter += number % MAX_BLOCKS_PER_SWITCH
             switch_rules.set_meter(datapath, meter, SLOW_PACKETS_PER_SECOND, is_new=True)
             instructions = switch_rules.metered(datapath, meter, switch_rules.go_to(datapath, COUNT))
         cookie = switch_rules.BLOCK_COOKIE | number & 0xFFFFFFFF
@@ -152,20 +156,23 @@ class Mitigation:
     def _count_block(self, block, packets, size, when):
         last = block.counted or (0, 0, block.sent)
         if packets < last[0] or size < last[1]:  # The counters have started again
-            block.earlier = (block.earlier[0] + last[0], block.earlier[1] + last[1])
             last = (0, 0, last[2])
         block.rate = (packets - last[0]) / max(when - last[2], 0.5)
-        is_dropping = packets > last[0]
         block.counted = (packets, size, max(when, last[2]))
-        if is_dropping:
-            block.event.last_seen = max(block.event.last_seen, when)
         if block.meter:
             return  # These are all packets. The meter knows how many it has dropped.
-        self._note_dropped(block, packets, size)
+        self._note_dropped(block, packets, size, when)
         if block.confirmed is not None:
-            self._set_state(block, "dropping" if is_dropping else "installed")
+            self._set_state(block, "dropping" if block.is_dropping else "installed")
 
-    def _note_dropped(self, block, packets, size):
+    def _note_dropped(self, block, packets, size, when):
+        if packets < block.dropped[0] or size < block.dropped[1]:
+            block.earlier = (block.earlier[0] + block.dropped[0], block.earlier[1] + block.dropped[1])
+            block.dropped = (0, 0)
+        block.is_dropping = packets > block.dropped[0]
+        block.dropped = (packets, size)
+        if block.is_dropping:  # The attack goes on
+            block.event.last_seen = max(block.event.last_seen, when)
         total = (block.earlier[0] + packets, block.earlier[1] + size)
         key = (block.dpid, block.message["cookie"])
         if total != block.event.dropped.get(key, (0, 0)):
@@ -179,7 +186,8 @@ class Mitigation:
         meters = {block.meter: block for block in list(self.rules.values()) if block.meter and block.dpid == ev.msg.datapath.id}
         for stat in ev.msg.body:
             if stat.meter_id in meters and stat.band_stats:
-                self._note_dropped(meters[stat.meter_id], stat.band_stats[0].packet_band_count, stat.band_stats[0].byte_band_count)
+                self._note_dropped(meters[stat.meter_id], stat.band_stats[0].packet_band_count, stat.band_stats[0].byte_band_count,
+                                   time.monotonic())
 
     # The switch tells when a block ends, and how many packets it has dropped in total
     @set_ev_cls(ofp_event.EventOFPFlowRemoved, MAIN_DISPATCHER)

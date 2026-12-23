@@ -56,6 +56,11 @@ def memory_in_use():
         return None
 
 
+def plain(text):
+    """Text as the dashboard accepts it."""
+    return "".join(c if " " <= c <= "~" else "?" for c in text)[:200]
+
+
 class Reporting:
     """The part of the controller that reports. It uses the attributes of DDoSDetectionController."""
     # Returns the event of an attack. The same attack on another switch, or seen again before its
@@ -96,6 +101,13 @@ class Reporting:
             self.unsent.put(rows)
         self.something_new.set()
 
+    def _post(self, measurements, events):
+        try:
+            return self.report_session.post(f"{AI_URL}/report", timeout=4, allow_redirects=False, json={
+                "measurements": measurements, "events": events, "controller": self._health()}).status_code
+        except requests.RequestException as e:
+            return type(e).__name__
+
     def _send_reports(self):
         self.something_new.wait(HEARTBEAT_SECONDS)
         self.something_new.clear()  # The heartbeat tells the dashboard that this is real silence.
@@ -103,12 +115,9 @@ class Reporting:
         is_alone = self.events_per_report == 1
         # While a refused event is searched, nothing else in the report may be the reason
         measurements = [] if is_alone else [self.measurements.popleft() for _ in range(min(len(self.measurements), 400))]
-        try:
-            response = self.report_session.post(f"{AI_URL}/report", timeout=4, allow_redirects=False, json={
-                "measurements": measurements, "events": [report for _, _, report in rows], "controller": self._health()})
-            status = response.status_code
-        except requests.RequestException as e:
-            status = type(e).__name__
+        status = self._post(measurements, [report for _, _, report in rows])
+        if status == 400 and (is_alone or not rows) and self._post([], []) == 400:
+            status = "refuses every report, so its version may be another one"  # No incident is the reason
         # Everything except 200 is sent again with the next report. The event ID prevents a second entry
         # in the archive. 400 means that something in the report is not valid: the events are then
         # sent one by one, so that only the wrong one is kept back.
@@ -154,7 +163,7 @@ class Reporting:
             "uptime": round(now - self.started), "memory_mb": memory_in_use(),
             "packets_per_second": round((packets - before) / max(now - since, 1), 1),
             "queue": self.unsent.state(),
-            "blocks": {"installed": len(blocks), "dropping": sum(block.rate > 0 for block in blocks)},
-            "rules": max([counts.total() for counts in list(self.rule_counts.values())], default=0), "max_rules": self.policy.max_rules,
-            "ipv6": "forward" if self.monitor_only else self.ipv6, "policy": self.policy.source,
-            "problems": ["".join(c if " " <= c <= "~" else "?" for c in text)[:200] for text in problems[:10]]}
+            "blocks": {"installed": len(blocks), "dropping": sum(block.is_dropping for block in blocks)},
+            "rules": max([sum(list(counts.values())) for counts in list(self.rule_counts.values())], default=0), "max_rules": self.policy.max_rules,
+            "ipv6": "forward" if self.monitor_only else self.ipv6, "policy": self.policy.source and plain(self.policy.source),
+            "problems": [plain(text) for text in problems[:10]]}

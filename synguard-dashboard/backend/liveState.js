@@ -13,8 +13,8 @@ const ALERT_SECONDS = 10;
 // How long the controller blocks an attack (BLOCK_SECONDS in sdn_controller.py)
 const BLOCK_SECONDS = 60;
 
-// The rule is on the switch. "dropping": and it has something to drop.
-const isBlocked = ({ block }) => block === 'installed' || block === 'dropping';
+// The rule is on the switch. "dropping": and it has something to drop. For a whole port it only limits the rate.
+const isBlocked = ({ block, kind }) => block === 'installed' || block === 'dropping' || (kind === 'port' && block === 'limited');
 
 // Everything that the controller tells about itself, except what has a place of its own
 const healthOf = ({ switches, mitigation, ai_works: aiWorks, ...rest }) => rest;

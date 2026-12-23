@@ -43,7 +43,7 @@ class Service:
 
 
 DEFAULTS = {
-    "host": Port("host"),
+    "host": Port("host", new_connections=5000),
     "shared": Port("shared"),
     "router": Port("router", new_conversations=3000, new_connections=20000),
     "switch": Port("switch"),

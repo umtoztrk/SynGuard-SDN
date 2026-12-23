@@ -40,15 +40,14 @@ VLAN_TAGS = (0x8100, 0x88A8)
 # Reads only the headers that are needed. The general parser of OS-Ken also opens TCP, and a single
 # packet with a TCP option of length 0 keeps it in an endless loop, which stops the whole controller.
 def read_headers(data):
-    """Returns the Ethernet header, the type of the content behind VLAN tags, and the IPv4 or ARP header."""
+    """Returns the Ethernet header, the type of the content behind a VLAN tag, and the IPv4 or ARP header."""
     eth = kind = header = None
     try:
         eth, _, rest = ethernet.ethernet.parser(data)
         kind = eth.ethertype
-        for _ in range(2):
-            if kind in VLAN_TAGS:
-                tag, _, rest = vlan.vlan.parser(rest)
-                kind = tag.ethertype
+        if kind in VLAN_TAGS:  # Not a second one: a switch does not look behind that, so no rule would match
+            tag, _, rest = vlan.vlan.parser(rest)
+            kind = tag.ethertype
         if kind == IPV4:
             header = ipv4.ipv4.parser(rest)[0]
             if header.version != 4 or header.header_length < 5:
@@ -137,7 +136,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         # switch has shown us since.
         self.entries = {}
         self.arrivals = {}  # Per switch and flow: when its rule was installed, and at which port its packets arrive.
-        self.caught = {}  # Per switch and MAC address: until when it may not use new IP addresses.
+        self.caught = {}  # Per switch, port and MAC address: until when it may not use new IP addresses.
         self.installed = {}  # Per switch and flow: when its rule was installed and the packets handled since.
         self.new_hosts = {}  # Per switch and port: when counting started and the new hosts seen since.
         self.blocked_hosts = {}  # Per switch, port and MAC address: until when new addresses are ignored.
@@ -148,11 +147,12 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         # Only for ports in the network policy
         self.cards = {}  # Per switch and port: its network cards, since when, and when each was heard last.
         self.homes = {}  # Per MAC address: the switch and port where it is connected.
-        self.floods = {}  # Per port, or port and target: when floods from there were found.
+        self.floods = {}  # Per rule of _slow_names: when floods were found and from which network card, and the last time.
         self.flags = {}  # Per switch and port: when measured, and its TCP connection attempts and refusals per second.
+        self.opened = {}  # Per switch and port: the most connection attempts per second lately, and when.
         self.loads = {}  # Per switch: when measured, and per target the small packets per second of each sender there.
         self.suspects = {}  # Per flow: how many small answers it seems to cause at another switch, its rate there, and when.
-        self.shared = {}  # Per flow: when another network card has used the same IP address for the same target.
+        self.shared = {}  # Per flow: how many packets other network cards send with the same IP address, and when.
         self.noticed = {}  # What seems to be wrong with a flow: when it was noticed first and last.
 
         # Not every switch can do everything
@@ -232,6 +232,10 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
     def _can(self, dpid, what):
         return (dpid, what) not in self.without
 
+    # In monitor mode the switch does not need the controller to forward a packet, if it supports that
+    def _forwards_by_itself(self, dpid):
+        return self.monitor_only and self._can(dpid, "forwarding by itself")
+
     # Rules that not every switch understands. An error message says so later, see _error_handler.
     def _send_optional(self, datapath, rules, what):
         for rule in rules if self._can(datapath.id, what) else ():
@@ -286,6 +290,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
                 for key in [key for key in notes if key[0] == datapath.id]:
                     del notes[key]
             self.rule_counts.pop(datapath.id, None)
+            self.active.pop(datapath.id, None)
             for port in list(getattr(datapath, "ports", ())):  # OS-Ken has asked for them already
                 self._prepare_port(datapath, port)
         # If the switch is disconnected (dead) from the network, remove it from the dictionary.
@@ -307,9 +312,9 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             self._prepare_port(msg.datapath, msg.desc.port_no)
         if msg.reason == ofproto.OFPPR_DELETE or msg.desc.state & ofproto.OFPPS_LINK_DOWN:
             # The next device at this port may be another one
-            for mac in self.cards.pop(here, {}):
+            for mac in list(self.cards.pop(here, {})):
                 if self.homes.get(mac) == here:
-                    del self.homes[mac]
+                    self.homes.pop(mac, None)
                     self._forget_host(mac)
             # Only hosts that were seen there first. Otherwise a forger could have the others forgotten.
             hosts = self.home_ports.get(msg.datapath.id, {})
@@ -348,7 +353,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             return  # Shorter than an Ethernet header
         out_port = self._inspect(datapath, in_port, eth, kind, header)
         if self.monitor_only:
-            if self._can(datapath.id, "forwarding by itself"):
+            if self._forwards_by_itself(datapath.id):
                 return  # This is only a copy. The switch has forwarded the packet.
             if out_port is None:  # Whatever we think of this packet, it must arrive
                 out_port = self.mac_to_port.get(datapath.id, {}).get(eth.dst, ofproto.OFPP_FLOOD)
@@ -463,10 +468,9 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         if self._has_room(dpid, in_port, flow):
             match |= {"ipv4_src": src_ip, "ipv4_dst": dst_ip, "ip_proto": protocol}
             priority, options = FORWARD_PRIORITY, {}
-        elif self.monitor_only:
+        elif self._forwards_by_itself(dpid):
             return  # The switch forwards it anyway. It is only not measured.
-        by_itself = self.monitor_only and self._can(dpid, "forwarding by itself")
-        action = switch_rules.output(datapath, datapath.ofproto.OFPP_NORMAL if by_itself else out_port)
+        action = switch_rules.output(datapath, datapath.ofproto.OFPP_NORMAL if self._forwards_by_itself(dpid) else out_port)
         datapath.send_msg(switch_rules.add(datapath, FORWARD, priority, match, [action], WATCH_COOKIE if self.monitor_only else FORWARD_COOKIE,
                                            idle_timeout=IDLE_SECONDS, **options))
 
@@ -505,9 +509,9 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         cards = self.cards.setdefault(here, {})
         why = self._why_foreign(here, place, mac, cards, now)
         if why:
-            event = self._event("forged", (*here, "card", None if place.kind == "host" else mac), src_mac=mac, reason=
+            event = self._event("forged", (*here, "card", None if place.kind == "host" and len(cards) >= place.cards else mac), src_mac=mac, reason=
                                 f"Network card {mac} on switch {here[0]}, port {port} {why}")
-            if not event.states:
+            if event.states.get(here[0]) in (None, "failed", "missing", "expired"):
                 say(f"[🛡️ DEFENSE] {event.reason}: {'only reported' if self.monitor_only else 'REFUSED'}!")
                 self._refuse_card(datapath, event, port, place, mac, cards)
                 self._report(event)
@@ -528,7 +532,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         if place.macs and mac not in place.macs:
             return "is not allowed there by the policy"
         # A device that was replaced without unplugging the cable is forgotten after some time
-        others = [card for card, (_, heard) in cards.items() if card != mac and now - heard <= CARD_SECONDS]
+        others = [card for card, (_, heard) in list(cards.items()) if card != mac and now - heard <= CARD_SECONDS]
         if place.kind == "host" and mac not in cards and len(others) >= place.cards:
             return f"is not the one of this port ({others[0]})"
         home = self.homes.get(mac)
@@ -543,8 +547,10 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
 
     def _refuse_card(self, datapath, event, port, place, mac, cards):
         match = {"in_port": port}
-        if place.kind == "host":
-            for card in {*cards, *place.macs} if not self.monitor_only else ():
+        # Only if all cards of the port are known. Otherwise one that has not said anything yet would be locked out.
+        is_complete = place.kind == "host" and (place.macs or len(cards) >= place.cards)
+        if is_complete:
+            for card in {*list(cards), *place.macs} if not self.monitor_only else ():
                 # Longer than any block, because it only is an exception from it
                 datapath.send_msg(switch_rules.add(
                     datapath, SECURITY, OWN_CARD_PRIORITY, {"in_port": port, "eth_src": card}, [switch_rules.go_to(datapath, COUNT)],
@@ -618,7 +624,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             reason = f"More than {limit} {what} from switch {dpid}, port {port}"
             say(f"[🛡️ DEFENSE] {reason}: {'only reported' if self.monitor_only else 'the rest is ignored'}")
             self._report(self._event("overload", (dpid, port), {dpid: "monitor" if self.monitor_only else "limited"}, reason=reason))
-            if self.monitor_only and self._can(dpid, "forwarding by itself"):
+            if self._forwards_by_itself(dpid):
                 # No more copies for a moment. The packets themselves are not touched.
                 datapath.send_msg(switch_rules.add(datapath, FORWARD, LIMIT_PRIORITY, {"in_port": port}, [switch_rules.output(
                     datapath, datapath.ofproto.OFPP_NORMAL)], WATCH_COOKIE, hard_timeout=SOURCE_WINDOW_SECONDS))
@@ -647,17 +653,16 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
                     if now - since > IDLE_SECONDS and key[1:] not in self.active.get(key[0], ())]:
             del self.arrivals[key]
         # Cards that have not been heard for a long time. Their owner may still come back until then.
-        for here, cards in self.cards.items():
+        for here, cards in list(self.cards.items()):
             place = self.policy.port(*here)
-            for mac in [mac for mac, (_, heard) in cards.items() if now - heard > 2 * CARD_SECONDS]:
+            for mac in [mac for mac, (_, heard) in list(cards.items()) if now - heard > 2 * CARD_SECONDS]:
                 if place.kind == "host" and len(cards) <= place.cards:
                     break  # The cable is still plugged in, so this is still its port
-                del cards[mac]
+                cards.pop(mac, None)
                 if self.homes.get(mac) == here:
-                    del self.homes[mac]
-        for key in [key for key, when in list(self.shared.items()) if now - when > LOAD_SECONDS]:
-            self.shared.pop(key, None)
-        for notes, seconds in ((self.floods, BLOCK_SECONDS), (self.flags, STATS_TIMEOUT_SECONDS), (self.noticed, LOAD_SECONDS), (self.suspects, LOAD_SECONDS)):
+                    self.homes.pop(mac, None)
+        for notes, seconds in ((self.floods, BLOCK_SECONDS), (self.flags, STATS_TIMEOUT_SECONDS), (self.noticed, LOAD_SECONDS), (self.suspects, LOAD_SECONDS),
+                               (self.shared, LOAD_SECONDS), (self.opened, LOAD_SECONDS)):
             for key in [key for key, note in list(notes.items()) if now - note[-1] > seconds]:
                 notes.pop(key, None)
         for notes in (self.blocked_hosts, self.caught):
@@ -733,7 +738,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         addresses.add(ip)
         self.sources[host] = (started, addresses)
         # Whoever has just been blocked for a flood must not go on with a new address
-        evades = ip not in known and now < self.caught.get((datapath.id, mac), 0)
+        evades = ip not in known and now < self.caught.get(host, 0)
         if len(addresses) <= MAX_SOURCES_PER_HOST and not evades:
             self._know(known, ip, now)
             return False
@@ -779,11 +784,11 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
     # The forger has also taught us a wrong port for this MAC address. Everything learned about it is
     # deleted on every switch, until its owner sends the next packet.
     def _forget_host(self, mac):
-        if self.monitor_only:
-            return
         for flow in [flow for flow in self.installed if mac in flow[1:3]]:
             del self.installed[flow]
         for datapath in list(self.datapaths.values()):
+            if self._forwards_by_itself(datapath.id):
+                continue  # The switch finds the way without us
             self.mac_to_port.get(datapath.id, {}).pop(mac, None)
             self._delete_rules(datapath, eth_src=mac)
             self._delete_rules(datapath, eth_dst=mac)
@@ -791,16 +796,15 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
     # A forger has used the address of this host, and rules from this time still send to the wrong port.
     # They would do so for as long as somebody uses them. All other rules stay.
     def _forget_rules_to(self, datapath, mac, port):
-        if self.monitor_only:
+        if self._forwards_by_itself(datapath.id):
             return
         for flow in [flow for flow in self.installed if flow[0] == datapath.id and flow[2] == mac]:
             del self.installed[flow]
         self._delete_rules(datapath, port, eth_dst=mac)
 
     # Deletes the forwarding rules with these addresses, or only those that send to this port.
-    @staticmethod
-    def _delete_rules(datapath, port=ofproto_v1_3.OFPP_ANY, **match):
-        switch_rules.delete(datapath, FORWARD_COOKIE, port=port, eth_type=IPV4, **match)
+    def _delete_rules(self, datapath, port=ofproto_v1_3.OFPP_ANY, **match):
+        switch_rules.delete(datapath, WATCH_COOKIE if self.monitor_only else FORWARD_COOKIE, port=port, eth_type=IPV4, **match)
 
     def _block_forged(self, datapath, event, port, mac, known):
         for ip in known:
