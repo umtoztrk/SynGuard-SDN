@@ -32,6 +32,7 @@ class Block:
     earlier: tuple = (0, 0)  # Dropped before the counters have started again
     rate: float = 0         # Packets per second that arrive at the rule
     is_dropping: bool = False
+    last_drop: float = None  # When its counter has grown the last time
     reported: float = 0
     flow: object = None     # The flow that it drops, if it is only one
     free: frozenset = frozenset()  # Flows that a limit does not affect
@@ -181,7 +182,9 @@ class Mitigation:
             # Only once, and not because of packets from its own port: an attacker could send the other direction itself
             port = block.message["match"]["in_port"]
             if now - self.released.get(name, (-BLOCK_SECONDS,))[0] < BLOCK_SECONDS or not any(
-                    self._stops_the_other_side(other, block) for other in dropping if (other.dpid, other.message["match"]["in_port"]) != (block.dpid, port)):
+                    self._stops_the_other_side(other, block) for other in dropping if (other.dpid, other.message["match"]["in_port"]) != (block.dpid, port)
+                    # A flood that had ended before does not become an answer to the next one
+                    and (block.last_drop or block.sent) >= (other.confirmed or other.sent) - self.window):
                 continue
             self.released[name] = (now,)
             switch_rules.delete(datapath, block.message["cookie"], table=block.message["table"])
@@ -233,6 +236,7 @@ class Mitigation:
         block.is_dropping = packets > block.dropped[0]
         block.dropped = (packets, size)
         if block.is_dropping:  # The attack goes on
+            block.last_drop = when
             block.event.last_seen = max(block.event.last_seen, when)
         total = (block.earlier[0] + packets, block.earlier[1] + size)
         key = (block.dpid, block.message["cookie"])

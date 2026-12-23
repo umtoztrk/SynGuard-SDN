@@ -2027,6 +2027,17 @@ class TwoAttackersTogether(NetworkTest):
         self.assertIn(("port", "dropping"), self.network.found("kind", "block"))
         self.assertGreaterEqual(self.share(2, 1000, 32, src_ip="10.0.4.1"), 0.99)
 
+    def test_a_flood_that_has_ended_does_not_become_an_answer(self):
+        """Found in the lab. h4 used the address of the server against h3. Later h3 flooded the server, and that was stopped."""
+        self.start()
+        self.h[3].is_raw = self.h[4].is_raw = True
+        self.run_for(10, constant(self.h[4], 3, 60000, flags=SYN, src_ip=ip(2)))
+        self.assertIn(("flood", "00:00:00:00:00:04", "dropping"), self.network.found("kind", "src_mac", "block"))
+        self.run_for(15)
+        self.run_for(10, constant(self.h[3], 2, 60000, flags=SYN))
+        kinds = {event["kind"] for event in self.network.events.values() if event["src_mac"] == mac(4) and event["dropped_packets"]}
+        self.assertEqual(kinds, {"flood"})
+
     def test_the_chart_does_not_show_a_block_that_does_not_exist(self):
         """C6. The slowest members of a flood are not blocked."""
         self.start()
