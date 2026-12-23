@@ -90,6 +90,7 @@ MAX_BROADCASTS_PER_SECOND = 300
 # waits behind them, also a host that only asks for the address of another one. Then each port gets this many per second
 # until nobody waits any more, so the port that sends the most loses the most.
 MAX_PACKETS_WHILE_BUSY = 50
+BUSY_SECONDS = 3  # Reported only after this time, because the start of a fast stream can look the same for a moment
 # How long a thread of Python may keep others waiting, in seconds. With the usual 0.005, sending a rule often waits for
 # the evaluation. In the lab the controller then handled about 250 new conversations per second instead of 400.
 THREAD_SWITCH_SECONDS = 0.0005

@@ -845,6 +845,15 @@ class NormalUsers(NetworkTest):
                     self.assertLessEqual(arrived, 11 * MAX_PACKETS_WHILE_BUSY)
                     self.assertIn(("overload", "limited"), self.network.found("kind", "block"))
 
+    def test_the_start_of_fast_streams_is_no_incident(self):
+        """Also on a busy computer, where their first packets wait for the controller."""
+        self.start()
+        with mock.patch.object(self.network.controller, "events", SimpleNamespace(qsize=lambda: 128, maxsize=128)):
+            for _ in range(3):
+                self.run_for(6, constant(self.h[3], 2, 8000, protocol=UDP, size=FULL), constant(self.h[2], 3, 8000, protocol=UDP, size=FULL))
+                self.run_for(40)  # The rules are gone after that
+        self.check_quiet()
+
     def test_a_flood_of_arp_packets_does_not_reach_the_controller(self):
         """At its own switch, and those of others still arrive."""
         self.start()

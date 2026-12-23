@@ -22,7 +22,7 @@ from control_channel import host_key
 from detection import Detection
 from event_store import EventStore
 from limits import (
-    BLOCK_SECONDS, CARD_SECONDS, ENTRY_SECONDS, EVALUATING, EVENTS_PER_REPORT, FORGET_SWITCH_SECONDS, IDLE_SECONDS,
+    BLOCK_SECONDS, BUSY_SECONDS, CARD_SECONDS, ENTRY_SECONDS, EVALUATING, EVENTS_PER_REPORT, FORGET_SWITCH_SECONDS, IDLE_SECONDS,
     IPV6_PACKETS_PER_SECOND, IPV6_SETTINGS, MAX_ARP_PER_SECOND, MAX_BROADCASTS_PER_SECOND, MAX_CARD_BLOCKS,
     MAX_KNOWN_HOSTS, MAX_MEASUREMENTS, MAX_NEW_HOSTS_PER_PORT, MAX_PACKETS_PER_SECOND_AND_PORT, MAX_PACKETS_WHILE_BUSY,
     MAX_PACKETS_WITHOUT_RULE, MAX_SOURCES_PER_HOST, MAX_WAITING_PACKETS, MOVE_SECONDS, NEXT_CARD_SECONDS,
@@ -154,7 +154,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         # Only for ports in the network policy
         self.cards = {}  # Per switch and port: its network cards, since when, and when each was heard last.
         self.homes = {}  # Per MAC address: the switch and port where it is connected.
-        self.while_busy = {}  # Per port: packets in the last second in which the controller could not keep up.
+        self.while_busy = {}  # Per port, while the controller cannot keep up: start of this second, packets, full seconds before.
         self.claims = {}  # Per port and MAC address: since when it is used there, although it belongs to another port.
         self.floods = {}  # Per rule of _slow_names: when floods were found and from which network card, and the last time.
         self.flags = {}  # Per switch and port: when measured, and its TCP connection attempts and refusals per second.
@@ -402,11 +402,11 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         if self.events.qsize() < self.events.maxsize / 2 or data[12:14] == b"\x08\x06" or self.monitor_only and not self._forwards_by_itself(dpid):
             return False
         now = time.monotonic()
-        started, count = self.while_busy.get((dpid, port), (now, 0))
-        if now - started > 1:
-            started, count = now, 0
-        self.while_busy[(dpid, port)] = (started, count + 1)
-        if count == MAX_PACKETS_WHILE_BUSY and self.policy.port(dpid, port).kind != "switch":
+        started, count, seconds = self.while_busy.get((dpid, port), (now, 0, 0))
+        if now - started > 1:  # seconds: how many in a row had too many packets
+            started, count, seconds = now, 0, seconds + 1 if count > MAX_PACKETS_WHILE_BUSY and now - started <= 2 else 0
+        self.while_busy[(dpid, port)] = (started, count + 1, seconds)
+        if count == MAX_PACKETS_WHILE_BUSY and seconds >= BUSY_SECONDS - 1 and self.policy.port(dpid, port).kind != "switch":
             self._report(self._event("overload", (dpid, port), {dpid: "monitor" if self.monitor_only else "limited"}, reason=
                          f"The controller cannot keep up with the new conversations from switch {dpid}, port {port}"))
         return count >= MAX_PACKETS_WHILE_BUSY
