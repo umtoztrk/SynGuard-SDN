@@ -86,6 +86,14 @@ MAX_PACKETS_PER_SECOND_AND_PORT = 1000
 MAX_ARP_PER_SECOND = 300
 MAX_BROADCASTS_PER_SECOND = 300
 
+# A new conversation costs the controller some milliseconds. If packets wait although all of this is limited, everybody
+# waits behind them, also a host that only asks for the address of another one. Then each port gets this many per second
+# until nobody waits any more, so the port that sends the most loses the most.
+MAX_PACKETS_WHILE_BUSY = 50
+# How long a thread of Python may keep others waiting, in seconds. With the usual 0.005, sending a rule often waits for
+# the evaluation. In the lab the controller then handled about 250 new conversations per second instead of 400.
+THREAD_SWITCH_SECONDS = 0.0005
+
 # Only the port where a packet enters the network counts it. Between two switches, an attacker could use up the
 # limits of the hosts behind the same port. A packet passes all switches within this time.
 ENTRY_SECONDS = 2

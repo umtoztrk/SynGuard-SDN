@@ -10,6 +10,7 @@ import os
 import random
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -20,7 +21,7 @@ from virtual_network import ACK, ARP, EVERYONE, HOSTS, ICMP, PING, PONG, POLICY,
 from control_channel import MAX_NORMAL_PKTS_PER_S
 from limits import (
     BLOCK_SECONDS, IPV6_PACKETS_PER_SECOND, MAX_ARP_PER_SECOND, MAX_CARD_BLOCKS, MAX_NEW_HOSTS_PER_PORT,
-    MAX_PACKETS_WITHOUT_RULE, SLOW_PACKETS_PER_SECOND)
+    MAX_PACKETS_WHILE_BUSY, MAX_PACKETS_WITHOUT_RULE, SLOW_PACKETS_PER_SECOND)
 import mitigation
 import switch_rules
 
@@ -799,6 +800,34 @@ class NormalUsers(NetworkTest):
                 self.run_for(20, ask, flood, *[constant(self.h[a], b, 2, kind=ARP, protocol=None) for a, b in ((4, 2), (2, 4), (5, 2), (2, 5))])
                 for host, sender in ((2, 4), (4, 2), (2, 5), (5, 2)):
                     self.assertGreaterEqual(self.share(host, 2, 20, kind=ARP, src=mac(sender), dst=mac(host)), 0.95)
+
+    def test_the_busiest_port_loses_the_most_when_the_controller_cannot_keep_up(self):
+        """Found in the lab. Packets waited for 20 seconds behind one flood of new conversations, also those of others."""
+        for settings in ({}, {"MITIGATION": "monitor"}, {"MITIGATION": "monitor", "without": ("normal",)}):
+            with self.subTest(settings=settings):
+                self.start(self.policy(h4="router"), **settings)
+                waiting, numbers = SimpleNamespace(qsize=lambda: 0, maxsize=128), itertools.count()
+
+                def flood(_):
+                    for n in itertools.islice(numbers, 60):
+                        self.h[4].send(2, protocol=UDP, src_ip=f"10.60.{n // 250 % 250}.{n % 250}")
+
+                def others(t):  # Three new conversations per second
+                    if round(t * 10) % 10 < 3:
+                        self.h[5].send(2, protocol=UDP, dst_ip=f"10.70.{int(t)}.{round(t * 10) % 10}")
+                with mock.patch.object(self.network.controller, "events", waiting):
+                    self.run_for(3, flood)
+                    before = self.network.arrived(2, src=mac(4), protocol=UDP)
+                    waiting.qsize = lambda: 128
+                    self.run_for(10, flood, others, constant(self.h[4], 2, 20, kind=ARP, protocol=None))
+                self.assertEqual(self.network.arrived(2, src=mac(5), protocol=UDP), 30)
+                self.assertGreaterEqual(self.network.arrived(2, kind=ARP, src=mac(4), dst=mac(2)), 199)
+                arrived = self.network.arrived(2, src=mac(4), protocol=UDP) - before
+                if settings:
+                    self.assertEqual(arrived, 6000, "monitor mode loses nothing")
+                else:
+                    self.assertLessEqual(arrived, 11 * MAX_PACKETS_WHILE_BUSY)
+                    self.assertIn(("overload", "limited"), self.network.found("kind", "block"))
 
     def test_a_flood_of_arp_packets_does_not_reach_the_controller(self):
         """At its own switch, and those of others still arrive."""

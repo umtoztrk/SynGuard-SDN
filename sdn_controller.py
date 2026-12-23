@@ -15,6 +15,7 @@ from pathlib import Path
 import random
 import ssl
 import struct
+import sys
 import threading
 from os_ken.controller.controller import CONF
 from control_channel import host_key
@@ -23,9 +24,9 @@ from event_store import EventStore
 from limits import (
     BLOCK_SECONDS, CARD_SECONDS, ENTRY_SECONDS, EVALUATING, EVENTS_PER_REPORT, FORGET_SWITCH_SECONDS, IDLE_SECONDS,
     IPV6_PACKETS_PER_SECOND, IPV6_SETTINGS, MAX_ARP_PER_SECOND, MAX_BROADCASTS_PER_SECOND, MAX_CARD_BLOCKS,
-    MAX_KNOWN_HOSTS, MAX_MEASUREMENTS, MAX_NEW_HOSTS_PER_PORT, MAX_PACKETS_PER_SECOND_AND_PORT,
+    MAX_KNOWN_HOSTS, MAX_MEASUREMENTS, MAX_NEW_HOSTS_PER_PORT, MAX_PACKETS_PER_SECOND_AND_PORT, MAX_PACKETS_WHILE_BUSY,
     MAX_PACKETS_WITHOUT_RULE, MAX_SOURCES_PER_HOST, MAX_WAITING_PACKETS, MOVE_SECONDS, NEXT_CARD_SECONDS,
-    SOURCE_WINDOW_SECONDS, STATS_TIMEOUT_SECONDS, WAITING_SECONDS, is_group_address, say)
+    SOURCE_WINDOW_SECONDS, STATS_TIMEOUT_SECONDS, THREAD_SWITCH_SECONDS, WAITING_SECONDS, is_group_address, say)
 from mitigation import Mitigation
 from network_policy import load_policy
 from reporting import Reporting
@@ -153,6 +154,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         # Only for ports in the network policy
         self.cards = {}  # Per switch and port: its network cards, since when, and when each was heard last.
         self.homes = {}  # Per MAC address: the switch and port where it is connected.
+        self.while_busy = {}  # Per port: packets in the last second in which the controller could not keep up.
         self.claims = {}  # Per port and MAC address: since when it is used there, although it belongs to another port.
         self.floods = {}  # Per rule of _slow_names: when floods were found and from which network card, and the last time.
         self.flags = {}  # Per switch and port: when measured, and its TCP connection attempts and refusals per second.
@@ -368,6 +370,8 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         ofproto = datapath.ofproto
         in_port = msg.match['in_port']  # Find which port the packet entered the switch from.
         self._count_packet_in()
+        if self._is_shed(datapath.id, in_port, msg.data):
+            return
         if (datapath.id, in_port) not in self.limited_ports and not self.monitor_only:
             self._limit_port(datapath, in_port)
 
@@ -390,6 +394,22 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         parser = datapath.ofproto_parser
         datapath.send_msg(parser.OFPPacketOut(datapath=datapath, buffer_id=msg.buffer_id, in_port=in_port,
                                               actions=[parser.OFPActionOutput(out_port)], data=data))
+
+    # Returns True for a packet that is ignored because the controller cannot keep up. Everything that waits for it, also the
+    # counters of the switches, would be late otherwise. In the lab, one flood of new conversations left hosts without an
+    # answer to their ARP requests for up to 20 seconds. ARP has its own limits and is never ignored here.
+    def _is_shed(self, dpid, port, data):
+        if self.events.qsize() < self.events.maxsize / 2 or data[12:14] == b"\x08\x06" or self.monitor_only and not self._forwards_by_itself(dpid):
+            return False
+        now = time.monotonic()
+        started, count = self.while_busy.get((dpid, port), (now, 0))
+        if now - started > 1:
+            started, count = now, 0
+        self.while_busy[(dpid, port)] = (started, count + 1)
+        if count == MAX_PACKETS_WHILE_BUSY and self.policy.port(dpid, port).kind != "switch":
+            self._report(self._event("overload", (dpid, port), {dpid: "monitor" if self.monitor_only else "limited"}, reason=
+                         f"The controller cannot keep up with the new conversations from switch {dpid}, port {port}"))
+        return count >= MAX_PACKETS_WHILE_BUSY
 
     # Learns from a packet and installs the rule for its conversation. Returns the port to send it to, or None
     # if it must not be passed on.
@@ -935,4 +955,5 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
 
 # os-ken 4 removed the "osken-manager" command, so the controller starts itself.
 if __name__ == "__main__":
+    sys.setswitchinterval(THREAD_SWITCH_SECONDS)
     app_manager.AppManager.run_apps(["sdn_controller", "os_ken.controller.ofp_handler"])
