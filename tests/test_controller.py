@@ -723,9 +723,10 @@ class WatchingSwitches(ControllerTest):
             self.disconnect(switch)
             switch = FakeSwitch(1)
             switch.last_xid = 1000 * n
+            self.controller.switch_features_handler(SimpleNamespace(msg=SimpleNamespace(datapath=switch, n_tables=254)))
             self.connect(switch)
             sizes.append(len(self.controller.optional))
-        self.assertEqual(len(set(sizes)), 1)
+        self.assertEqual((len(set(sizes)), min(sizes) > 0), (1, True))
 
     def test_a_number_that_is_used_already_is_not_taken_again(self):
         """S2-26. Three threads send messages, and OS-Ken counts them without a lock."""

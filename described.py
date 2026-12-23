@@ -129,8 +129,9 @@ class DescribedPorts:
     def _receiver(self, seen, flow, answer):
         return self.homes.get(flow.key[1]) or (seen.dpid, answer.port)
 
-    # Returns True for a TCP transfer that the other side confirms. It may be as fast as the line allows. Without the
-    # counters for TCP flags nobody knows whether the answers are confirmations or refusals, so the fixed limit stays.
+    # Returns True for a TCP transfer that the other side does not refuse. It may be as fast as the line allows, if it is
+    # answered often enough, see _other_sums. Without the counters for TCP flags nobody knows whether the answers are
+    # confirmations or refusals, so the fixed limit stays.
     def _is_confirmed(self, seen, flow, answer):
         if answer is None or flow.key[4] != 6 or flow.is_small:
             return False
@@ -138,11 +139,8 @@ class DescribedPorts:
         if self._flags(receiver, STATS_TIMEOUT_SECONDS) is None:  # Another switch may not have been measured yet
             is_elsewhere = receiver[0] != seen.dpid or self.policy.port(*receiver).kind == "switch"
             return is_elsewhere and self._can(receiver[0], "TCP flags") and self._is_new(("flags", flow.id))
-        opens, refuses = self._shares(receiver[0], replace(answer, port=receiver[1]), STATS_TIMEOUT_SECONDS)
-        if answer.rate * (1 - opens - refuses) < flow.rate * ANSWERED_SHARE:
-            return False
-        # Who opens many connections itself also refuses the answers to them. That says nothing about this transfer.
-        refused = answer.rate * refuses - self._opened(receiver)
+        refuses = self._shares(receiver[0], replace(answer, port=receiver[1]), STATS_TIMEOUT_SECONDS)[1]
+        refused = answer.rate * refuses
         if refused < flow.rate * REFUSED_SHARE:
             return True
         # Many of its packets are refused, so it is a flood that hides behind a transfer. Or somebody else uses the

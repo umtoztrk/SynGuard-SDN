@@ -262,7 +262,9 @@ SYNGUARD/
 ├── api_server_xgboost.py       # AI Engine (XGBoost prediction API)
 ├── api_server_lstm.py          # Alternative AI Engine (LSTM, not part of the Docker setup)
 ├── sdn_controller.py           # OS-Ken SDN Manager/Controller script: switches and packets
-├── detection.py                # Part of the controller: measures and decides
+├── detection.py                # Part of the controller: measures, and asks the model
+├── described.py                # Part of the controller: decides about ports of the network policy
+├── guessing.py                 # Part of the controller: decides about all other ports
 ├── mitigation.py               # Part of the controller: blocks, and watches what the blocks do
 ├── reporting.py                # Part of the controller: incidents and its own health
 ├── event_store.py              # Incidents that wait for the dashboard, on the disk
