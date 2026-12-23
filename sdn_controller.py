@@ -284,7 +284,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         for rule in ipv6:
             datapath.send_msg(rule)
         if self.ipv6 == "limit" and not self.monitor_only:
-            meter = switch_rules.IPV6_METERS + port
+            meter = switch_rules.meter_number(switch_rules.IPV6_METER, port)
             switch_rules.set_meter(datapath, meter, IPV6_PACKETS_PER_SECOND)
             datapath.send_msg(switch_rules.add(datapath, LIMITS, IPV6_PRIORITY, {"in_port": port, "eth_type": IPV6},
                                                switch_rules.metered(datapath, meter, switch_rules.go_to(datapath, COUNT)), SETUP_COOKIE))
@@ -295,17 +295,18 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.limited_ports.add((datapath.id, port))
         if port > datapath.ofproto.OFPP_MAX:
             return  # The switch itself. Its number is not allowed for a meter.
-        for meter, rate, priority, match in ((port, MAX_PACKETS_PER_SECOND_AND_PORT, LIMIT_PRIORITY, {}),
-                                             (switch_rules.ARP_METERS + port, MAX_ARP_PER_SECOND, switch_rules.ARP_PRIORITY, {"eth_type": ARP}),
-                                             (switch_rules.BROADCAST_METERS + port, MAX_BROADCASTS_PER_SECOND, switch_rules.BROADCAST_PRIORITY, {"eth_dst": switch_rules.EVERYONE})):
+        for kind, rate, priority, match in ((switch_rules.PORT_METER, MAX_PACKETS_PER_SECOND_AND_PORT, LIMIT_PRIORITY, {}),
+                                            (switch_rules.ARP_METER, MAX_ARP_PER_SECOND, switch_rules.ARP_PRIORITY, {"eth_type": ARP}),
+                                            (switch_rules.BROADCAST_METER, MAX_BROADCASTS_PER_SECOND, switch_rules.BROADCAST_PRIORITY, {"eth_dst": switch_rules.EVERYONE})):
+            meter = switch_rules.meter_number(kind, port)
             switch_rules.set_meter(datapath, meter, rate)
             datapath.send_msg(switch_rules.add(datapath, FORWARD, priority, {"in_port": port, **match}, self._to_controller(datapath, meter), LIMIT_COOKIE))
 
-    # Instructions that send a packet to the controller, limited by the meter of a port if one is given.
+    # Instructions that send a packet to the controller, limited by a meter if one is given.
     @staticmethod
-    def _to_controller(datapath, port=None):
+    def _to_controller(datapath, meter=None):
         send = switch_rules.output(datapath, TO_CONTROLLER)
-        return [send] if port is None else switch_rules.metered(datapath, port, send)
+        return [send] if meter is None else switch_rules.metered(datapath, meter, send)
 
     # ==========================================
     # 2. TRACK SWITCH STATES (ALIVE/DEAD)
@@ -908,9 +909,10 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         switch_rules.delete(datapath, WATCH_COOKIE if self.monitor_only else FORWARD_COOKIE, port=port, eth_type=IPV4, **match)
 
     def _block_forged(self, datapath, event, port, mac, known):
+        meter = switch_rules.meter_number(switch_rules.PORT_METER, port)
         for ip in known:
             # The second rule replaces the first one. Without support for meters the first one stays.
-            for instructions in (self._to_controller(datapath), self._to_controller(datapath, port)):
+            for instructions in (self._to_controller(datapath), self._to_controller(datapath, meter)):
                 datapath.send_msg(switch_rules.add(
                     datapath, FORWARD, KNOWN_PRIORITY, {"in_port": port, "eth_type": IPV4, "eth_src": mac, "ipv4_src": ip}, instructions,
                     KNOWN_COOKIE, hard_timeout=switch_rules.EXCEPTION_SECONDS))

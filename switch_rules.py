@@ -42,9 +42,8 @@ WATCH_COOKIE = 0x5D6                # Forwarding rules of the monitor mode
 BLOCK_COOKIE = 0x5D5 << 32          # The lower half is the number of the block
 CLASS_MASK, EXACT = 0xFFFFFFFF00000000, 0xFFFFFFFFFFFFFFFF
 
-# Meters. The numbers must not overlap, and ports have at most 16 bits here.
-# Below: one for each port, for what it sends to the controller
-IPV6_METERS, TARGET_METERS, ARP_METERS, BROADCAST_METERS = 0x10000, 0x20000, 0x30000, 0x40000
+# The kinds of meters, see meter_number. The first four exist once for each port.
+PORT_METER, ARP_METER, BROADCAST_METER, IPV6_METER, TARGET_METER = METER_KINDS = range(5)
 MAX_PORT = 0xFFFF
 
 EXCEPTION_SECONDS = BLOCK_SECONDS * (MAX_RENEWALS + 2)
@@ -76,6 +75,12 @@ def output(datapath, *actions):
 
 def drop(datapath):
     return [datapath.ofproto_parser.OFPInstructionActions(ofp.OFPIT_APPLY_ACTIONS, [])]  # No action means drop
+
+
+def meter_number(kind, number):
+    """Two kinds never get the same number, whatever the number of the port is. The numbers stay small, because a switch
+    accepts only some: Open vSwitch announces 200,000."""
+    return number * len(METER_KINDS) + kind
 
 
 def metered(datapath, meter, *instructions):

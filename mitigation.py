@@ -64,7 +64,7 @@ class Mitigation:
             f"{'only reported' if self.monitor_only else f'BLOCKED for {seconds} seconds'}! ({event.reason})")
 
     # Installs a rule that drops a flood. With a meter it only drops what is above the limit.
-    def _block(self, datapath, event, match, priority=BLOCK_PRIORITY, seconds=BLOCK_SECONDS, name=(), meter=None, flow=None,
+    def _block(self, datapath, event, match, priority=BLOCK_PRIORITY, seconds=BLOCK_SECONDS, name=(), is_limit=False, flow=None,
                free=frozenset(), packets_per_second=SLOW_PACKETS_PER_SECOND):
         dpid = datapath.id
         if self.monitor_only:
@@ -79,15 +79,13 @@ class Mitigation:
         if len(others) >= MAX_BLOCKS_PER_SWITCH or priority == CARD_PRIORITY and others.count(CARD_PRIORITY) >= MAX_BLOCKS_PER_SWITCH / 2:
             event.states[dpid] = "failed"
             return
-        number = next(self.block_numbers)
-        if not self._can(dpid, "meters"):
-            meter = None  # It cannot limit anything, so it drops these packets. The exceptions for known users still work.
-        if meter is not None:  # One that no other rule uses, because a new meter deletes the rules of the old one
-            used = {block.meter for block in list(self.rules.values()) if block.dpid == dpid}
-            meter = next(free for free in range(meter, meter + MAX_BLOCKS_PER_SWITCH + 1) if free not in used)
-        if meter is None:
+        number, meter = next(self.block_numbers), None
+        if not is_limit or not self._can(dpid, "meters"):  # Without meters, it drops everything. The exceptions for known users still work.
             instructions = switch_rules.drop(datapath)
-        else:
+        else:  # A meter that no other rule uses, because a new one deletes the rules of the old one
+            used = {block.meter for block in list(self.rules.values()) if block.dpid == dpid}
+            numbers = (switch_rules.meter_number(switch_rules.TARGET_METER, n) for n in range(1, MAX_BLOCKS_PER_SWITCH + 2))
+            meter = next(number for number in numbers if number not in used)
             switch_rules.set_meter(datapath, meter, packets_per_second, is_new=True)
             instructions = switch_rules.metered(datapath, meter, switch_rules.go_to(datapath, COUNT))
         cookie = switch_rules.BLOCK_COOKIE | number & 0xFFFFFFFF

@@ -2017,7 +2017,7 @@ class TwoAttackersTogether(NetworkTest):
         change = switch.change_meter
 
         def refuse(message):
-            if message.meter_id >> 16 == 2 and message.command != ofp.OFPMC_DELETE:
+            if message.meter_id % len(switch_rules.METER_KINDS) == switch_rules.TARGET_METER and message.command != ofp.OFPMC_DELETE:
                 return switch.refuse(message, ofp.OFPET_METER_MOD_FAILED, ofp.OFPMMFC_OUT_OF_METERS)
             return change(message)
         switch.change_meter = refuse

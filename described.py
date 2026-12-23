@@ -641,7 +641,7 @@ class Floods:
         if not controller.monitor_only:
             for user in free:
                 self.datapath.send_msg(switch_rules.exception(self.datapath, user.port, user.key))
-        controller._block(self.datapath, event, match, priority, name=name, meter=switch_rules.TARGET_METERS, free=frozenset(user.key for user in free))
+        controller._block(self.datapath, event, match, priority, name=name, is_limit=True, free=frozenset(user.key for user in free))
         say(f"[🛡️ DEFENSE] {event.reason}: {'only reported' if controller.monitor_only else f'LIMITED to {SLOW_PACKETS_PER_SECOND} packets/s'}!")
         controller._report(event)
 

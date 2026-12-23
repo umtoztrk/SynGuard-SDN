@@ -252,9 +252,9 @@ class PacketsToTheController(ControllerTest):
         self.assertEqual(ports, [4, 5])
         add, modify, barrier, rule = messages[:4]
         self.assertEqual([(m.command, m.meter_id, m.bands[0].rate) for m in (add, modify)], [
-            (ofproto_v1_3.OFPMC_ADD, 4, 1000), (ofproto_v1_3.OFPMC_MODIFY, 4, 1000)])
+            (ofproto_v1_3.OFPMC_ADD, 20, 1000), (ofproto_v1_3.OFPMC_MODIFY, 20, 1000)])
         self.assertIsInstance(barrier, ofproto_v1_3_parser.OFPBarrierRequest)
-        self.assertEqual(rule.instructions[0].meter_id, 4)
+        self.assertEqual(rule.instructions[0].meter_id, 20)
         self.assertEqual(rule.instructions[1].actions[0].port, ofproto_v1_3.OFPP_CONTROLLER)
         for message in messages:  # A wrong argument is noticed only when the message is written
             message.set_xid(1)
@@ -759,6 +759,12 @@ class WatchingSwitches(ControllerTest):
             stop.set()
             thread.join()
         self.assertEqual(errors, [])
+
+    def test_meters_have_small_numbers_that_never_overlap(self):
+        """Open vSwitch announces that it accepts numbers up to 200,000."""
+        numbers = [switch_rules.meter_number(kind, n) for kind in switch_rules.METER_KINDS for n in range(1, 30000)]
+        self.assertEqual(len(set(numbers)), len(numbers))
+        self.assertTrue(0 < min(numbers) and max(numbers) <= 200000)
 
     def test_a_number_that_is_used_already_is_not_taken_again(self):
         """S2-26. Three threads send messages, and OS-Ken counts them without a lock."""

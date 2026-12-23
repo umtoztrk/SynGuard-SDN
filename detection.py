@@ -237,7 +237,7 @@ class Detection(DescribedPorts, UnknownPorts):
         event = self._event("port", (datapath.id, *name), rate=min(round(rate), MAX_REPORTED_RATE), reason=
                             f"{round(rate)} small IPv6 packets/s from switch {datapath.id}, port {port}")
         if event.states.get(datapath.id) in (None, "failed", "missing", "expired"):
-            self._block(datapath, event, {"in_port": port, "eth_type": IPV6}, SLOW_PRIORITY, name=name, meter=switch_rules.TARGET_METERS,
+            self._block(datapath, event, {"in_port": port, "eth_type": IPV6}, SLOW_PRIORITY, name=name, is_limit=True,
                         packets_per_second=MAX_NORMAL_PKTS_PER_S)  # Not less than what is allowed without a flood
             self._report(event)
 

@@ -7,6 +7,7 @@ hide    attackers use forged network cards to look like the victim of somebody e
 control a broken packet, broadcasts and thousands of new conversations against the controller itself
 evade   attackers change, copy and split their addresses, or hide behind a download (SG-H1 to SG-H4, SG-M1)
 turn    attackers try to have the server blocked instead of themselves, or to lose a limit (S2-01, S2-02)
+pairs   two attackers work together, to hide a flood or to have a user blocked (C1, C2)
 users   nobody attacks: a fast transfer, video, DNS and IPv6 (SG-M2). Then floods from behind the same address
 monitor counts what arrives in a flood. Compare it with the same scenario and "plain", without a controller
 blocks  what a block does: installed, dropping, deleted by hand, and expired
@@ -57,6 +58,13 @@ def limited(rate, seconds):  # Yields for each packet, not faster than this many
             count += 1
         time.sleep(0.0005)
     print(f"{count} sent")
+if mode == "as":  # UDP with any address: <rate> <seconds> <host that gets it> <from> <to> <bytes>
+    rate, seconds, to, size = int(sys.argv[3]), float(sys.argv[4]), int(sys.argv[5]), int(sys.argv[8])
+    ip = struct.pack("!BBHHHBBH", 69, 0, size - 14, 1, 0, 64, 17, 0) + socket.inet_aton(sys.argv[6]) + socket.inet_aton(sys.argv[7])
+    ip = ip[:10] + struct.pack("!H", checksum(ip)) + ip[12:]
+    packet = bytes([0, 0, 0, 0, 0, to]) + own["sender"] + struct.pack("!H", 0x0800) + ip + struct.pack("!HHHH", 1234, 5302, size - 34, 0) + bytes(size - 42)
+    for _ in limited(rate, seconds): s.send(packet)
+    sys.exit()
 if mode in ("target", "card", "copy", "split", "cards40", "syn", "pings", "random"):
     rate, seconds = int(sys.argv[3]), float(sys.argv[4])
     pings = [ping(own["sender"], bytes([10, 0, 6, 40 + n])) for n in range(3)]
@@ -407,6 +415,35 @@ def turn():
     print(f"      {arriving() - before} of {sent} packets of the attacker arrived (with the answers for the download)", flush=True)
 
 
+def pairs():
+    start_streams()
+    raw = "python3 /tmp/raw.py {0}-eth0 as "
+    background("h5", f"python3 /tmp/streams.py ask 24 300 {SERVER} 5300 64", "honest")
+    background("h4", raw.format("h4") + f"20 4 2 10.0.0.4 {SERVER} 80", "first")
+    background("h6", raw.format("h6") + f"16000 22 4 {SERVER} 10.0.0.4 1400", "questions")
+    background("h6", raw.format("h6") + f"300 22 2 10.0.0.4 {SERVER} 80", "decoys")
+    time.sleep(4)
+    before = arriving()
+    background("h4", raw.format("h4") + f"30000 15 2 10.0.0.4 {SERVER} 80", "attack")
+    time.sleep(16)
+    flood, sent = max(0, arriving() - before - 16 * 600 - 100), int(re.search(r"(\d+) sent", result("attack"))[1])
+    report(("h1", "h5"))
+    time.sleep(6)
+    print(f"== C1: h4 sends 30,000 packets/s for 15 s. h6 sends it 16,000/s with the address of the server, so that they look like answers\n"
+          f"      {flood / sent * 15:.1f} of 15 seconds of the flood arrived. h5 meanwhile: {result('honest')}", flush=True)
+    # The user has an address that is not the first one of its network card
+    run("h8", f"ip addr add 10.0.6.88/8 dev h8-eth0; ip route add {SERVER}/32 dev h8-eth0 src 10.0.6.88")
+    background("h8", f"python3 /tmp/streams.py ask 25 300 {SERVER} 5300 64", "honest")
+    time.sleep(4)
+    background("h7", raw.format("h7") + f"100 20 1 {SERVER} 10.0.6.88 80", "questions")
+    background("h1", raw.format("h1") + f"5500 20 2 10.0.6.88 {SERVER} 1400", "attack")
+    for _ in range(2):
+        time.sleep(9)
+        report(("h3", "h5"))
+    time.sleep(5)
+    print(f"== C2: h1 sends 5,500 packets/s with the second address of h8, and h7 sends it 100/s with the address of the server\n      h8 meanwhile: {result('honest')}", flush=True)
+
+
 def users():
     start_streams()
     streams = (("h1", "push 15", "fast upload, on the switch of the server"), ("h5", "pull 15", "fast download, through five switches"),
@@ -492,7 +529,7 @@ try:
     print("h2 is the web server. ok = host reaches it, -- = it does not.\n\n== normal traffic", flush=True)
     time.sleep(8)
     report()
-    {"basic": basic, "forged": forged, "misuse": misuse, "hide": hide, "control": control, "evade": evade, "turn": turn, "users": users,
+    {"basic": basic, "forged": forged, "misuse": misuse, "hide": hide, "control": control, "evade": evade, "turn": turn, "pairs": pairs, "users": users,
      "monitor": monitor, "blocks": blocks}[sys.argv[1]]()
 finally:
     for host in net.hosts:
