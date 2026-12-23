@@ -52,8 +52,8 @@ class DescribedPorts:
                     floods.block(flow, "flood", f"Causes {round(answers)} small answers/s", decision["probability"], is_certain=role == "source")
 
         flows = [flow for flow, _ in flows]
-        for members, rate in self._syn_floods(seen, flows):
-            floods.block_syn(members, rate)
+        for sender, members, rate in self._syn_floods(seen, flows):
+            floods.block_syn(sender, members, rate)
         for group, decision in groups:
             rest = [flow for flow in group.members if flow.result == "ALLOW"]
             if decision["action"] == "drop" and rest:
@@ -328,7 +328,7 @@ class DescribedPorts:
 
     # ---- floods of TCP connection attempts ----
     # The model finds them only if they are very fast. But a client that really works sends more than these packets.
-    # The counter is for the whole port. Yields the flow that explains most of it, or all if there is none.
+    # The counter is for the whole port. Yields the flow that explains most of it, or None, and all flows that can be a part.
     def _syn_floods(self, seen, flows):
         for port in {flow.port for flow in flows}:
             place, flags = self.policy.port(seen.dpid, port), self._flags((seen.dpid, port))
@@ -347,9 +347,11 @@ class DescribedPorts:
                 answer = self._answer(seen, flow)
                 rest = flow.rate - (answer.rate * answer.size / MIN_BYTES_PER_CONFIRMATION if answer else 0)
                 return rest if flow.is_small else rest / 100
-            large = [flow for flow in free if flow.rate >= flags[0] / 2 and not flow.is_wide]
+            # At other ports than those of one host, somebody else can have sent them. The confirmations of a download are
+            # many as well, so they do not make its receiver the one who opens connections.
+            large = [flow for flow in free if not flow.is_wide and (flow.rate if place.kind == "host" else unexplained(flow)) >= flags[0] / 2]
             if free:
-                yield [max(large, key=unexplained)] if large else free, flags[0]
+                yield max(large, key=unexplained, default=None), free, flags[0]
 
     # ---- limits for a whole port ----
     # The rules that can limit this flow: everything from the port of a host or from a network card, or the way to one target
@@ -482,13 +484,12 @@ class Floods:
                 and time.monotonic() - since > SOURCE_WINDOW_SECONDS
         return sorted(filter(is_known, self.seen.flows), key=lambda user: user.rate, reverse=True)[:MAX_KNOWN_USERS]
 
-    # flows: one that sends most of the connection attempts of its port, or several. Then nobody knows whose they are,
-    # and no single one may be blamed: only the connection attempts of the port get a limit.
-    def block_syn(self, flows, rate):
+    # flow: the one that sends most of the connection attempts of its port. If it is None, nobody knows whose they are, and
+    # none of the flows may be blamed: only the connection attempts of the port get a limit.
+    def block_syn(self, flow, flows, rate):
         controller, port = self.controller, flows[0].port
         reason = f"{round(rate)} TCP connection attempts/s from switch {self.dpid}, port {port}"
-        if len(flows) == 1 and not flows[0].is_wide and flows[0].rate >= rate / 2:
-            (flow,) = flows
+        if flow:
             before = flow.result
             self.block(flow, "flood", reason, only_syn=True, rate=rate)
             if rate < flow.rate / 2:

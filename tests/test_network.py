@@ -496,13 +496,23 @@ class Attacks(NetworkTest):
             self.run_for(5, constant(self.h[4], 2, 100000, protocol=UDP, src=f"02:00:00:00:09:{n:02x}", src_ip=f"10.0.8.{n}"))
         self.assertLessEqual((self.network.arrived(2, protocol=UDP) - before) / 100000 / 60, 0.1)
 
-    def test_the_wrong_one_is_not_blamed_for_connection_attempts(self):
+    def test_the_wrong_one_behind_a_router_is_not_blamed_for_connection_attempts(self):
+        self.check_blame("router")
+
+    def test_the_wrong_one_at_a_shared_port_is_not_blamed_for_connection_attempts(self):
+        self.check_blame("shared")
+
+    def check_blame(self, kind):
         """S2-10. The switch counts them for the whole port, and here none of them belongs to a flow that is known."""
-        for kind in ("router", "shared"):
-            with self.subTest(kind):
+        for count in (5, 0):
+            with self.subTest(others=count):
                 self.start(self.policy(h4=kind))
-                users = [{"src_ip": f"10.0.4.{n}"} | ({"src": f"02:00:00:00:03:{n:02x}"} if kind == "shared" else {}) for n in range(1, 6)]
+                users = [{"src_ip": f"10.0.4.{n}"} | ({"src": f"02:00:00:00:03:{n:02x}"} if kind == "shared" else {}) for n in range(1, count + 1)]
                 normal = [constant(self.h[4], 2, 200 + 20 * n, **who) for n, who in enumerate(users)]
+                # One of them downloads. Its confirmations are as many as the connection attempts (found in the lab).
+                loader = {"src_ip": "10.0.4.9"} | ({"src": "02:00:00:00:03:09"} if kind == "shared" else {})
+                back = {"dst_ip": loader["src_ip"]} | ({"dst": loader["src"]} if kind == "shared" else {})
+                normal += [constant(self.h[4], 2, 5000, **loader), constant(self.h[2], 4, 60000, size=FULL, **back), constant(self.h[4], 2, 10, flags=SYN, **loader)]
                 opening = [constant(self.h[4], 1, 10, flags=SYN, **who) for who in users]
                 self.run_for(5, *normal, *opening)
                 numbers = itertools.count()
@@ -513,13 +523,15 @@ class Attacks(NetworkTest):
                             self.h[4].send(2, flags=SYN, src_ip=f"{20 + n % 200}.{n // 200 % 250}.{n // 50000 % 250}.7")
                         else:
                             self.h[4].send(2, flags=SYN, dst_ip=f"10.7.{n // 250 % 250}.{n % 250}")
-                self.run_for(15, flood, *normal, *opening)
+                self.run_for(8, flood, *normal, *opening)
                 self.assertIn(("port", "limited"), self.network.found("kind", "block"))
                 named = {event["src_ip"] for event in self.network.events.values()} | {event["src_mac"] for event in self.network.events.values()}
-                self.assertEqual(named & {value for who in users for value in who.values()}, set())
+                self.assertEqual(named & {value for who in [*users, loader] for value in who.values()}, set())
+                self.assertGreaterEqual(self.share(2, 5000, 13, flags=ACK, **loader), 0.999)
+                self.assertGreater(self.share(2, 10, 13, flags=SYN, **loader), 0.05, "new connections have to share the limit")
                 for n, who in enumerate(users):
-                    self.assertGreaterEqual(self.share(2, 200 + 20 * n, 20, flags=ACK, **who), 0.999)
-                    self.assertGreaterEqual(self.share(1, 10, 20, flags=SYN, **who), 0.99, "new connections to others")
+                    self.assertGreaterEqual(self.share(2, 200 + 20 * n, 13, flags=ACK, **who), 0.999)
+                    self.assertGreaterEqual(self.share(1, 10, 13, flags=SYN, **who), 0.99, "new connections to others")
 
     def test_known_users_keep_their_connection_when_their_port_is_limited(self):
         """S2-11. Three seconds of flood a minute would otherwise be enough to cut off everybody at the same port."""
@@ -783,23 +795,27 @@ class NormalUsers(NetworkTest):
         self.check_quiet()
 
     def test_hosts_find_each_other_while_a_server_looks_for_thousands(self):
+        self.check_arp(self.policy(h4="router"))
+
+    def test_the_same_without_a_policy(self):
+        self.check_arp(None)
+
+    def check_arp(self, policy):
         """Found in the lab. A server answers every forged address of its own network, and asks everybody who has it. Its
         answers to others who look for it got lost among these questions, and after some seconds nobody could reach it."""
-        for policy in (self.policy(h4="router"), None):
-            with self.subTest(policy=bool(policy)):
-                self.start(policy)
-                numbers = itertools.count()
+        self.start(policy)
+        numbers = itertools.count()
 
-                def ask(_):
-                    for n in itertools.islice(numbers, 500):
-                        self.h[2].send(1, dst=EVERYONE, kind=ARP, protocol=None, dst_ip=f"10.{n // 62500 + 60}.{n // 250 % 250}.{n % 250}")
+        def ask(_):
+            for n in itertools.islice(numbers, 500):
+                self.h[2].send(1, dst=EVERYONE, kind=ARP, protocol=None, dst_ip=f"10.{n // 62500 + 60}.{n // 250 % 250}.{n % 250}")
 
-                def flood(_):
-                    for n in itertools.islice(numbers, 500):
-                        self.h[4].send(2, flags=SYN, src_ip=f"10.{n // 62500 + 60}.{n // 250 % 250}.{n % 250}")
-                self.run_for(20, ask, flood, *[constant(self.h[a], b, 2, kind=ARP, protocol=None) for a, b in ((4, 2), (2, 4), (5, 2), (2, 5))])
-                for host, sender in ((2, 4), (4, 2), (2, 5), (5, 2)):
-                    self.assertGreaterEqual(self.share(host, 2, 20, kind=ARP, src=mac(sender), dst=mac(host)), 0.95)
+        def flood(_):
+            for n in itertools.islice(numbers, 500):
+                self.h[4].send(2, flags=SYN, src_ip=f"10.{n // 62500 + 60}.{n // 250 % 250}.{n % 250}")
+        self.run_for(20, ask, flood, *[constant(self.h[a], b, 2, kind=ARP, protocol=None) for a, b in ((4, 2), (2, 4), (5, 2), (2, 5))])
+        for host, sender in ((2, 4), (4, 2), (2, 5), (5, 2)):
+            self.assertGreaterEqual(self.share(host, 2, 20, kind=ARP, src=mac(sender), dst=mac(host)), 0.95)
 
     def test_the_busiest_port_loses_the_most_when_the_controller_cannot_keep_up(self):
         """Found in the lab. Packets waited for 20 seconds behind one flood of new conversations, also those of others."""
