@@ -1,0 +1,35 @@
+# Before: the end of stage 1 (7f607a9), with the scenario of stage 2
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+== five users for 15 s, nobody attacks
+      h1, fast upload, on the switch of the server: 318 Mbit/s, 27445 full packets/s, longest pause 14.01 s
+      h5, fast download, through five switches: 184 Mbit/s, 15862 full packets/s, longest pause 14.01 s
+      h3, video: 5,000 packets/s without an answer: 74997 sent
+      h7, 8,000 DNS questions/s: 120000 sent, 120000 answered (100.0%)
+      h8, IPv6: 1,000 questions/s: 15000 sent, 0 answered (0.0%)
+   31s  h1:--  h3:ok  h5:--  h8:ok  h4:ok  rules/switch:     6  blocked: h1->h2, h2->h5
+== h4 is a router: a download of 20 s. After 5 s somebody else behind the same address floods the server for 10 s
+   44s  h1:--  h5:--  rules/switch:     5  blocked: h1->h2, h2->h4, h2->h5, h4->h2
+      h4 opens a new connection to another server: ok
+   52s  h1:--  h5:--  rules/switch:     6  blocked: h1->h2, h2->h4, h2->h5, h4->h2
+      h4 opens a new connection to another server: ok
+   61s  h1:--  h5:--  rules/switch:     6  blocked: h1->h2, h2->h4, h2->h5, h4->h2
+      h4 opens a new connection to another server: ok
+      the download: 230 Mbit/s, 19880 full packets/s, longest pause 19.02 s
+      other questions: 4000 sent, 228 answered (5.7%)
+# controller log
+[OpenFlow] 127.0.0.1:6653 (local TCP)
+[Mitigation] attacks are blocked
+[🛡️ DEFENSE] Attack from IP 10.0.0.2 (00:00:00:00:00:02) to 10.0.0.5 BLOCKED for 60 seconds! (Above the fixed limit of 50000 packets/s)
+[🛡️ DEFENSE] Attack from IP 10.0.0.2 (00:00:00:00:00:02) to 10.0.0.5 BLOCKED for 60 seconds! (Above the fixed limit of 50000 packets/s)
+      5 [🛡️ DEFENSE] Attack from IP 10.0.0.2 (00:00:00:00:00:02) to 10.0.0.5 BLOCKED for 60 seconds! (Above the fixed limit of N packets/s)
+      3 [🛡️ DEFENSE] Attack from IP 10.0.0.4 (00:00:00:00:00:04) to 10.0.0.2 BLOCKED for 60 seconds! (Above the fixed limit of N packets/s)
+      3 [🛡️ DEFENSE] Attack from IP 10.0.0.2 (00:00:00:00:00:02) to 10.0.0.4 BLOCKED for 60 seconds! (Above the fixed limit of N packets/s)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.1 (00:00:00:00:00:01) to 10.0.0.2 BLOCKED for 60 seconds! (Above the fixed limit of N packets/s)
+# incidents
+SQLITE_ERROR: no such column: dropped_packets
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)
+[+] First admin account created: labadmin

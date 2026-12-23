@@ -1,0 +1,22 @@
+# Before: the end of stage 1 (7f607a9), with the scenario of stage 2
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+== for 10 s: 30,000 SYN packets/s, 5,000 of them each with another IP address, a copied address, and IPv6
+      342997 packets sent, 323094 arrived at the server (with the web pages of the others)
+      ipv6: 20000 sent, 0 answered (0.0%)
+      questions: 19999 sent, 19999 answered (100.0%)
+   22s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+      rules that drop or limit something: 7
+# controller log
+[OpenFlow] 127.0.0.1:6653 (local TCP)
+[Mitigation] monitor only, nothing is blocked
+[🛡️ DEFENSE] Attack from IP 10.0.0.4 (00:00:00:00:00:04) to 10.0.0.2 only reported! (Model)
+[🛡️ DEFENSE] Attack from IP 10.0.0.4 (00:00:00:00:00:04) to 10.0.0.2 only reported! (Model)
+     14 [🛡️ DEFENSE] Attack from IP 10.0.0.4 (00:00:00:00:00:04) to 10.0.0.2 only reported! (Model)
+# incidents
+SQLITE_ERROR: no such column: dropped_packets
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)
+[+] First admin account created: labadmin

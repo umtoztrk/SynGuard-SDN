@@ -1,0 +1,69 @@
+# After: 11ac6d5. The last commit (f4d28ad) only changes when a block becomes a reply
+3s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     7  blocked: -
+start
+    3s attack 1 from h3, ping h1: 2.61 ms
+    6s attack 2 from h4, ping h1: 0.031 ms
+    9s attack 3 from h5, ping h1: 0.037 ms
+   12s attack 4 from h6, ping h1: 0.041 ms
+   15s attack 5 from h7, ping h1: 0.042 ms
+   18s attack 6 from h8, ping h1: 0.042 ms
+   21s attack 7 from h3, ping h1: 0.042 ms
+   24s attack 8 from h4, ping h1: 0.063 ms
+   27s attack 9 from h5, ping h1: 0.039 ms
+   30s attack 10 from h6, ping h1: 0.059 ms
+   33s attack 11 from h7, ping h1: 0.065 ms
+   36s attack 12 from h8, ping h1: 0.039 ms
+   39s attack 13 from h3, ping h1: 0.046 ms
+   42s attack 14 from h4, ping h1: 0.039 ms
+   45s attack 15 from h5, ping h1: 0.045 ms
+   48s attack 16 from h6, ping h1: 0.064 ms
+   51s attack 17 from h7, ping h1: 0.047 ms
+   54s attack 18 from h8, ping h1: 0.038 ms
+   57s attack 19 from h3, ping h1: 0.038 ms
+   60s attack 20 from h4, ping h1: 0.047 ms
+   63s attack 21 from h5, ping h1: 0.043 ms
+   66s attack 22 from h6, ping h1: 0.046 ms
+   69s attack 23 from h7, ping h1: 0.046 ms
+   72s attack 24 from h8, ping h1: 0.040 ms
+   75s attack 25 from h3, ping h1: 0.039 ms
+# outside
+T+0 backend stopped
+waiting on disk: 6 lost: 0
+T+14 controller killed (kill -9) and started again
+waiting on disk: 6 lost: 0
+waiting on disk: 6 lost: 0
+T+30 backend started again
+waiting on disk: 0 lost: 0
+T+42 AI service stopped
+waiting on disk: 0 lost: 0
+T+54 AI service is back
+waiting on disk: 0 lost: 0
+      1 [!] The dashboard did not accept a report (502). Incidents waiting: 6. Next attempt in 1 seconds.
+      1 [!] The dashboard did not accept a report (502). Incidents waiting: 6. Next attempt in 2 seconds.
+      1 [!] The dashboard did not accept a report (502). Incidents waiting: 6. Next attempt in 4 seconds.
+      1 [!] The dashboard did not accept a report (502). Incidents waiting: 6. Next attempt in 8 seconds.
+# controller log
+[OpenFlow] 127.0.0.1:6653 (local TCP)
+[Policy] start-topology.json
+[IPv6] forward, not examined
+[Mitigation] attacks are blocked
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.8 (00:00:00:00:00:08) to 10.0.0.2 BLOCKED for 60 seconds! (N TCP connection attempts/s from switch 7, port 2)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.7 (00:00:00:00:00:07) to 10.0.0.2 BLOCKED for 60 seconds! (N TCP connection attempts/s from switch 7, port 1)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.6 (00:00:00:00:00:06) to 10.0.0.2 BLOCKED for 60 seconds! (N TCP connection attempts/s from switch 6, port 2)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.5 (00:00:00:00:00:05) to 10.0.0.2 BLOCKED for 60 seconds! (N TCP connection attempts/s from switch 6, port 1)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.4 (00:00:00:00:00:04) to 10.0.0.2 BLOCKED for 60 seconds! (N TCP connection attempts/s from switch 4, port 2)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.3 (00:00:00:00:00:03) to 10.0.0.2 BLOCKED for 60 seconds! (N TCP connection attempts/s from switch 4, port 1)
+      1 [!] The dashboard did not accept a report (502). Incidents waiting: 4. Next attempt in 8 seconds.
+      1 [!] The dashboard did not accept a report (502). Incidents waiting: 2. Next attempt in 4 seconds.
+      1 [!] The dashboard did not accept a report (502). Incidents waiting: 2. Next attempt in 2 seconds.
+      1 [!] The dashboard did not accept a report (502). Incidents waiting: 0. Next attempt in 1 seconds.
+# incidents
+DDoS L4 Flood | 10.0.0.3 | 00:00:00:00:00:03 | 10.0.0.2 | installed | 4 | 2482 | 4466 | 12.6 ms | 2482 TCP connection attempts/s from switch 4, port 1
+DDoS L4 Flood | 10.0.0.4 | 00:00:00:00:00:04 | 10.0.0.2 | installed | 4 | 2361 | 4151 | 9.0 ms | 2361 TCP connection attempts/s from switch 4, port 2
+DDoS L4 Flood | 10.0.0.5 | 00:00:00:00:00:05 | 10.0.0.2 | dropping | 6 | 2510 | 1118 | 5.9 ms | 2510 TCP connection attempts/s from switch 6, port 1
+DDoS L4 Flood | 10.0.0.6 | 00:00:00:00:00:06 | 10.0.0.2 | installed | 6 | 2236 | 397 | 5.5 ms | 2236 TCP connection attempts/s from switch 6, port 2
+DDoS L4 Flood | 10.0.0.7 | 00:00:00:00:00:07 | 10.0.0.2 | installed | 7 | 2267 | 384 | 6.7 ms | 2267 TCP connection attempts/s from switch 7, port 1
+DDoS L4 Flood | 10.0.0.8 | 00:00:00:00:00:08 | 10.0.0.2 | installed | 7 | 2505 |  | 5.3 ms | 2505 TCP connection attempts/s from switch 7, port 2
+6 rows
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)

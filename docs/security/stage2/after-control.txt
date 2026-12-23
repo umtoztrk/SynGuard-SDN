@@ -1,0 +1,41 @@
+# After: 11ac6d5. The last commit (f4d28ad) only changes when a block becomes a reply
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+    9s  first packet from h5 to h1: 10.9 ms
+    9s  first packet from h5 to h6: 5.80 ms
+== h4 sends three packets with a TCP option of length 0
+   10s  first packet from h5 to h7: 8.61 ms
+   11s  first packet from h5 to h8: 11.5 ms
+   12s  first packet from h8 to h1: 11.9 ms
+== h4 sends packets to a host that does not exist for 20 s
+   15s  first packet from h8 to h3: 15.7 ms (through the switch of h4)
+   18s  first packet from h8 to h5: 19.9 ms
+   21s  first packet from h6 to h1: 15.3 ms
+   24s  first packet from h6 to h3: 12.1 ms (through the switch of h4)
+   4331054 packets sent
+== h4 sends a packet to a new IP address each time for 20 s
+   39s  first packet from h6 to h7: 11.3 ms
+   42s  first packet from h6 to h8: 10.1 ms
+   45s  first packet from h3 to h5: 14.3 ms (through the switch of h4)
+   48s  first packet from h3 to h6: 1.14 ms (through the switch of h4)
+   4468298 packets sent
+== attacks are over
+   72s  first packet from h3 to h7: 14.8 ms (through the switch of h4)
+   72s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:   202  blocked: new connections limited: port 2
+# controller log
+[OpenFlow] 127.0.0.1:6653 (local TCP)
+[Policy] start-topology.json
+[IPv6] forward, not examined
+[Mitigation] attacks are blocked
+      3 [🛡️ DEFENSE] More than 500 broadcasts or packets to unknown targets from switch 4, port 2: the rest is ignored
+      2 [🛡️ DEFENSE] More than 300 new conversations from switch 4, port 2: the rest is ignored
+      1 [🛡️ DEFENSE] N TCP connection attempts/s from switch 4, port 2: LIMITED to 1000 packets/s!
+# incidents
+Controller Overload |  |  |  | limited | 4 |  |  |  | More than 500 broadcasts or packets to unknown targets from switch 4, port 2
+Repeated Floods from a Port |  |  |  | missing | 4 | 288793 | 4345104 |  | 73008 TCP connection attempts/s from switch 4, port 2
+2 rows
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)
+[+] First admin account created: labadmin

@@ -1,0 +1,45 @@
+# After: 11ac6d5. The last commit (f4d28ad) only changes when a block becomes a reply
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+== h6 floods for 20 s from random forged addresses
+   17s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:    11  blocked: new addresses with the MAC of h6 on one port
+   25s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:    11  blocked: new addresses with the MAC of h6 on one port
+   33s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:    11  blocked: new addresses with the MAC of h6 on one port
+   41s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: new addresses with the MAC of h6 on one port
+   49s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: new addresses with the MAC of h6 on one port
+   57s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: new addresses with the MAC of h6 on one port
+== h4 floods for 25 s with 20 bytes of content per packet
+   68s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2, new addresses with the MAC of h6 on one port
+   78s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2
+   88s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2
+== h6 floods for 20 s from random MAC and IP addresses
+   97s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2, other cards at port 2
+  106s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2, other cards at port 2
+  115s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2, other cards at port 2
+  122s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: other cards at port 2
+== attacks are over
+  134s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: other cards at port 2
+  146s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: other cards at port 2
+  158s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+  170s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+  182s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+  194s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+# controller log
+[OpenFlow] 127.0.0.1:6653 (local TCP)
+[Policy] start-topology.json
+[IPv6] forward, not examined
+[Mitigation] attacks are blocked
+      1 [🛡️ DEFENSE] Network card 02:c2:35:89:eb:35 on switch 6, port 2 is not the one of this port (02:12:62:db:46:49): REFUSED!
+      1 [🛡️ DEFENSE] Host 00:00:00:00:00:06 on switch 6, port 2 uses forged IP addresses: new addresses are BLOCKED for 60 seconds!
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.4 (00:00:00:00:00:04) to 10.0.0.2 BLOCKED for 60 seconds! (Model)
+# incidents
+Forged IP Addresses |  | 00:00:00:00:00:06 |  | expired | 6 |  | 4590188 |  | More than 10 IP addresses from one network card on switch 6, port 2
+Reply to a Flood | 10.0.0.2 | 00:00:00:00:00:02 | 10.0.0.4 | none | 3 | 21295 |  | 16.9 ms | Model
+DDoS L4 Flood | 10.0.0.4 | 00:00:00:00:00:04 | 10.0.0.2 | expired | 4 | 42541 | 8015116 | 22.0 ms | Model
+Forged IP Addresses |  | 02:c2:35:89:eb:35 |  | expired | 6 |  | 2511841 |  | Network card 02:c2:35:89:eb:35 on switch 6, port 2 is not the one of this port (02:12:62:db:46:49)
+4 rows
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)
+[+] First admin account created: labadmin

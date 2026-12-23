@@ -388,10 +388,11 @@ service was tested without TensorFlow, which is replaced in its tests. Hardware 
 
 ## Stage 2
 
-The subject was reliability and correct blocking, see [ROADMAP.md](../../ROADMAP.md#stage-2-reliability). Two models reviewed every version independently of each other: Claude Opus 5.6 (effort "extra
-high", in a session of its own) and Gemini 4 Carbon High (read-only). They got only code, tests and documents, without the Git
-history, models, data, keys, databases and the results of earlier reviews. Each finding was reproduced with own tests before
-it was accepted. O and G in the tables are Opus and Gemini.
+The subject was reliability and correct blocking, see [ROADMAP.md](../../ROADMAP.md#stage-2-reliability). Two models
+reviewed the first two versions independently of each other: Claude Opus 5.6 (effort "extra high", in a session of its own)
+and Gemini 4 Carbon High (read-only). The third round was done by Opus only, see there. They got only code, tests and
+documents, without the Git history, models, data, keys, databases and the results of earlier reviews. Each finding was
+reproduced with own tests before it was accepted. O and G in the tables are Opus and Gemini.
 
 ### First round
 
@@ -440,6 +441,95 @@ host with a download could get another one blocked that uploads to the same serv
 | Low | Opus R16 to R20, Gemini F-14 to F-19 | Limits that normal traffic renewed, replaced devices, the queue file after a problem, wrong states after a restart, documents, gaps in the tests. | All fixed. |
 | - | Gemini F-13 | The model is one threshold. | Known (SG-A1), first item of stage 3. |
 
+### Third round
+
+Version 4c66d88. Opus reported 16 findings (S3-01 to S3-16) and proved 15 of them with scripts. **There is no result of
+Gemini**: Carbon High stopped after 386 seconds without a text, because the quota was used up, and Neon Medium shares this
+quota. The owner then decided that Opus reviews the rest, so a new Opus session reviewed the corrections, see below.
+
+| Severity | Problem | Fix |
+| --- | --- | --- |
+| High | S3-01: Flooders that had been quiet for ten seconds were "known users", so the limit made for them did not hold them. | Whoever is a part of the flood is no known user. What is left are at most 50,000 packets/s of real known users. |
+| High | S3-02: One forged question for each hundred packets made a flood look like an answer. Such floods were in no sum and in no incident. | Small packets need half as many questions. Large ones of a "victim" count in the sums. |
+| High | S3-03: An exception stayed on the switch for 11 minutes, and later limits did not know it. | It ends with its limit. Whoever is exempt from one limit is judged as usual. |
+| High | S3-04: A hundred conversations with some refusals used up all exact counters. | Flows above 50,000 packets/s always get one. |
+| High | S3-05: A flood just below the limit became "usual" after some seconds, and the next honest client was stopped. | The strongest ports come first, and "usual" follows within minutes, not seconds. |
+| Medium | S3-06: The owner of an address was taken for the stranger, if the target had learned the network card of the attacker for it. | The first card that has used an address as its own is the owner. |
+| Medium | S3-07: Neighbours at one shared port, and all routers, were one sender. | Each card at a shared port is judged alone. Refused packets of a neighbour do not count against a client, see the limits in the README. |
+| Medium | S3-08: If switches were measured less often than every three seconds, many rules never worked. | The time within which measurements belong together grows with the time between them, and the dashboard says so. |
+| Medium | S3-09, S3-10, S3-11, S3-12: New addresses every second, pulses, many answered conversations with larger packets, and two targets at a time stayed below the limits. | Patience belongs to the port, is given only three times within ten minutes, the fixed limit is for the sum of a sender, and a second limit for connection attempts covers all targets. |
+| Low | S3-14, S3-15: A reconnect could fail half way. Television for many viewers limited its server. | Copies before each loop. Only the way to the groups is limited. |
+| Low | S3-13, S3-16: Very short floods can name the victim in the archive. The README promised too much. | Described in the README, with the new limits. |
+
+Opus also searched with random networks. The same search with the corrected version: in 1,040 networks with an attacker who
+mostly uses the address of a client, honest users lost packets in 8 (13 before the corrections), mostly for a few seconds. In
+1,040 networks without an attacker, only those with switches that cannot count TCP flags, and transfers above 50,000 packets
+per second, had losses. That limit is in the README. (Transfers of one or two seconds are 4 to 6 % short in five more networks,
+in both versions and without an incident, because the emulator works in steps.) The most difficult networks are now a part of the tests.
+
+#### Review of the corrections
+
+Version 8a15f9d, by another Opus session that knew neither the earlier findings nor that these were corrections of them.
+It replaces the missing third review of Gemini. It reported six findings (C1 to C6, F1 to F6 in its report). All of them
+were side effects of the corrections above, and all were reproduced in the same way.
+
+| Severity | Problem | Fix |
+| --- | --- | --- |
+| High | C1: A helper that sent packets with the address of the server to the attacker, and a few with the address of the attacker to the server, hid a flood completely: no block and no alarm. | The packets that make a flood look like an answer are examined in any case. Already half of the number that is enough for this makes the helper suspicious. |
+| High | C2: If nobody knew the owner of an address, for example behind a router, its user was taken for the forger. Three such blocks limited the whole port of a server. | Only an address with a known owner proves that somebody else is a forger, and nobody who gets answers from the target is one. |
+| Medium | C3: Whoever had used an address first was its owner, also an attacker with one ARP packet. The refused packets of the attacker were then charged to the real user. | The same rule: the target answers the real user. |
+| Medium | C4: A server with two network cards at a `shared` port was blocked above 33,000 packets/s, without an attacker. | For answers, the same port is enough. Only in judgements, each card is somebody else. |
+| Low | C5: If a switch refused only the meter of a limit, the known users lost their exceptions. | They are sent again. |
+| Low | C6: The chart showed DROP for slow members of a flood that were not blocked. | They have a mark of their own. |
+
+While checking these findings, the author found more ways of the same kind, and two of them were open in the older versions as
+well: decoys below 200 packets/s, and attackers that got a few real answers. Both made the attacker a "victim" for ever, so
+that several pairs together had no limit. They are closed. A new random search with one or two pairs of cooperating
+attackers compares the versions in the same 1,680 networks (4c66d88 is the version of the third round):
+
+| Version | Honest users lost packets in | A flood stayed above the limits in |
+| --- | --- | --- |
+| 4c66d88 | 1 | 9 |
+| 8a15f9d (reviewed) | 12 | 18 |
+| corrected | 0 | 3 |
+
+The three remaining floods, and five in 2,880 more networks, are cases of SG-N1 in the [roadmap](../../ROADMAP.md#risk-register) or are
+stopped after some more measurements. With attackers that also exchange real answers, honest users lost packets in 1 of 960 more networks.
+**The corrections of C1 to C6 have not been reviewed by anybody else**, because three rounds are the limit for each stage.
+
+### Measurements
+
+In the isolated Mininet lab with Open vSwitch 3.5 and real traffic. "Before" is the end of stage 1 (7f607a9), "after" the end of
+stage 2 (f4d28ad), with the scenarios of [scenario.py](mininet/scenario.py). The outputs are in [stage2/](stage2/). Speeds depend on
+the computer and differ by some 30 % between two runs.
+
+| What | Before | After |
+| --- | --- | --- |
+| Flood that changes its target every 0.3 s: seconds of 9 that arrive | 7.5 | 1.0 |
+| The same with its network card | 7.1 | 0.0 |
+| 48,000 packets/s from three addresses | 8.4 | 0.7 |
+| 5,000 connection attempts/s | 9.0 | 0.9 |
+| 48,000 packets/s from 40 network cards | 1.1, with 19 blocks | 0.0, with one |
+| Somebody copies MAC and IP address of a client: its questions that are answered | 6.3 % | 100 % |
+| Fast upload without an attack | 318 Mbit/s, cut off for 14 s | 4,127 Mbit/s, longest pause 0.01 s |
+| Fast download without an attack, through five switches | 184 Mbit/s, cut off for 14 s | 2,494 Mbit/s, 0.01 s |
+| Download while somebody behind the same address floods | 230 Mbit/s, cut off for 19 s | 3,618 Mbit/s, 0.01 s |
+| Questions of the others behind this address | 5.7 % answered | 100 % |
+| 8,000 DNS questions/s of one client | 100 % | 99.7 % |
+| IPv6 questions | 0 % | 100 % |
+| Monitor mode: packets of a flood that arrive (342,99x sent) | 323,094, IPv6 0 %, 7 rules that drop | 343,363, IPv6 100 %, no rule that drops. Without any controller: 343,369 |
+| Two attackers together (C1): seconds of 15 that arrive | 15.0 in 8a15f9d | 4.7 |
+| User whose address two attackers use (C2) | 27.2 % answered in 8a15f9d | 100 % |
+
+- A block that was deleted by hand was back after one second.
+- Backend stopped, controller ended with `kill -9`, AI service stopped: no incident lost, none doubled. With a full disk, 703 of
+  703 incidents were delivered.
+- While h4 sent 4.3 and 4.5 million packets against the controller itself, the first packet between two other hosts took 1 to 20 ms.
+- 15 minutes with 203 attacks, 34 reconnects of switches, 20 unplugged cables, the backend stopped 12 times and the AI service 11 times: the memory of
+  the controller stayed between 84 and 88 MB from the fourth minute on, 24 threads, no incident lost. One client asked 100 questions per second, and 99.4 %
+  were answered. 5.5 of the missing 5.8 seconds are those in which the test itself had removed the controller from the switch of this client:
+  Open vSwitch then deletes all rules.
+
 ## False positives and accepted results
 
 | Tool | Result | Assessment |
@@ -478,7 +568,11 @@ host with a download could get another one blocked that uploads to the same serv
 
 ## What was not tested
 
-- **The corrections after the third review** (631891b, 7352e6f) were tested, but not reviewed by anyone else.
+- **The corrections after the third review** (631891b, 7352e6f) were tested, but not reviewed by anyone else. The same is true for
+  the last corrections of stage 2 (9786d9e, 11ac6d5, f4d28ad).
+- **Other switches.** Everything ran on Open vSwitch 3.5 on one computer. Switches without meters, TCP flags or the action
+  NORMAL exist only in the emulator of the tests.
+- **More than 15 minutes** without a break, more than eight hosts with real traffic, and links with losses or delays.
 - **The GitHub Actions run.** The branch was not pushed. Its test jobs were reproduced in Linux containers.
 - **`start.sh` on a Linux desktop.** It opens terminal windows. The controller command and the topology it
   uses were tested in the Mininet container instead.

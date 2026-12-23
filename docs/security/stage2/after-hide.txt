@@ -1,0 +1,56 @@
+# After: 11ac6d5. The last commit (f4d28ad) only changes when a block becomes a reply
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+== h4 floods the server for 30 s, and sends some packets from other network cards with its own IP address
+      the server receives   24565 packets/s
+   15s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2, other cards at port 2
+      the server receives      41 packets/s
+   21s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2, other cards at port 2
+      the server receives      43 packets/s
+   27s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2, other cards at port 2
+      the server receives      41 packets/s
+   33s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2, other cards at port 2
+      the server receives      41 packets/s
+   39s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2, other cards at port 2
+      the server receives      41 packets/s
+   46s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2, other cards at port 2
+      the server receives      41 packets/s
+   52s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2, other cards at port 2
+== h6 floods the server for 20 s with the IP address of h1, from two forged network cards
+      the server receives   21635 packets/s
+   91s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     9  blocked: h100->h2 (new connections), other cards at port 2
+      the server receives      36 packets/s
+   95s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     9  blocked: h100->h2 (new connections), other cards at port 2
+      the server receives      35 packets/s
+   99s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     9  blocked: h100->h2 (new connections), other cards at port 2
+      the server receives      41 packets/s
+  103s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     9  blocked: h100->h2 (new connections), other cards at port 2
+      the server receives      40 packets/s
+  107s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     9  blocked: h100->h2 (new connections), other cards at port 2
+      the server receives      41 packets/s
+  111s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     9  blocked: h100->h2 (new connections), other cards at port 2
+      the server receives      39 packets/s
+  115s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     9  blocked: h100->h2 (new connections), other cards at port 2
+== attacks are over
+  150s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+# controller log
+[OpenFlow] 127.0.0.1:6653 (local TCP)
+[Policy] start-topology.json
+[IPv6] forward, not examined
+[Mitigation] attacks are blocked
+      1 [🛡️ DEFENSE] Network card 02:00:00:00:01:65 on switch 6, port 2 is not the one of this port (02:00:00:00:01:64): REFUSED!
+      1 [🛡️ DEFENSE] Network card 02:00:00:00:00:00 on switch 4, port 2 is not the one of this port (00:00:00:00:00:04): REFUSED!
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.4 (00:00:00:00:00:04) to 10.0.0.2 BLOCKED for 60 seconds! (Above the fixed limit of N packets/s)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.1 (02:00:00:00:01:64) to 10.0.0.2 BLOCKED for 60 seconds! (N TCP connection attempts/s from switch 6, port 2)
+# incidents
+Forged IP Addresses |  | 02:00:00:00:00:00 |  | expired | 4 |  | 420 |  | Network card 02:00:00:00:00:00 on switch 4, port 2 is not the one of this port (00:00:00:00:00:04)
+DDoS L4 Flood | 10.0.0.4 | 00:00:00:00:00:04 | 10.0.0.2 | expired | 4 | 79120 | 9781993 | 13.7 ms | Above the fixed limit of 50000 packets/s
+Echo of a Flood | 10.0.0.2 | 00:00:00:00:00:02 | 10.0.0.4 | none | 3 | 39562 |  | 17.7 ms | Model
+Forged IP Addresses |  | 02:00:00:00:01:65 |  | expired | 6 |  | 2409885 |  | Network card 02:00:00:00:01:65 on switch 6, port 2 is not the one of this port (02:00:00:00:01:64)
+DDoS L4 Flood | 10.0.0.1 | 02:00:00:00:01:64 | 10.0.0.2 | expired | 6 | 81322 | 2319649 | 5.2 ms | 11006 TCP connection attempts/s from switch 6, port 2
+5 rows
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)
+[+] First admin account created: labadmin

@@ -1,12 +1,13 @@
 # Roadmap
 
-The plan for branch `feature/platform-v2`. Reliability comes first, new features later. Every stage ends with tests, two
-independent reviews and a local commit (in the third round of stage 1 only one, because the quota for Gemini was used up). The starting point is the tag `checkpoint-2026-12-23`.
+The plan for branch `feature/platform-v2`. Reliability comes first, new features later. Every stage ends with tests, independent
+reviews and a local commit. Two models did the reviews until the second round of stage 2. Then the quota for Gemini was used
+up, and the owner decided that Claude Opus does them alone. The starting point is the tag `checkpoint-2026-12-23`.
 
 | Stage | Content | State |
 | --- | --- | --- |
 | 1 | Protect the current version, plan | Done, accepted by the owner on 23 December 2026 |
-| 2 | Reliability and correct blocking | In progress |
+| 2 | Reliability and correct blocking | Done on 24 December 2026, waits for the owner |
 | 3 | Model quality and benchmark | Planned |
 | 4 | Operator features | Planned |
 | 5 | End-to-end tests and CI | Planned, grows with every stage |
@@ -35,9 +36,12 @@ New risks that were found during stage 2 and are not fully solved. The limits ar
 
 | ID | Severity | Risk | Stage |
 | --- | --- | --- | --- |
-| SG-N1 | Medium | Two cooperating hosts at described ports can send up to 50,000 large packets/s to one target, because one confirms the packets of the other (Opus R8) | 3 |
+| SG-N1 | Medium | Hosts at described ports can send up to 50,000 small and 50,000 large packets/s together to one target, if each stays below its own limits or one confirms the packets of the other (Opus R8). If the target is behind a router port and the helper behind another one, this is possible for each pair. After a limit, up to 100 known users may still use these 50,000 (Opus S3-01) | 3 |
 | SG-N2 | Medium | A flood from behind a router that changes its address every second arrives for up to six seconds before the way to the target is limited | 3 |
 | SG-N3 | Medium | The controller handles about 400 new conversations per second in the lab. Above that, new connections behind the busiest port have to wait | 4d |
+| SG-N5 | Medium | A flood in pulses of less than a second arrives with 6 to 44 % of its packets (Opus S3-10) | 3 |
+| SG-N6 | Low | If two users behind different ports have the same address, refused packets of one (up to 10,000/s in the tests) are not stopped, because nobody can tell whose they are (Opus S3-07) | not planned, unique addresses solve it |
+| SG-N7 | Low | A flood shorter than about three seconds can name the victim in the archive, if the victim has sent the first packet (Opus S3-13) | 4a, when incidents can be corrected |
 | SG-N4 | Low | At shared ports without a list of cards, nobody can tell which of two users of the same card is the owner (Gemini F-02) | not planned, `macs` solves it |
 
 Acceptance criteria:
@@ -75,7 +79,7 @@ Finished parts, with the letters of the stage 1 findings (G: Gemini, O: Opus, 1 
    themselves (O2 F10). IPv6 is a setting.
 6. **Block less, and find more.** Rules know the IP protocol, transfers that are confirmed have no limit, services can be
    allowed, and TCP connection attempts have their own counter (G2 F-03, O1 M2, O2 F2 and F9, O3 F2 and F11).
-7. **Run for a long time.** See the report of this stage in the [security review](docs/security/SECURITY_REVIEW.md).
+7. **Run for a long time.** See the measurements in the [security review](docs/security/SECURITY_REVIEW.md#measurements).
 
 Moved to later, with the reason:
 

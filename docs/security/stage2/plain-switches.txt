@@ -1,0 +1,17 @@
+# The scenario monitor without any controller
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     0  blocked: -
+== for 10 s: 30,000 SYN packets/s, 5,000 of them each with another IP address, a copied address, and IPv6
+      342992 packets sent, 343369 arrived at the server (with the web pages of the others)
+      ipv6: 19999 sent, 19999 answered (100.0%)
+      questions: 19999 sent, 19999 answered (100.0%)
+   22s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     0  blocked: -
+      rules that drop or limit something: 0
+# controller log
+# incidents
+0 rows
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)
+[+] First admin account created: labadmin
