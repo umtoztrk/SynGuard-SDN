@@ -18,7 +18,7 @@ import time
 
 from control_channel import MAX_NORMAL_PKTS_PER_S
 from limits import (
-    ANSWERED_SHARE, BLOCK_SECONDS, LOAD_SECONDS, MAX_BLOCKS_PER_FLOOD, MAX_ECHO_CAUSES,
+    ANSWERED_SHARE, BLOCK_SECONDS, FULL_PACKET_BYTES, LOAD_SECONDS, MAX_BLOCKS_PER_FLOOD, MAX_ECHO_CAUSES,
     MAX_FLOODS_PER_PORT, MAX_KNOWN_USERS, MAX_REPORTED_RATE, MAX_UNANSWERED, MAX_UNCERTAIN_BLOCKS, MIN_BYTES_PER_CONFIRMATION,
     MIN_SHARE_OF_FLOOD, MIN_SYN_FLOOD, MIN_UNCLEAR_FLAGS, REFUSED_SHARE, REFUSING_SECONDS, SLOW_PACKETS_PER_SECOND,
     SOURCE_WINDOW_SECONDS, SYN_SHARE, is_group_address, say)
@@ -68,11 +68,13 @@ class DescribedPorts:
                     floods.stop(rest, f"Part of {round(group.rate)} small packets/s from one sender, spread over {len(rest)} flows",
                                 decision["probability"], is_certain=roles == {"source"})
         for members, reason, name in self._other_sums(seen, flows):
-            members = [flow for flow in members if flow.result == "ALLOW"]
+            # Whoever may only answer gets time, until the flood behind that is found
+            members = [flow for flow in members if flow.result == "ALLOW" and not (self._role(seen, flow) == "unclear" and self._gets_time(seen.dpid, flow))]
             for flow in members:
                 if self._role(seen, flow) != "source":  # A service that somebody asks with a forged address, for example
                     self._look_for_cause(seen, flow)
-            floods.stop(members, reason, is_certain=all(self._role(seen, flow) == "source" for flow in members), name=name)
+            if members:
+                floods.stop(members, reason, is_certain=all(self._role(seen, flow) == "source" for flow in members), name=name)
         self._stop_crowds(seen, floods, flows)
 
     # ---- is it too much? ----
@@ -162,7 +164,8 @@ class DescribedPorts:
             refuses, when = min(1, self.exact_flags[name][1] / answer.rate), self.exact_flags[name][2]
         else:
             refuses, when = self._shares(receiver[0], replace(answer, port=receiver[1]))[1], self.flags[receiver][-1]
-        refused = answer.rate * refuses
+        # Who opens many connections itself also refuses the answers to them. That says nothing about this transfer.
+        refused = answer.rate * refuses - self._opened(receiver)
         if refused < flow.rate * REFUSED_SHARE:
             return True
         # Many of its packets are refused, so it is a flood that hides behind a transfer. Or somebody else uses the
@@ -191,7 +194,13 @@ class DescribedPorts:
         if answer is None:
             return False
         receiver = self._receiver(seen, flow, answer)
-        return answer.rate * (1 - self._shares(receiver[0], replace(answer, port=receiver[1]))[1]) >= flow.rate * ANSWERED_SHARE
+        self._shares(receiver[0], replace(answer, port=receiver[1]))  # Asks for own counters if there are refusals
+        _, refusals, when, total = self.exact_flags.get((*receiver, *answer.key[2:4]), (0, 0, -LOAD_SECONDS, 0))
+        # Both numbers from the same moment. Another switch is measured at another one, and a flood that has just ended
+        # would make the present confirmations look like refusals.
+        confirmations = total - refusals if self.clock - when < LOAD_SECONDS else answer.rate
+        # The flow can also contain small packets that nobody has to confirm, for example answers to connection attempts
+        return confirmations >= min(flow.rate, flow.rate * flow.size / FULL_PACKET_BYTES) * ANSWERED_SHARE
 
     # ---- who has started it? ----
     def _role(self, seen, flow):
@@ -260,9 +269,9 @@ class DescribedPorts:
         elif self.clock - self.was_forged.get(answer.key, (-LOAD_SECONDS,))[0] < LOAD_SECONDS:
             return  # They have just been stopped, and the last answers to them are still counted
         else:
-            replies = answer.rate * (1 - self._shares(seen.dpid, answer, at_most=True)[0])  # Connection attempts are no answers
-            if replies * MIN_BYTES_PER_CONFIRMATION <= sum(flow.rate * flow.size for flow in causes):
-                return  # These are only the confirmations of a transfer
+            opens = answer.rate * self._shares(seen.dpid, answer, at_most=True)[0]
+            if opens > MIN_SYN_FLOOD or (answer.rate - opens) * MIN_BYTES_PER_CONFIRMATION <= sum(flow.rate * flow.size for flow in causes):
+                return  # Whoever opens so many connections does not only answer. Or these are the confirmations of a transfer.
         for flow in causes:
             if flow.rate >= (MIN_UNCLEAR_FLAGS / 10 if causes is strangers else answer.rate / 10):
                 self.suspects[flow.key] = (answer.rate, flow.rate, causes is strangers, self.clock)
@@ -366,7 +375,8 @@ class DescribedPorts:
                 continue
             role = self._role(seen, flow)
             # Only an accomplice with the address of the target can make unanswered packets look like those of a victim
-            if role in ("source", "starter") or not self._is_new(("crowd", flow.id)) and (role == "unclear" or not flow.is_small):
+            is_certain = role == "source" or role == "starter" and flow.is_small
+            if is_certain or not (role == "victim" and flow.is_small) and not self._is_new(("crowd", flow.id)):
                 here[self._target(flow), "small" if flow.is_small else "unanswered"][self._sender(seen.dpid, flow)].append(flow)
         loads = {}
         for target, senders in here.items():
@@ -413,7 +423,7 @@ class DescribedPorts:
                 continue
             if sum(flow.rate for flow in tcp if flow.result == "DROP") >= flags[0] / 2:
                 continue  # Blocked already
-            free = [flow for flow in tcp if flow.result == "ALLOW"]
+            free = [flow for flow in tcp if flow.result != "DROP"]
 
             def unexplained(flow):  # Packets that do not confirm anything
                 answer = self._answer(seen, flow)
@@ -489,8 +499,9 @@ class Floods:
         if flow.is_wide:  # It has no address that could be blocked
             self.slow_down(flow, reason, None if is_certain else controller._pair_name(flow))
             return
-        # Many users can share the address behind a router. If the flood only opens connections, the others keep theirs.
-        only_syn = only_syn or place.kind == "router" and controller._shares(self.dpid, flow, at_most=True)[0] >= 0.5
+        # Many users can share the address behind a router. If the flood opens connections, the others keep theirs. If that is
+        # not enough, everything is blocked with the next measurement.
+        only_syn = only_syn or place.kind == "router" and controller._shares(self.dpid, flow, at_most=True)[0] * flow.rate > MIN_SYN_FLOOD
         if controller._was_just_blocked(self.dpid, flow):
             # The packets from before a block do not make a second incident of another kind, and need no second block
             if (kind, flow.rule) in controller.known_attacks:
@@ -573,6 +584,7 @@ class Floods:
         controller, port = self.controller, flows[0].port
         reason = f"{round(rate)} TCP connection attempts/s from switch {self.dpid}, port {port}"
         if flow:
+            controller.attackers[flow.key] = (rate, controller.clock)  # Whoever answers this is a victim
             before = flow.result
             self.block(flow, "flood", reason, only_syn=True, rate=rate)
             if rate < flow.rate / 2:

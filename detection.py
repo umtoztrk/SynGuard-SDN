@@ -204,8 +204,12 @@ class Detection(DescribedPorts, UnknownPorts):
             self.clock = received
             if syn >= self._opened((dpid, port)):
                 self.opened[(dpid, port)] = (syn, received)
+        totals = Counter()
+        for flow in flows if exact else ():
+            if flow.key[4] == 6:
+                totals[(dpid, flow.port, *flow.key[2:4])] += flow.rate
         for name, rates in exact.items():
-            self.exact_flags[name] = (rates.get("syn", 0), rates.get("rst", 0), received)
+            self.exact_flags[name] = (rates.get("syn", 0), rates.get("rst", 0), received, totals[name])
         for port, rate, size in ipv6:
             if rate > MAX_NORMAL_PKTS_PER_S and size < SMALL_PACKET_BYTES:
                 self._limit_ipv6(datapath, port, rate)
@@ -269,7 +273,7 @@ class Detection(DescribedPorts, UnknownPorts):
         if not flags or flow.key[4] != 6:
             return 0, 0
         name = (dpid, flow.port, *flow.key[2:4])
-        syn, rst, when = self.exact_flags.get(name, (0, 0, None))
+        syn, rst, when, _ = self.exact_flags.get(name, (0, 0, None, 0))
         if when is None or self.clock - when > seconds:
             if flow.rate >= MIN_RATE_FOR_COUNTERS and max(flags) >= MIN_UNCLEAR_FLAGS:
                 self._count_exactly(name)

@@ -162,7 +162,8 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.loads = {}  # Per switch: when measured, and per target the small packets per second of each sender there.
         self.suspects = {}  # Per flow: how many small answers it seems to cause at another switch, its rate there, and when.
         self.xid_lock = threading.Lock()  # For the numbers of messages, which three threads take
-        self.exact_flags = {}  # Per switch, port and pair of IP addresses: its connection attempts and refusals, and when.
+        # Per switch, port and pair of IP addresses: its connection attempts and refusals, when, and all of its packets.
+        self.exact_flags = {}
         self.exact_since = {}  # For the same: when the switch got counters for it.
         self.ended_limits = {}  # Per switch and what was limited: when the limit has ended.
         self.often = {}  # Per port and target: who was new there with packets that nobody answers, and when.
@@ -750,10 +751,12 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         # Longer than they count, because the evaluation can be late
         for notes, seconds in ((self.floods, 2 * BLOCK_SECONDS), (self.patience, 2 * BLOCK_SECONDS), (self.exact_since, BLOCK_SECONDS),
                                (self.usual, 5 * BLOCK_SECONDS), (self.released, BLOCK_SECONDS), (self.often, BLOCK_SECONDS), (self.was_caused, STATS_TIMEOUT_SECONDS), (self.was_forged, STATS_TIMEOUT_SECONDS),
-                               (self.ended_limits, BLOCK_SECONDS), (self.exact_flags, STATS_TIMEOUT_SECONDS), *((notes, 3 * STATS_TIMEOUT_SECONDS) for notes in (
+                               (self.ended_limits, BLOCK_SECONDS), *((notes, 3 * STATS_TIMEOUT_SECONDS) for notes in (
                 self.flags, self.noticed, self.suspects, self.shared, self.opened, self.attackers))):
             for key in [key for key, note in list(notes.items()) if now - note[-1] > seconds]:
                 notes.pop(key, None)
+        for key in [key for key, note in list(self.exact_flags.items()) if now - note[2] > STATS_TIMEOUT_SECONDS]:
+            self.exact_flags.pop(key, None)
         for notes in (self.blocked_hosts, self.caught):
             for key in [key for key, until in list(notes.items()) if now >= until]:
                 notes.pop(key, None)

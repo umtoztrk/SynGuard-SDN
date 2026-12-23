@@ -137,6 +137,7 @@ SYN_SHARE = 0.7
 # A receiver confirms at least every 64 KB, which are 45 full packets. Without that nobody wants the packets.
 # There are services over UDP that never answer, for example video, so they may be faster.
 ANSWERED_SHARE = 1 / 100
+FULL_PACKET_BYTES = 1500
 MAX_UNANSWERED = {"TCP": 5000, "all": 20000}  # Packets per second with TCP, and with all protocols together
 # The counters for TCP flags are for a whole port. If it is not clear to which conversation this many per second belong,
 # the switch gets a counter for this conversation alone, before anybody is blamed.

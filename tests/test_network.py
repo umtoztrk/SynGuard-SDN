@@ -932,6 +932,20 @@ class NormalUsers(NetworkTest):
         self.assertGreaterEqual(self.share(1, 100, 25, src=mac(4)), 0.999, "new connections to other hosts")
         self.assertLess(self.network.arrived(2, flags=SYN), 5 * 40000)
 
+    def test_a_download_goes_on_while_a_neighbour_with_the_same_address_floods_its_server(self):
+        """Found in the lab. The server answers each connection attempt, in the same flow as the download, and a real system
+        confirms only every 45th packet. So most of its packets seemed to be unanswered, and it was blocked for some seconds."""
+        for rate in (30000, 200000):
+            with self.subTest(rate=rate):
+                self.start(self.policy(h4="router"))
+                self.h[2].listens = self.h[4].is_raw = True
+                download = constant(self.h[2], 4, 100000, size=FULL), constant(self.h[4], 2, 2300)
+                self.run_for(4, *download)
+                self.run_for(12, *download, constant(self.h[4], 2, rate, flags=SYN))
+                self.assertGreaterEqual(self.share(4, 100000, 16, size=FULL), 0.999)
+                self.assertGreaterEqual(self.share(2, 2300, 16, flags=ACK), 0.999)
+                self.assertLessEqual(self.share(2, rate, 12, flags=SYN), 0.3)
+
     def test_a_flood_behind_nat_that_changes_its_kind_is_stopped_too(self):
         self.start(self.policy(h4="router"))
         self.run_for(5, constant(self.h[4], 2, 40000, flags=SYN))
