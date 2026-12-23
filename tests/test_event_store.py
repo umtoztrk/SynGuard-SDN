@@ -19,7 +19,7 @@ from event_store import EventStore
 
 def row(n, revision=1, important=True, age=0.0, block="installed", **more):
     now = time.time()
-    return f"{n:032x}", revision, important, now - age, now - age, {"kind": "flood", "reason": f"attack {n}", "block": block, **more}
+    return f"{n:032x}", revision, important, now - age, now - age, {"kind": "port" if block == "limited" else "flood", "reason": f"attack {n}", "block": block, **more}
 
 
 class StoreTest(unittest.TestCase):
@@ -78,10 +78,11 @@ for n in range(start, start + 100000):
 
     def test_blocks_of_the_last_run_are_not_shown_as_working(self):
         first = self.open()
-        first.put([row(1, block="pending"), row(2, block="dropping", age=100), row(3, block="installed", age=5), row(4, block="limited", age=100)])
+        first.put([row(1, block="pending"), row(2, block="dropping", age=100), row(3, block="installed", age=5),
+                   row(4, block="limited", age=100), row(5, block="limited", age=100, kind="overload")])
         first.close()
         states = {report["reason"][-1]: (report["block"], report["revision"]) for _, _, report in self.open().take(10)}
-        self.assertEqual(states, {"1": ("failed", 2), "2": ("expired", 2), "3": ("installed", 1), "4": ("expired", 2)})
+        self.assertEqual(states, {"1": ("failed", 2), "2": ("expired", 2), "3": ("installed", 1), "4": ("expired", 2), "5": ("limited", 1)}, "an overload has no rule on a switch")
 
     def test_an_incident_that_was_stored_is_not_sent_again_after_a_restart(self):
         first = self.open()
@@ -218,6 +219,18 @@ class Limits(StoreTest):
                 self.assertEqual(state["waiting"] + state["lost"], 400)
                 self.assertIn(f"{399:032x}", [name for name, _, _ in store.take(1000)], "the newest one is there")
                 self.assertLessEqual(self.path.stat().st_size, 200 * 1024)
+
+
+    def test_the_file_is_opened_again_without_a_new_incident(self):
+        """R18. Otherwise a crash could lose incidents long after a short problem."""
+        store = self.open()
+        with mock.patch.object(event_store.sqlite3, "connect", side_effect=sqlite3.OperationalError("locked")):
+            store._fails(OSError("locked"))
+            store.put([row(1)])
+        self.assertFalse(store.state()["on_disk"])
+        store.next_try = 0
+        self.assertEqual((store.state()["waiting"], store.state()["on_disk"]), (1, True))
+        self.assertEqual(self.reasons(self.open()), ["attack 1"])
 
 
 class BrokenFile(StoreTest):

@@ -37,13 +37,11 @@ class UnknownPorts:
         attacking = {flow.key for flow in flows if flow.id in attacks}
         rates = {flow.key: flow.rate for flow in reversed(flows)}
 
-        def report(flow, kind, decision, states=()):
+        def note(flow, kind, decision, states=()):
             src_mac, src_ip, dst_ip, _ = flow.rule
-            event = self._event(kind, flow.rule, states, src_mac=src_mac, src_ip=src_ip, dst_ip=dst_ip, rate=min(round(flow.rate), MAX_REPORTED_RATE),
+            return self._event(kind, flow.rule, states, src_mac=src_mac, src_ip=src_ip, dst_ip=dst_ip, rate=min(round(flow.rate), MAX_REPORTED_RATE),
                                 reason=decision["reason"], probability=decision["probability"],
-                                decision_ms=round((time.monotonic() - received) * 1000, 1))
-            self._report(event)
-            return event
+                               decision_ms=round((time.monotonic() - received) * 1000, 1))
 
         def block(flow, kind, decision, seconds=BLOCK_SECONDS):
             flow.result = "DROP"
@@ -53,7 +51,9 @@ class UnknownPorts:
             # The packets from before a block do not make a second incident of another kind
             if self._was_just_blocked(dpid, flow) and (kind, flow.rule) not in self.known_attacks:
                 return
-            self._block_flow(datapath, flow.port, report(flow, kind, decision), flow, seconds)
+            event = note(flow, kind, decision)
+            self._block_flow(datapath, flow.port, event, flow, seconds)
+            self._report(event)
             if kind in ("flood", "distributed") and not self.monitor_only:
                 self.caught[(dpid, flow.port, flow.key[0])] = time.monotonic() + BLOCK_SECONDS
 
@@ -66,7 +66,7 @@ class UnknownPorts:
             echo_seconds = None if is_cause else self._echo(dpid, flow)
             if echo_seconds == 0:
                 flow.result = "ECHO"
-                report(flow, "echo", decision, {dpid: "none"})
+                self._report(note(flow, "echo", decision, {dpid: "none"}))
             elif echo_seconds:
                 block(flow, "echo", decision, echo_seconds)
             elif self._is_reply(flow, attacking, rates):
@@ -158,6 +158,8 @@ class UnknownPorts:
     # Returns for how long to block traffic that seems to be only a reaction to a flood from somebody else:
     # not at all (0) or shortly. Returns None if it is an attack of its own.
     def _echo(self, dpid, flow):
+        if self._shares(dpid, flow)[0] >= 0.5:
+            return None  # Nobody answers a flood by opening connections
         src_mac, dst_mac, src_ip, dst_ip, _ = flow.key
         pair, now = frozenset((src_ip, dst_ip)), time.monotonic()
         # Whoever is blocked already must not get away with a shorter block

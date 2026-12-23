@@ -581,7 +581,7 @@ class PacketsToTheController(ControllerTest):
             self.assertEqual(self.switch.deleted(), [])
             self.port_status(self.switch, 4, reason, state)
             for switch in (self.switch, other):  # the host may appear behind another switch
-                self.assertEqual({r.match.get("eth_dst") for r in switch.deleted()}, {None, MAC[4]})
+                self.assertEqual({r.match.get("eth_dst") for r in switch.deleted()}, {MAC[4]}, "those from the host keep their counters")
                 self.assertEqual(set(self.controller.mac_to_port[switch.id]), {MAC[5]})
                 self.assertEqual(set(self.controller.home_ports[switch.id]), {MAC[5]})
 
@@ -727,6 +727,14 @@ class WatchingSwitches(ControllerTest):
             self.connect(switch)
             sizes.append(len(self.controller.optional))
         self.assertEqual((len(set(sizes)), min(sizes) > 0), (1, True))
+
+    def test_an_incident_has_a_state_when_it_is_written_down(self):
+        """F-10. Another thread does that at once, so the state must not come after the report."""
+        self.decision = "drop"
+        with mock.patch.object(self.controller, "_report", side_effect=lambda event: self.assertTrue(event.states)) as report:
+            self.answer(self.switch, flow(100, 10))
+            self.answer(self.switch, flow(60000, 11))
+        report.assert_called()
 
     def test_a_number_that_is_used_already_is_not_taken_again(self):
         """S2-26. Three threads send messages, and OS-Ken counts them without a lock."""
@@ -1109,7 +1117,7 @@ class Blocking(ControllerTest):
         flood, answer, forged = flow(40000, 1), flow(39000, 1, src=SERVER, dst=4), flow(40000, 1, mac=MAC[6])
         refusal = flow(38000, 1)
         self.assertEqual(role(flood, []), "source", "nobody answers")
-        self.assertEqual(role(flood, [flow(9000, 1, src=SERVER, dst=4)]), "source", "few answers")
+        self.assertEqual(role(flood, [flow(9000, 1, src=SERVER, dst=4)], opener=4), "starter", "a service can also send many packets for each question")
         self.assertEqual(role(flood, [answer], opener=4), "starter")
         self.assertEqual(role(answer, [flood], opener=4), "unclear")
         self.assertEqual(role(flood, [answer], opener=SERVER), "unclear", "somebody made the server call first")

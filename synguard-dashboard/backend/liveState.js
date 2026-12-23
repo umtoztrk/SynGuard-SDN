@@ -1,7 +1,7 @@
 // What the dashboard shows right now: the attacks and whether the detection is working. It is kept
 // here, so that a page opened later, or connected again, shows the same as all others.
 
-const { formatMs } = require('./incidents');
+const { formatMs, isAttack } = require('./incidents');
 
 // The controller reports at least every 2 seconds, and a report that fails takes up to 4 seconds.
 const SILENCE_SECONDS = 8;
@@ -10,7 +10,7 @@ const MAX_MEASUREMENT_AGE = 10;
 // An attack is shown at least this long after it was seen last, otherwise nobody could read it.
 // One that is not blocked is seen again with every measurement, so it stays.
 const ALERT_SECONDS = 10;
-// How long the controller blocks an attack (BLOCK_SECONDS in sdn_controller.py)
+// How long the controller blocks an attack (BLOCK_SECONDS in limits.py)
 const BLOCK_SECONDS = 60;
 
 // The rule is on the switch. "dropping": and it has something to drop. For a whole port it only limits the rate.
@@ -71,6 +71,10 @@ function createLiveState(emit, clock = () => performance.now()) {
             controller = report;
             lastReport = clock();
             for (const event of events) {
+                if (!isAttack(event)) { // Also one that has turned out to be the victim
+                    attacks.delete(event.event_id);
+                    continue;
+                }
                 const known = attacks.get(event.event_id);
                 attacks.set(event.event_id, {
                     first: known?.first ?? clock() - event.age * 1000,

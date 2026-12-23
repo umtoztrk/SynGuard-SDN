@@ -43,7 +43,7 @@ const isPlainText = (max) => (value) => typeof value === 'string' && value.lengt
 // An object in which every listed value must be right
 const isRecord = (rules) => (value) => isObject(value) && Object.keys(rules).every((key) => rules[key](value[key]));
 
-// What a report of the controller may contain (see as_report, _health and _chart in sdn_controller.py).
+// What a report of the controller may contain (see as_report and _health in reporting.py, and _chart in detection.py).
 // "optional" is also for older controllers, which do not send these values.
 const MEASUREMENT = {
     switch: isSwitch,

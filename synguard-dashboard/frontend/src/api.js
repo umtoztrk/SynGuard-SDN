@@ -45,6 +45,10 @@ export async function apiFetch(path, { headers, ...options } = {}) {
 export async function logout() {
   const token = getToken();
   clearSession();
+  return revoke(token);
+}
+
+export async function revoke(token) {
   try {
     const res = await fetch(`${API_URL}/api/logout`, {
       method: 'POST',

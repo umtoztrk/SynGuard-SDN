@@ -24,6 +24,7 @@ class Port:
     cards: int = 1                        # Network cards of a "host" port
     macs: frozenset = frozenset()         # If given, only these network cards may use the port
     new_conversations: int = 300          # Within 10 seconds
+    device: str = ""                      # Ports with the same name belong to one device with several network cards
     new_connections: int = 10000          # TCP connection attempts per second
 
     @property
@@ -74,7 +75,7 @@ def known_keys(value, allowed, name):
 def read_port(value, name):
     if isinstance(value, str):
         value = {"type": value}
-    known_keys(value, ("type", "macs", *NUMBERS), name)
+    known_keys(value, ("type", "macs", "device", *NUMBERS), name)
     if value.get("type") not in DEFAULTS:
         raise PolicyError(f"{name} needs a type: {', '.join(DEFAULTS)}")
     macs = value.get("macs", [])
@@ -83,7 +84,10 @@ def read_port(value, name):
     port = DEFAULTS[value["type"]]
     if port.kind not in ("host", "shared") and macs or port.kind != "host" and "cards" in value:
         raise PolicyError(f"{name}: a port of the type {port.kind} cannot be tied to network cards")
-    port = replace(port, macs=frozenset(mac.lower() for mac in macs), cards=len(macs) or port.cards)
+    device = value.get("device", "")
+    if not isinstance(device, str) or not re.fullmatch(r"[A-Za-z0-9 ._-]{0,40}", device) or device and port.kind != "host":
+        raise PolicyError(f"{name}: a device is the name of what is connected to several ports of the type host")
+    port = replace(port, device=device, macs=frozenset(mac.lower() for mac in macs), cards=len(macs) or port.cards)
     return replace(port, **{key: number(value[key], f"{key} of {name}", 1, 10 ** 6) for key in NUMBERS if key in value})
 
 

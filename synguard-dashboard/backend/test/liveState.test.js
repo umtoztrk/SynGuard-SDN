@@ -32,6 +32,15 @@ test('an attack that is not blocked stays visible as long as it goes on', () => 
     assert.deepEqual([shown(), live.status().active_blocks], [[], 0]);
 });
 
+test('whoever turns out to be a victim is not shown as an attacker any more', () => {
+    const { live, shown } = setup();
+    const event = attack({ block: 'installed', seen_ago: 0 });
+    live.update(CONTROLLER, [event], true);
+    assert.deepEqual([shown(), live.status().active_blocks], [[['10.0.0.4', 'installed']], 1]);
+    live.update(CONTROLLER, [{ ...event, kind: 'reply', block: 'expired', revision: 2 }], true);
+    assert.deepEqual([shown(), live.status().active_blocks], [[], 0]);
+});
+
 test('a blocked attack makes room, but its block is counted until it ends', () => {
     const { live, wait, shown } = setup();
     live.update(CONTROLLER, [attack({ block: 'installed', seen_ago: 0 })], true);

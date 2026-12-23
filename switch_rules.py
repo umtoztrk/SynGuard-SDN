@@ -51,6 +51,8 @@ EXCEPTION_SECONDS = BLOCK_SECONDS * (MAX_RENEWALS + 2)
 
 IPV4, ARP, IPV6 = 0x0800, 0x0806, 0x86DD
 EVERYONE = "ff:ff:ff:ff:ff:ff"
+ALL_MULTICAST = ("01:00:5e:00:00:00", "ff:ff:ff:80:00:00")  # Address and mask: all targets of IPv4 multicast
+ALL_GROUPS = ("01:00:00:00:00:00", "01:00:00:00:00:00")
 SYN, RST = (0x02, 0x12), (0x04, 0x04)  # TCP flags and mask: SYN without ACK, and RST
 
 
@@ -134,7 +136,7 @@ def setup(datapath, monitor_only, ipv6, with_normal=True):
     rules.append(add(datapath, FORWARD, 0, {}, [output(datapath, TO_CONTROLLER)], SETUP_COOKIE))
     native = []
     if monitor_only and with_normal:
-        native.append(add(datapath, FORWARD, 0, {}, [output(datapath, *SWITCH_AND_COPY)], SETUP_COOKIE))
+        native.append(add(datapath, FORWARD, 0, {}, [output(datapath, *SWITCH_AND_COPY)], WATCH_COOKIE))
     if ipv6 == "drop" and not monitor_only:
         rules.append(add(datapath, SECURITY, IPV6_PRIORITY, {"eth_type": IPV6}, drop(datapath), SETUP_COOKIE))
     elif with_normal:
@@ -150,6 +152,12 @@ def counters(datapath, port, ipv6):
         return add(datapath, COUNT, 1, {"in_port": port, **match}, [go_to(datapath, FORWARD)], COUNT_COOKIE, flags=ofp.OFPFF_RESET_COUNTS)
     return ([count({"eth_type": IPV4, "ip_proto": 6, "tcp_flags": value}) for value in (SYN, RST)],
             [count({"eth_type": IPV6})] if ipv6 else [])
+
+
+def exact_counters(datapath, port, src_ip, dst_ip):
+    """The same for one conversation only. The counters of the port do not see these packets any more."""
+    return [add(datapath, COUNT, 2, {"in_port": port, "eth_type": IPV4, "ip_proto": 6, "tcp_flags": value, "ipv4_src": src_ip, "ipv4_dst": dst_ip},
+                [go_to(datapath, FORWARD)], COUNT_COOKIE, hard_timeout=BLOCK_SECONDS, flags=ofp.OFPFF_RESET_COUNTS) for value in (SYN, RST)]
 
 
 def exception(datapath, match):

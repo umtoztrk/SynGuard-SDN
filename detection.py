@@ -11,8 +11,8 @@ from control_channel import MAX_NORMAL_PKTS_PER_S, SMALL_FLOOD_PKTS_PER_S, SMALL
 from described import DescribedPorts
 from guessing import UnknownPorts
 from limits import (
-    AI_PAUSE_SECONDS, AI_URL, CHARTED_FLOWS, FLOWS_PER_REQUEST, LOAD_SECONDS, MAX_REPORTED_RATE,
-    MIN_BYTES_PER_CONFIRMATION, NOT_COUNTED, OLD_RULE_SECONDS, say)
+    AI_PAUSE_SECONDS, AI_URL, BLOCK_SECONDS, CHARTED_FLOWS, FLOWS_PER_REQUEST, LOAD_SECONDS, MAX_EXACT_COUNTERS,
+    MAX_REPORTED_RATE, MIN_BYTES_PER_CONFIRMATION, MIN_RATE_FOR_COUNTERS, MIN_UNCLEAR_FLAGS, NOT_COUNTED, OLD_RULE_SECONDS, say)
 import switch_rules
 from switch_rules import COUNT_COOKIE, FORWARD_PRIORITY, IPV4, IPV6, SLOW_PRIORITY, WIDE_PRIORITY
 
@@ -63,13 +63,13 @@ class Seen:
         self.dpid, self.flows, self.is_same_place = dpid, flows, is_same_place
         self.by_key = {flow.key: flow for flow in reversed(flows)}  # The fastest one, if somebody copies an identity
         self.receivers = defaultdict(list)  # Per pair of IP addresses and protocol: who sends there, with any network card
-        self.received = Counter()  # Per receiver: all packets, for flows that stand for many addresses
+        self.between = Counter()  # Per pair of network cards: all packets, for flows that stand for many addresses
         volume = Counter()
         for flow in flows:
             self.receivers[flow.key[2:]].append(flow)
             volume[flow.key] += flow.rate * flow.size
+            self.between[flow.key[:2]] += flow.rate
             if not flow.is_wide:
-                self.received[flow.key[1]] += flow.rate
                 volume[(*flow.key[:2], None, None, None)] += flow.rate * flow.size
         # The flows that only confirm what the other side sends, such as those of a download
         self.confirmations = {flow.key for flow in flows if flow.is_small and volume[flow.opposite] >= flow.rate * MIN_BYTES_PER_CONFIRMATION}
@@ -82,11 +82,12 @@ class Seen:
         """What the sender of this flow gets from the address that it sends to, from whichever network card. What it sends
         itself does not count, whatever addresses it writes into that. A gateway with a virtual address gets the packets
         with that address, but sends its own ones with the address of its network card."""
-        return [part for part in self.receivers.get((flow.key[3], flow.key[2], flow.key[4]), ())
-                if part.port != flow.port and (part.key[1] == flow.key[0] or self.is_same_place(part.key[1], flow.key[0]))]
+        parts = [*self.receivers.get((flow.key[3], flow.key[2], flow.key[4]), ()), *self.receivers.get((None, None, None), ())]
+        return [part for part in parts if part.port != flow.port and (part.key[1] == flow.key[0] or self.is_same_place(part.key[1], flow.key[0]))
+                and (not part.is_wide or part.key[0] == flow.key[1])]  # One rule for all addresses of the other card
 
     def caused(self, flow):
-        return self.received[flow.key[0]] if flow.is_wide else sum(part.rate for part in self.towards(flow))
+        return self.between[flow.key[1], flow.key[0]] if flow.is_wide else sum(part.rate for part in self.towards(flow))
 
 
 class Detection(DescribedPorts, UnknownPorts):
@@ -98,7 +99,7 @@ class Detection(DescribedPorts, UnknownPorts):
         old_connection, old_received = self.measured.get(dpid, (datapath, received))
         current, is_first = {}, dpid not in self.flow_stats
         flows, active, counts = [], set(), Counter()
-        flags, ipv6 = defaultdict(dict), []
+        flags, exact, complete, ipv6 = defaultdict(dict), defaultdict(dict), set(), []
 
         # Returns packets, bytes and seconds since the last measurement, or None if there is nothing new
         def since_last(name, stat):
@@ -145,13 +146,19 @@ class Detection(DescribedPorts, UnknownPorts):
                 continue
             if getattr(stat, "cookie", 0) == COUNT_COOKIE:
                 what = {switch_rules.SYN: "syn", switch_rules.RST: "rst"}.get(stat.match.get('tcp_flags'), "ipv6")
-                delta = since_last((what, port), stat)
+                pair = stat.match.get('ipv4_src'), stat.match.get('ipv4_dst')  # Only if the counter is for one conversation
+                delta = since_last((what, port, *pair), stat)
                 if is_history(stat):
                     continue
                 if what == "ipv6":
                     ipv6 += [(port, delta[0] / delta[2], delta[1] / delta[0])] if delta else []
+                    continue
+                rate = delta[0] / delta[2] if delta else 0
+                flags[port][what] = flags[port].get(what, 0) + rate
+                if not pair[0]:
+                    complete.add(port)
                 else:
-                    flags[port][what] = delta[0] / delta[2] if delta else 0
+                    exact[(dpid, port, *pair)][what] = rate
                 continue
             # Only consider IPv4 forwarding rules. Block rules count dropped packets.
             if stat.priority not in (FORWARD_PRIORITY, WIDE_PRIORITY) or stat.match.get('eth_type') != IPV4:
@@ -160,6 +167,8 @@ class Detection(DescribedPorts, UnknownPorts):
             # the ID. Mixing their counters produced packet rates that never existed and got
             # normal hosts blocked.
             key = tuple(stat.match.get(name) for name in ('eth_src', 'eth_dst', 'ipv4_src', 'ipv4_dst', 'ip_proto'))
+            if isinstance(key[1], tuple):  # Address and mask, see ALL_MULTICAST
+                key = (key[0], key[1][0], *key[2:])
             src_mac, dst_mac, src_ip, dst_ip, protocol = key
             is_wide = stat.priority == WIDE_PRIORITY
             if not is_wide and (not src_ip or not dst_ip):
@@ -189,13 +198,14 @@ class Detection(DescribedPorts, UnknownPorts):
         self.active[dpid] = active
         self.rule_counts[dpid] = counts
         self.measured[dpid] = (datapath, received)
-        for port, rates in flags.items():
-            small = sum(flow.rate for flow in flows if flow.port == port and flow.is_small)
+        for port, rates in [(port, rates) for port, rates in flags.items() if port in complete]:
             syn = rates.get("syn", 0)
-            self.flags[(dpid, port)] = (syn, rates.get("rst", 0), small, received)
+            self.flags[(dpid, port)] = (syn, rates.get("rst", 0), received)
             self.clock = received
             if syn >= self._opened((dpid, port)):
                 self.opened[(dpid, port)] = (syn, received)
+        for name, rates in exact.items():
+            self.exact_flags[name] = (rates.get("syn", 0), rates.get("rst", 0), received)
         for port, rate, size in ipv6:
             if rate > MAX_NORMAL_PKTS_PER_S and size < SMALL_PACKET_BYTES:
                 self._limit_ipv6(datapath, port, rate)
@@ -240,9 +250,10 @@ class Detection(DescribedPorts, UnknownPorts):
         self._chart(datapath, [(flow, decision) for flow, decision in rated if not flow.is_wide and not flow.members])
 
     # The connection attempts, refusals and small packets per second of a port, or None if nobody has counted them
+    # Returns None for a port that has no counters for all of its packets, or if they are too old
     def _flags(self, here, seconds=LOAD_SECONDS):
         note = self.flags.get(here)
-        return note[:3] if note and self.clock - note[3] <= seconds else None
+        return note[:2] if note and self.clock - note[2] <= seconds else None
 
     # The most connection attempts per second of a port in the last seconds. The refusals of another switch are measured
     # at another moment, so they can belong to attempts that have been stopped meanwhile.
@@ -250,15 +261,29 @@ class Detection(DescribedPorts, UnknownPorts):
         rate, when = self.opened.get(here, (0, 0))
         return rate if self.clock - when <= LOAD_SECONDS else 0
 
-    # At least this share of a TCP flow opens connections, and refuses them. The counters are for the whole port.
-    # So whatever its other small packets can explain does not count against this flow.
-    def _shares(self, dpid, flow, seconds=LOAD_SECONDS):
+    # Which share of a TCP flow opens connections, and which one refuses them. The counters are for the whole port, and
+    # nobody can tell from them whose packets these are. So if they are many, the switch gets counters for this conversation
+    # alone, and the next measurement knows. Until then the answer is 0. at_most: what it can be at most, instead of at least.
+    def _shares(self, dpid, flow, seconds=LOAD_SECONDS, at_most=False):
         flags = self._flags((dpid, flow.port), seconds)
         if not flags or flow.key[4] != 6:
             return 0, 0
-        syn, rst, small = flags
-        others = max(0, small - (flow.rate if flow.is_small else 0))
-        return max(0, syn - others) / flow.rate, max(0, rst - others) / flow.rate
+        name = (dpid, flow.port, *flow.key[2:4])
+        syn, rst, when = self.exact_flags.get(name, (0, 0, None))
+        if when is None or self.clock - when > seconds:
+            if flow.rate >= MIN_RATE_FOR_COUNTERS and max(flags) >= MIN_UNCLEAR_FLAGS:
+                self._count_exactly(name)
+            syn, rst = flags if at_most else (0, 0)
+        return min(1, syn / flow.rate), min(1, rst / flow.rate)
+
+    def _count_exactly(self, name):
+        dpid, now = name[0], time.monotonic()
+        datapath, asked = self.datapaths.get(dpid), self.exact_since.get(name)
+        if datapath is None or asked and now - asked[0] < BLOCK_SECONDS:
+            return
+        if sum(other[0] == dpid and now - since < BLOCK_SECONDS for other, (since,) in list(self.exact_since.items())) < MAX_EXACT_COUNTERS:
+            self.exact_since[name] = (now,)
+            self._send_optional(datapath, switch_rules.exact_counters(datapath, *name[1:]), "TCP flags")
 
     # Returns True only for the first measurement that notices something. What seems to be missing may just be late.
     # measured: when it was measured, if that is another switch. Its old counters must not be noticed twice.

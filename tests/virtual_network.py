@@ -106,7 +106,9 @@ class Rule:
     def fits(self, fields):
         for name, wanted in self.match.items():
             value = fields.get(name)
-            if isinstance(wanted, tuple):
+            if isinstance(wanted, tuple):  # Value and mask
+                if value is not None and isinstance(value, str):
+                    value, *wanted = (int(address.replace(":", ""), 16) for address in (value, *wanted))
                 if value is None or value & wanted[1] != wanted[0]:
                     return False
             elif value != wanted:
@@ -292,7 +294,7 @@ class Switch:
                 self.output(port, others, packet, now)
             if asks and self.is_connected:
                 self.packet_ins[port] += now
-                message = SimpleNamespace(datapath=self, match={"in_port": port}, data=packet.frame(), buffer_id=ofp.OFP_NO_BUFFER)
+                message = SimpleNamespace(datapath=self, match={"in_port": port}, data=packet.frame(), buffer_id=ofp.OFP_NO_BUFFER, cookie=path[-1].message.cookie)
                 for _ in range(now):
                     self.network.controller._packet_in_handler(SimpleNamespace(msg=message))
 
@@ -348,7 +350,7 @@ class Host:
 
 
 class Network:
-    def __init__(self, test, policy=POLICY, without=(), **settings):
+    def __init__(self, test, policy=POLICY, without=(), settles=True, **settings):
         """test: the TestCase, to end the simulated clock with it."""
         self.time, self.test = 1000.0, test
         self.order, self.late, self.waiting = random.Random(1), 0, []  # late: seconds until the counters are evaluated
@@ -366,7 +368,8 @@ class Network:
         self.switches = {number: Switch(self, number, without) for number in range(1, 8)}
         for switch in self.switches.values():
             self.connect(switch)
-        self.settle()
+        if settles:  # Otherwise the answers of the switches are still on their way
+            self.settle()
 
     def start_controller(self):
         with mock.patch.object(sdn_controller.hub, "spawn"), mock.patch.dict(os.environ, self.settings, clear=True):

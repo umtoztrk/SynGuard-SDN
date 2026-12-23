@@ -59,8 +59,7 @@ class Mitigation:
             match["tcp_flags"] = switch_rules.SYN
             if self.policy.port(datapath.id, port).kind == "host":
                 del match["ipv4_src"]  # Nobody else is behind this port, so a new source address does not help
-        self._block(datapath, event, {key: value for key, value in match.items() if value is not None}, seconds=seconds, name=name,
-                    flow=None if only_syn else flow)
+        self._block(datapath, event, {key: value for key, value in match.items() if value is not None}, seconds=seconds, name=name, flow=flow)
         say(f"[🛡️ DEFENSE] Attack from IP {event.src_ip} ({event.src_mac}) to {event.dst_ip} "
             f"{'only reported' if self.monitor_only else f'BLOCKED for {seconds} seconds'}! ({event.reason})")
 
@@ -81,6 +80,8 @@ class Mitigation:
             event.states[dpid] = "failed"
             return
         number = next(self.block_numbers)
+        if not self._can(dpid, "meters"):
+            meter = None  # It cannot limit anything, so it drops these packets. The exceptions for known users still work.
         if meter is not None:  # One that no other rule uses, because a new meter deletes the rules of the old one
             used = {block.meter for block in list(self.rules.values()) if block.dpid == dpid}
             meter = next(free for free in range(meter, meter + MAX_BLOCKS_PER_SWITCH + 1) if free not in used)
@@ -102,11 +103,12 @@ class Mitigation:
     def _send_block(self, datapath, block):
         mod = switch_rules.add(datapath, **block.message)
         barrier = datapath.ofproto_parser.OFPBarrierRequest(datapath)
-        while mod.xid is None or (datapath.id, mod.xid) in self.unconfirmed:  # Several threads take numbers, and OS-Ken does not protect that
-            mod.xid = None
-            datapath.set_xid(mod)
+        with self.xid_lock:  # Several threads take numbers, and OS-Ken does not protect that
+            while mod.xid is None or (datapath.id, mod.xid) in self.unconfirmed:
+                mod.xid = None
+                datapath.set_xid(mod)
+            self.unconfirmed[(datapath.id, mod.xid)] = block
         barrier.set_xid(mod.xid)
-        self.unconfirmed[(datapath.id, mod.xid)] = block
         if False in (datapath.send_msg(mod), datapath.send_msg(barrier)):  # The connection has just ended
             self._confirm(datapath.id, mod.xid, "failed")
 
@@ -133,6 +135,8 @@ class Mitigation:
         self.rules.pop((block.dpid, block.message["cookie"]), None)
         if state != "expired" or not any(other.event is block.event and other.dpid == block.dpid for other in list(self.rules.values())):
             block.event.states[block.dpid] = state
+        if state == "expired" and block.name[:1] == ("slow",):
+            self.ended_limits[(block.dpid, block.name)] = (time.monotonic(),)
         self._report(block.event)
 
     # Compares what the switch really has with what it should have. Its counters show whether a block drops anything.
@@ -147,7 +151,7 @@ class Mitigation:
             if stat is not None:
                 self._count_block(block, stat.packet_count, stat.byte_count, received)
                 is_running = block.rate >= max(MIN_RENEWED_RATE, (block.event.rate or 0) / 2)
-                if is_running and block.seconds == BLOCK_SECONDS and age >= BLOCK_SECONDS - RENEW_SECONDS and block.renewals < MAX_RENEWALS:
+                if is_running and not block.meter and block.seconds == BLOCK_SECONDS and age >= BLOCK_SECONDS - RENEW_SECONDS and block.renewals < MAX_RENEWALS:
                     self._renew(datapath, block)
             elif age >= block.seconds - 1:
                 self._end_block(block, "expired")  # Its last message was lost
@@ -163,23 +167,44 @@ class Mitigation:
     def _release_victims(self, datapath, now):
         dropping = [block for block in list(self.rules.values()) if block.is_dropping and block.rate >= MIN_RENEWED_RATE]
         for block in list(self.rules.values()) if dropping else ():
-            if block.dpid != datapath.id or not block.flow or block.confirmed is None or now - block.confirmed < BLOCK_TAKES_EFFECT_SECONDS:
+            if block.dpid != datapath.id or block.confirmed is None or now - block.confirmed < BLOCK_TAKES_EFFECT_SECONDS:
                 continue
-            answered = block.flow.opposite
-            limited = [(self.homes[answered[0]][0], ("slow", self.homes[answered[0]][1]))] if answered[0] in self.homes else []
-            if (not block.is_dropping or block.rate < block.flow.rate / 10) and any(
-                    other.flow.rule[1:] == answered[2:] if other.flow else (other.dpid, other.name[:2]) in limited for other in dropping if other is not block):
-                switch_rules.delete(datapath, block.message["cookie"], table=SECURITY)
-                self.blocks.pop((block.dpid, block.name), None)
-                self.caught.pop((block.dpid, block.flow.port, block.flow.key[0]), None)
-                block.event.kind = "reply"
-                self._end_block(block, "expired")
+            is_pair = block.name[2:3] == ("pair",)  # A limit for everything between two network cards
+            name, before = (block.dpid, block.name), block.flow.rate if block.flow else block.event.rate or 0
+            if not (block.flow or is_pair) or block.is_dropping and block.rate >= before / 10:
+                continue
+            # Only once, and not because of packets from its own port: an attacker could send the other direction itself
+            port = block.message["match"]["in_port"]
+            if now - self.released.get(name, (-BLOCK_SECONDS,))[0] < BLOCK_SECONDS or not any(
+                    self._stops_the_other_side(other, block) for other in dropping if (other.dpid, other.message["match"]["in_port"]) != (block.dpid, port)):
+                continue
+            self.released[name] = (now,)
+            switch_rules.delete(datapath, block.message["cookie"], table=block.message["table"])
+            self.blocks.pop(name, None)
+            if block.flow:
+                self.caught.pop((block.dpid, port, block.flow.key[0]), None)
+            block.event.kind = "reply"
+            self._end_block(block, "expired")
+            with self.attack_lock:  # The next one is a flood of its own
+                for key in [key for key, event in self.known_attacks.items() if event is block.event]:
+                    del self.known_attacks[key]
+
+    # Returns True if a block stops what this sender could have answered
+    def _stops_the_other_side(self, other, block):
+        src_mac, dst_mac = block.flow.key[:2] if block.flow else block.name[3:5]
+        if other.flow:
+            return other.flow.rule[1:] == block.flow.opposite[2:] if block.flow else other.flow.key[:2] == (dst_mac, src_mac)
+        if other.name[2:3] == ("pair",):
+            return other.name[3:5] == (dst_mac, src_mac)
+        return other.name[:1] == ("slow",) and (other.dpid, other.name[1]) == self.homes.get(dst_mac)
 
     # The flood goes on. Without this it would get through until it is measured again.
     def _renew(self, datapath, block):
         block.renewals += 1
         block.sent = now = time.monotonic()
         block.event.ends = now + block.seconds
+        if block.name[:1] == ("forged",):
+            self.blocked_hosts[(block.dpid, *block.name[1:])] = now + block.seconds
         if (block.dpid, block.name) in self.blocks:
             self.blocks[(block.dpid, block.name)] = now
         self._send_block(datapath, block)
@@ -252,9 +277,12 @@ class Mitigation:
         event = self._confirm(dpid, msg.xid, "failed")
         say(f"[!] Switch {dpid} reports error type {msg.type}, code {msg.code}"
             + (f": the block of {event.src_ip or event.src_mac} is NOT installed" if event else ""))
-        if refused and refused.meter and refused.name[0] in ("slow", "syn", "ipv6") and self.policy.port(dpid, refused.message["match"]["in_port"]).kind != "router":
-            # A switch without meters cannot limit a port. It drops the same packets instead, for the same time.
-            self._block(msg.datapath, event, refused.message["match"], BLOCK_PRIORITY - 1, name=refused.name)
+        if msg.type == ofproto_v1_3.OFPET_METER_MOD_FAILED:
+            self.without.add((dpid, "meters"))
+        if refused and refused.meter:
+            self.without.add((dpid, "meters"))
+            self._block(msg.datapath, event, refused.message["match"], refused.message["priority"], name=refused.name, free=refused.free)
+            self._report(event)
         if event and event.kind == "forged":  # Its packets still arrive, so check them again
             for host in [h for h in self.blocked_hosts if h[0] == dpid and h[2] == event.src_mac]:
                 del self.blocked_hosts[host]

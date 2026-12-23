@@ -9,7 +9,7 @@ const sqlite3 = require('sqlite3').verbose();
 const { loadConfig, initialAdmin, ConfigError } = require('./config');
 const { createAuth, requireServiceKey, fail } = require('./auth');
 const { checkCredentials, checkNewPassword, checkNewUser, checkReport, cleanController, isText } = require('./validation');
-const { prepareIncidents, storeIncidents, readIncidents, limitIncidents, isAttack } = require('./incidents');
+const { prepareIncidents, storeIncidents, readIncidents, limitIncidents } = require('./incidents');
 const { createAudit } = require('./audit');
 const { createRetention } = require('./retention');
 const passwords = require('./passwords');
@@ -320,7 +320,7 @@ app.post('/api/traffic-log', async (req, res) => {
     if (report.events.length) {
         await storeIncidents(dbRun, report.events, onDutyAdminId()).catch((err) => { failure = err; });
     }
-    live.update(report.controller, report.events.filter(isAttack), !failure);
+    live.update(report.controller, report.events, !failure);
     if (failure) {
         console.error("[-] Incident could not be stored:", failure.message);
         return fail(res, 503, "Incidents could not be stored.");

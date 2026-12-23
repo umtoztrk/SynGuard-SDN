@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ShieldAlert, ShieldCheck, User } from 'lucide-react';
-import { API_URL, saveSession } from '../api';
+import { API_URL, revoke, saveSession } from '../api';
 
 export default function Login() {
   const [username, setUsername] = useState('');
@@ -26,6 +26,7 @@ export default function Login() {
       if (res.ok) {
         // Check if user is trying to login as admin but doesn't have admin role
         if (loginMode === 'admin' && data.role !== 'admin') {
+          revoke(data.token); // The server has opened one, and nobody will use it
           setError('This account does not have admin privileges.');
           return;
         }

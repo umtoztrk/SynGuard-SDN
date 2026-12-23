@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  addLines, addPage, addToChart, canSeeAttacks, decidedByModel, describeBlock, describeSender, describeStatus, sendsAttack, topFlows,
+  addLines, addPage, addToChart, canSeeAttacks, decidedByModel, describeBlock, describeDropped, describeHealth, describeSender, describeStatus,
+  sendsAttack, topFlows,
 } from '../src/live.js';
 
 // One measurement that arrives in the given second
@@ -69,8 +70,25 @@ test('only a running detection looks good', () => {
 });
 
 test('a block counts as good only when the switches have confirmed it', () => {
-  const good = ['installed', 'pending', 'failed', 'monitor', 'limited', 'none', null].filter((block) => describeBlock(block).good);
-  assert.deepEqual(good, ['installed']);
+  const states = ['installed', 'dropping', 'expired', 'pending', 'failed', 'missing', 'unknown', 'monitor', 'limited', 'none', null, 'something new'];
+  assert.deepEqual(states.filter((block) => describeBlock(block).good), ['installed', 'dropping', 'expired']);
+  assert.equal(new Set(states.map((block) => describeBlock(block).text)).size, 11, 'only the last two look the same');
+  assert.deepEqual([describeDropped(0), describeDropped(577776), describeDropped(null), describeDropped()], ['0 packets dropped', '577.8K packets dropped', null, null]);
+});
+
+test('problems of the controller are visible', () => {
+  const healthy = {
+    queue: { waiting: 0, lost: 0, refused: 0, on_disk: true }, blocks: { installed: 2, dropping: 1 }, rules: 100, max_rules: 1000,
+    ipv6: 'drop', policy: 'start-topology.json', uptime: 5000, memory_mb: 86.4, packets_per_second: 3, problems: [],
+  };
+  const levels = (change) => describeHealth({ ...healthy, ...change }).filter((row) => row.level !== 'good').map((row) => [row.name, row.level]);
+  assert.deepEqual(levels({}), []);
+  assert.deepEqual(levels({ queue: { waiting: 1, lost: 0, refused: 0, on_disk: false } }), [['Waiting incidents', 'warning']]);
+  assert.deepEqual(levels({ queue: { waiting: 0, lost: 1, refused: 2, on_disk: true } }), [['Lost incidents', 'bad']]);
+  assert.deepEqual(levels({ rules: 800 }), [['Rules on the fullest switch', 'warning']]);
+  assert.deepEqual(levels({ ipv6: 'forward', policy: null }), [['IPv6', 'warning'], ['Network policy', 'warning']]);
+  assert.deepEqual(levels({ problems: ['Switch 1 does not support meters'] }), [['Problem', 'bad']]);
+  assert.deepEqual([describeHealth(null), describeHealth({})], [[], []], 'nothing is invented for an older controller');
 });
 
 test('lines about attacks stay longer in the log than measurements', () => {

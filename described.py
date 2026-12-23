@@ -4,9 +4,10 @@ A sender can write any address into its packets, but it cannot choose its port. 
 enters. The only difficult question is who has started it: the attacked host answers, and its answers can be just as many.
 The numbers of both directions often look the same. Then these rules decide, see _role:
 
-source   Nobody sends this host enough to cause its packets, or it opens connections. This is certain.
-starter  Both sides send about the same, and this one was the first. Likely, but an attacker can wait to be called.
-unclear  Both sides send about the same, and the other one was the first, or it refuses what it gets.
+source   It was the first, and nobody sends it anything, or it opens connections. This is certain.
+starter  It was the first, but it also gets something. Likely, but an attacker can wait to be called.
+unclear  The other one was the first, so these can be answers. A service can send many packets for each question. Or it
+         refuses what it gets.
 victim   Somebody else uses its address, or the address of the host that it answers.
 
 A victim is never blocked. If it is not certain, only the packets between these two hosts are blocked or limited, never more.
@@ -19,8 +20,8 @@ from control_channel import MAX_NORMAL_PKTS_PER_S
 from limits import (
     ANSWERED_SHARE, BLOCK_SECONDS, LOAD_SECONDS, MAX_BLOCKS_PER_FLOOD, MAX_ECHO_CAUSES,
     MAX_FLOODS_PER_PORT, MAX_KNOWN_USERS, MAX_REPORTED_RATE, MAX_UNANSWERED, MAX_UNCERTAIN_BLOCKS, MIN_BYTES_PER_CONFIRMATION,
-    MIN_SHARE_OF_FLOOD, MIN_SYN_FLOOD, REFUSED_SHARE, REFUSING_SECONDS, SLOW_PACKETS_PER_SECOND,
-    SOURCE_WINDOW_SECONDS, STATS_TIMEOUT_SECONDS, SYN_SHARE, is_group_address, say)
+    MIN_SHARE_OF_FLOOD, MIN_SYN_FLOOD, MIN_UNCLEAR_FLAGS, REFUSED_SHARE, REFUSING_SECONDS, SLOW_PACKETS_PER_SECOND,
+    SOURCE_WINDOW_SECONDS, SYN_SHARE, is_group_address, say)
 import switch_rules
 from switch_rules import IPV4, SLOW_PRIORITY, SYN_PRIORITY
 
@@ -39,17 +40,18 @@ class DescribedPorts:
                     self.attackers[flow.key] = (flow.rate, self.clock)
                 else:
                     self._look_for_cause(seen, flow)
-                if role == "victim" or role == "unclear" and self._gets_time(flow):
+                if role == "victim" or role == "unclear" and self._gets_time(seen.dpid, flow):
                     flow.result = "ECHO"
                     floods.report(flow, "echo" if role == "victim" else "reply", reason, decision["probability"], {seen.dpid: "none"})
                 else:
                     floods.block(flow, "flood", reason, decision["probability"], is_certain=role == "source")
         for flow, decision in flows:
-            answers = self._suspicion(flow)
+            answers, is_stranger = self._suspicion(flow)
             if answers and flow.result == "ALLOW" and not flow.is_wide:
-                role = self._role(seen, flow)
-                if role in ("source", "starter") or role == "unclear" and not self._gets_time(flow):
-                    floods.block(flow, "flood", f"Causes {round(answers)} small answers/s", decision["probability"], is_certain=role == "source")
+                role = "source" if is_stranger else self._role(seen, flow)
+                if role in ("source", "starter") or role == "unclear" and not self._gets_time(seen.dpid, flow):
+                    floods.block(flow, "flood", f"Causes {round(answers)} answers/s" + (" with the address of somebody else" if is_stranger else ""),
+                                 decision["probability"], is_certain=role == "source")
 
         flows = [flow for flow, _ in flows]
         for sender, members, rate in self._syn_floods(seen, flows):
@@ -65,10 +67,13 @@ class DescribedPorts:
                 if "unclear" not in roles or not self._is_new(("group", group.id)):
                     floods.stop(rest, f"Part of {round(group.rate)} small packets/s from one sender, spread over {len(rest)} flows",
                                 decision["probability"], is_certain=roles == {"source"})
-        for members, reason in self._other_sums(seen, flows):
-            floods.stop(members, reason)
-        self._stop_crowds(seen, floods, [flow for flow in flows if flow.result == "ALLOW" and flow.is_small and not flow.is_history
-                                         and not self._confirms(seen, flow) and not self._service(flow)])
+        for members, reason, name in self._other_sums(seen, flows):
+            members = [flow for flow in members if flow.result == "ALLOW"]
+            for flow in members:
+                if self._role(seen, flow) != "source":  # A service that somebody asks with a forged address, for example
+                    self._look_for_cause(seen, flow)
+            floods.stop(members, reason, is_certain=all(self._role(seen, flow) == "source" for flow in members), name=name)
+        self._stop_crowds(seen, floods, flows)
 
     # ---- is it too much? ----
     # The model knows only one kind of flood. These rules mostly protect fast, but normal traffic. Returns the reason.
@@ -77,7 +82,7 @@ class DescribedPorts:
         if flow.is_history or self._service(flow):  # A service has a limit for the sum of a sender, see _other_sums
             return None
         if flow.is_wide and (not flow.is_small or place.kind == "router" or self._confirms(seen, flow) or self._role(seen, flow) != "source"):
-            return None  # Can be many users together. Their sum is judged with the crowds.
+            return None  # Can be many users together. Their sum is judged with the crowds and in _other_sums.
         refused = self._refused(seen, flow, answer)
         if self._confirms(seen, flow):
             if refused:
@@ -98,14 +103,19 @@ class DescribedPorts:
         service = self.policy.service(*flow.key[2:])
         if service is None:
             return None
-        if self.owners[0] != self.clock:  # Once per evaluation: the card that has used an address as its first one
+        src_mac, src_ip = flow.key[0], flow.key[2]
+        home = self.homes.get(src_mac)
+        if home and self.policy.port(*home).kind == "router":
+            return service  # Nobody can check the addresses behind it, and nobody else may take its rights away
+        if self.owners[0] != self.clock:  # Once per evaluation: the first card that has used an address as its first one
             owners = {}
             for mac, (dpid, _) in list(self.homes.items()):
-                known = self.known_addresses.get(dpid, {}).get(mac)
-                if known:
-                    owners.setdefault(next(iter(list(known)), None), mac)
-            self.owners = (self.clock, owners)
-        return service if self.owners[1].get(flow.key[2], flow.key[0]) == flow.key[0] else None
+                for address, times in list(self.known_addresses.get(dpid, {}).get(mac, {}).items())[:1]:
+                    owners[address] = min(owners.get(address, (times[0], mac)), (times[0], mac))
+            self.owners = (self.clock, {address: mac for address, (_, mac) in owners.items()})
+        # After a restart of the controller, nothing is known about a conversation that goes on
+        is_unknown = not home or not self.known_addresses.get(home[0], {}).get(src_mac)
+        return service if is_unknown or self.owners[1].get(src_ip) == src_mac else None
 
     # What the target sends back. A gateway with a virtual address answers with the address of its own network card, so
     # it only has to come from the same port, or also from a router.
@@ -116,9 +126,14 @@ class DescribedPorts:
             seen.answers[flow.id] = replace(parts[0], rate=rate, size=sum(part.rate * part.size for part in parts) / rate) if parts else None
         return seen.answers[flow.id]
 
+    # Where a network card is connected. All routers are one place, and so are all ports of one device.
+    def _place(self, mac):
+        home = self.homes.get(mac)
+        port = self.policy.port(*home) if home else None
+        return mac if home is None else "routers" if port.kind == "router" else port.device or home
+
     def _is_same_place(self, mac, other):
-        homes = self.homes.get(mac), self.homes.get(other)
-        return None not in homes and (homes[0] == homes[1] or all(self.policy.port(*home).kind == "router" for home in homes))
+        return self._place(mac) == self._place(other)
 
     # Small packets that only confirm what the other side sends, such as those of a download
     def _confirms(self, seen, flow):
@@ -136,16 +151,23 @@ class DescribedPorts:
         if answer is None or flow.key[4] != 6 or flow.is_small:
             return False
         receiver = self._receiver(seen, flow, answer)
-        if self._flags(receiver, STATS_TIMEOUT_SECONDS) is None:  # Another switch may not have been measured yet
-            is_elsewhere = receiver[0] != seen.dpid or self.policy.port(*receiver).kind == "switch"
-            return is_elsewhere and self._can(receiver[0], "TCP flags") and self._is_new(("flags", flow.id))
-        refuses = self._shares(receiver[0], replace(answer, port=receiver[1]), STATS_TIMEOUT_SECONDS)[1]
+        if self._flags(receiver) is None:  # Its switch is away, has not been measured yet, or does not count at this port
+            receiver = (seen.dpid, answer.port)
+            name = (*receiver, *answer.key[2:4])
+            if not self._can(seen.dpid, "TCP flags") or answer.is_wide:
+                return False
+            if name not in self.exact_flags:
+                self._count_exactly(name)
+                return self.clock - self.exact_since.get(name, (0,))[0] < LOAD_SECONDS
+            refuses, when = min(1, self.exact_flags[name][1] / answer.rate), self.exact_flags[name][2]
+        else:
+            refuses, when = self._shares(receiver[0], replace(answer, port=receiver[1]))[1], self.flags[receiver][-1]
         refused = answer.rate * refuses
         if refused < flow.rate * REFUSED_SHARE:
             return True
         # Many of its packets are refused, so it is a flood that hides behind a transfer. Or somebody else uses the
         # address of the sender, to have it blocked. The switch that sees this may be measured a moment later.
-        return self._strangers(flow) >= refused / 2 or self._is_new(("refused", flow.id), self.flags[receiver][-1])
+        return self._strangers(flow.key) >= refused / 2 or self._is_new(("refused", flow.id), when)
 
     # How many packets of a flow the target refuses, if that are too many to be normal: a flood that hides among the
     # confirmations of a download does not belong to any connection. Not if somebody else uses the same address.
@@ -154,13 +176,17 @@ class DescribedPorts:
             return 0
         receiver = self._receiver(seen, flow, answer)
         refused = answer.rate * self._shares(receiver[0], replace(answer, port=receiver[1]))[1] - self._opened((seen.dpid, flow.port))
-        if refused < max(MIN_SYN_FLOOD, flow.rate / 10) or self._strangers(flow) >= refused / 2 \
+        # Not either if somebody uses the address of the one who refuses: then the target has only answered to that
+        if refused < max(MIN_SYN_FLOOD, flow.rate / 10) or max(self._strangers(flow.key), self._strangers(flow.opposite)) >= refused / 2 \
                 or self._is_new(("refused", flow.id), self.flags[receiver][-1]):
             return 0
         return refused
 
     # Returns False for a stream of large packets that nobody confirms. Refusals are no confirmations.
     def _is_answered(self, seen, flow):
+        if flow.is_wide:  # Without IP addresses, everything between the two network cards counts
+            flags = self._flags(self.homes.get(flow.key[1]))
+            return seen.between[flow.key[1], flow.key[0]] >= flow.rate * ANSWERED_SHARE and not (flags and flags[1] >= flow.rate * REFUSED_SHARE)
         answer = self._answer(seen, flow)
         if answer is None:
             return False
@@ -174,67 +200,78 @@ class DescribedPorts:
         return seen.roles[flow.id]
 
     def _find_role(self, seen, flow):
-        caused = seen.caused(flow)
-        if caused < flow.rate / 2:
-            return "source"  # Nobody sends more answers than there were questions
-        opens, refuses = self._shares(seen.dpid, flow)
-        # Nobody answers by opening connections. But the counter is for the whole port, and somebody else may be there too.
-        is_opening, is_alone = opens >= 0.5, self.policy.port(seen.dpid, flow.port).kind == "host"
+        caused, opener = seen.caused(flow), self._opener(flow)
+        is_first = opener is not None and self._is_same_place(opener, flow.key[0])  # Another card at its port is most likely the same sender
+        if caused >= flow.rate * ANSWERED_SHARE:
+            self.was_caused[flow.key] = (self.clock,)
+        # Nobody answers by opening connections. If nobody else uses this port, the counter of the port is enough.
+        is_alone = self.policy.port(seen.dpid, flow.port).kind == "host"
+        opens, refuses = self._shares(seen.dpid, flow, at_most=is_alone)
+        is_opening = opens >= 0.5
         answer = self._answer(seen, flow)
-        if not (is_opening and is_alone) and (caused - (answer.rate if answer else 0) >= flow.rate / 2 or self._strangers(flow) >= flow.rate / 2):
+        forged = caused - (answer.rate if answer else 0)  # Questions of somebody who uses the address of the receiver
+        is_answer = self.clock - self.was_caused.get(flow.key, (-LOAD_SECONDS,))[0] < LOAD_SECONDS
+        if not (is_opening and is_alone) and is_answer and (forged >= max(caused / 2, flow.rate * ANSWERED_SHARE) or self._strangers(flow.key) >= flow.rate / 2):
             return "victim"
-        if is_opening:
+        # The last answers to a flood are measured when the flood has been stopped already, so they seem to have no cause
+        if is_opening or (is_first or opener is None) and not is_answer:
             return "source"
         rate, when = self.attackers.get(flow.opposite, (0, 0))
         if self.clock - when < LOAD_SECONDS and flow.rate <= 1.5 * rate:
             return "victim"  # The other one is certainly the source, and its block does not work yet
-        return "starter" if refuses < 0.5 and self._opener(flow) == flow.key[0] else "unclear"
+        return "starter" if refuses < 0.5 and is_first else "unclear"
 
     # A victim can be measured before the flood that it answers, on another switch. It gets a little time, but not often:
     # an attacker can try to look like a victim.
-    def _gets_time(self, flow):
-        name = (flow.key[0], frozenset(flow.key[2:4]))
+    def _gets_time(self, dpid, flow):
+        name = (dpid, self._sender(dpid, flow), self._target(flow))  # Not the addresses, because an attacker can change them
         starts, last = self.patience.get(name, ([], 0))
         if self.clock - last > LOAD_SECONDS:
             starts = [start for start in starts if self.clock - start < BLOCK_SECONDS] + [self.clock]
         self.patience[name] = (starts, self.clock)
         return self.clock - starts[-1] < REFUSING_SECONDS and len(starts) <= MAX_ECHO_CAUSES
 
-    # Packets per second that other network cards send with the IP address of this flow to the same target
-    def _strangers(self, flow):
-        rate, when = self.shared.get(flow.key, (0, 0))
+    # Packets per second that other network cards send with the IP address of this conversation to the same target
+    def _strangers(self, key):
+        rate, when = self.shared.get(key, (0, 0))
         return rate if self.clock - when < LOAD_SECONDS else 0
 
     def _note_shared_addresses(self, seen):
-        for flows in seen.receivers.values():
-            if len({flow.key[0] for flow in flows}) == 1:
+        for pair, flows in seen.receivers.items():
+            if pair[0] is None or len({flow.key[0] for flow in flows}) == 1:
                 continue
+            total, places = Counter(), Counter()  # There can be thousands of cards, so they are not compared one by one
+            for flow in flows:
+                total[flow.key[1]] += flow.rate
+                places[flow.key[1], self._place(flow.key[0])] += flow.rate
             for flow in flows:
                 if self.homes.get(flow.key[1], (seen.dpid,))[0] == seen.dpid:  # Only the switch of the target sees all of them
-                    self.shared[flow.key] = (sum(other.rate for other in flows if other.key[1] == flow.key[1] and other.key[0] != flow.key[0]
-                                                 and not self._is_same_place(other.key[0], flow.key[0])), self.clock)
+                    self.shared[flow.key] = (total[flow.key[1]] - places[flow.key[1], self._place(flow.key[0])], self.clock)
 
     # The model does not know floods with content. But the target answers them with small packets, and those are found. So
     # the flows that cause them are suspected. They may have entered at another switch, which then decides with all it sees.
     def _look_for_cause(self, seen, answer):
         causes = seen.towards(answer)
-        replies = answer.rate * (1 - self._shares(seen.dpid, answer)[0])  # Connection attempts are no answers
-        if replies * MIN_BYTES_PER_CONFIRMATION <= sum(flow.rate * flow.size for flow in causes):
-            return  # These are only the confirmations of a transfer
-        strangers = [flow for flow in causes if flow.key[0] != answer.key[1] and not self._is_same_place(flow.key[0], answer.key[1])]
-        # Nobody has a reason to use the address of somebody else, so already a small share of a stranger is too much. If
+        strangers = [flow for flow in causes if not self._is_same_place(flow.key[0], answer.key[1])]
+        # Nobody has a reason to use the address of somebody else, so already a few packets of a stranger are too many. If
         # the owner sends too much as well, that is visible as soon as the strangers are stopped.
-        if sum(flow.rate for flow in strangers) >= answer.rate / 10:
-            causes = strangers
+        if sum(flow.rate for flow in strangers) >= MIN_UNCLEAR_FLAGS:
+            causes, self.was_forged[answer.key] = strangers, (self.clock,)
+        elif self.clock - self.was_forged.get(answer.key, (-LOAD_SECONDS,))[0] < LOAD_SECONDS:
+            return  # They have just been stopped, and the last answers to them are still counted
+        else:
+            replies = answer.rate * (1 - self._shares(seen.dpid, answer, at_most=True)[0])  # Connection attempts are no answers
+            if replies * MIN_BYTES_PER_CONFIRMATION <= sum(flow.rate * flow.size for flow in causes):
+                return  # These are only the confirmations of a transfer
         for flow in causes:
-            if flow.rate >= answer.rate / 10:
-                self.suspects[flow.key] = (answer.rate, flow.rate, self.clock)
+            if flow.rate >= (MIN_UNCLEAR_FLAGS / 10 if causes is strangers else answer.rate / 10):
+                self.suspects[flow.key] = (answer.rate, flow.rate, causes is strangers, self.clock)
 
-    # Returns how many answers a flow seems to cause
+    # Returns how many answers a flow seems to cause, and whether it uses the address of somebody else for that
     def _suspicion(self, flow):
-        answers, rate, when = self.suspects.get(flow.key, (0, 0, 0))
+        answers, rate, is_stranger, when = self.suspects.get(flow.key, (0, 0, False, 0))
         # It must still be going on. The end of an answer to a flood that has just been stopped looks different.
-        return answers if self.clock - when < LOAD_SECONDS and flow.rate >= rate / 2 else 0
+        return (answers, is_stranger) if self.clock - when < LOAD_SECONDS and flow.rate >= rate / 2 else (0, False)
 
     # ---- sums ----
     # Whoever is behind a port, as exactly as the port allows: the sender can choose its addresses.
@@ -242,8 +279,11 @@ class DescribedPorts:
         kind = self.policy.port(dpid, flow.port).kind
         return {"host": (flow.port,), "router": (flow.port, flow.key[0], flow.key[2])}.get(kind, (flow.port, flow.key[0]))
 
-    # The attacked host. Behind a router there are many, which only have different IP addresses.
+    # The attacked host. Behind a router there are many, which only have different IP addresses. A packet to a group address
+    # reaches everybody, whichever group it is.
     def _target(self, flow):
+        if is_group_address(flow.key[1]):
+            return "everybody"
         home = self.homes.get(flow.key[1])
         return flow.key[1] if home and self.policy.port(*home).kind != "router" or flow.is_wide else flow.key[3]
 
@@ -265,65 +305,97 @@ class DescribedPorts:
         return replace(first, id=name, rate=rate, size=sum(flow.rate * flow.size for flow in flows) / rate, members=flows)
 
     # Sums that the model does not know: a service of the policy, large packets that nobody answers, and one host that
-    # sends to many targets behind a router. Yields the flows and the reason. All of them are certain.
+    # sends to many targets behind a router. Yields the flows, the reason, and what to limit if it is not the usual.
     def _other_sums(self, seen, flows):
         services, streams, routers = defaultdict(list), defaultdict(list), defaultdict(list)
         for flow in flows:
-            place, service = self.policy.port(seen.dpid, flow.port), self._service(flow)
-            if flow.result != "ALLOW" or flow.is_wide or flow.is_history or is_group_address(flow.key[1]):
+            place, service, role = self.policy.port(seen.dpid, flow.port), self._service(flow), self._role(seen, flow)
+            if flow.result != "ALLOW" or flow.is_history or role == "victim":
+                # Somebody asks a service with the address of another host. With TCP that is not possible, so there it is a
+                # receiver that confirms with another network card.
+                if role == "victim" and flow.key[4] != 6 and flow.rate > MAX_UNANSWERED["TCP"] and self._is_stream(seen, flow):
+                    self._look_for_cause(seen, flow)
                 continue
             sender, protocol = self._sender(seen.dpid, flow), flow.key[4]
-            is_source = self._role(seen, flow) == "source"
-            if service and (flow.key[3] == str(service.address) or is_source):
+            if service and (flow.key[3] == str(service.address) or role == "source"):
                 services[(sender, service)].append(flow)
-            is_stream = not flow.is_small and protocol and not (service and protocol != 6) and not self._is_answered(seen, flow)
+            is_stream = self._is_stream(seen, flow)
             if is_stream:
-                streams[(sender, self._target(flow), protocol)].append(flow)
-            is_loose = flow.is_small and is_source and not self._confirms(seen, flow)
-            if place.kind == "host" and self._target(flow) != flow.key[1] and not service and (is_stream or is_loose):
+                for group in ("TCP", "all") if protocol == 6 else ("all",):  # Many protocols together are one flood as well
+                    streams[(sender, self._target(flow), group)].append(flow)
+            is_loose = flow.is_small and not self._confirms(seen, flow)
+            # Not what somebody behind the router has asked for, for example a video
+            if place.kind in ("host", "shared") and self._target(flow) == flow.key[3] and not service and role == "source" and (is_stream or is_loose):
                 routers[(sender, flow.key[1])].append(flow)
         for (_, service), members in services.items():
             rate = sum(flow.rate for flow in members)
             if rate > service.max_packets_per_second:
-                yield members, f"{round(rate)} packets/s, above the limit of the service {service.name}"
-        for (sender, target, protocol), members in streams.items():
+                yield members, f"{round(rate)} packets/s, above the limit of the service {service.name}", None
+        for (sender, target, group), members in streams.items():
             rate = sum(flow.rate for flow in members if flow.result == "ALLOW")
-            # The answers of the first second may not have arrived yet
-            if rate > MAX_UNANSWERED.get(protocol, MAX_UNANSWERED[17]) and not self._is_new(("answer", seen.dpid, sender, target, protocol)):
-                yield members, f"Nobody answers these {round(rate)} packets/s"
+            # The answers of the first second may not have arrived yet. But somebody behind a router can change its address.
+            name = ("answer", seen.dpid, sender[0], target, group)
+            if rate > MAX_UNANSWERED[group] and (not self._is_new((*name, sender)) or self._is_often(name, sender)):
+                yield members, f"Nobody answers these {round(rate)} packets/s", None
         for (sender, target), members in routers.items():
             rate = sum(flow.rate for flow in members if flow.result == "ALLOW")
             if rate > MAX_NORMAL_PKTS_PER_S and not self._is_new(("router", seen.dpid, sender, target)):
-                yield members, f"{round(rate)} packets/s that nobody answers, to {len(members)} addresses behind a router"
+                yield members, f"{round(rate)} packets/s that nobody answers, to {len(members)} addresses behind a router", self._pair_name(members[0])
+
+    # Returns True if several others have been new for the same reason within a minute
+    def _is_often(self, name, sender):
+        others = {other: when for other, when in self.often.get(name, ({}, 0))[0].items() if self.clock - when < BLOCK_SECONDS}
+        others[sender] = self.clock
+        self.often[name] = (others, self.clock)
+        return len(others) > MAX_FLOODS_PER_PORT
+
+    # Large packets that nobody confirms, and that the policy does not allow
+    def _is_stream(self, seen, flow):
+        service = self._service(flow)
+        return not flow.is_small and (flow.is_wide or bool(flow.key[4])) and not (service and flow.key[4] != 6) and not self._is_answered(seen, flow)
 
     # Many hosts can flood one target together while each of them stays below every limit. All small packets in the whole
-    # network are added up, each at the port where it enters. The strongest port is stopped first, and not the strongest
-    # network card: a sender can invent cards, but not ports. So slow normal clients of the target keep their connection.
+    # network are added up, each at the port where it enters, and so are all large packets that nobody answers. The port
+    # whose rate has grown the most is stopped first, and not the network card: a sender can invent cards, but not ports. So
+    # normal clients of the target keep their connection, also if they are faster than each of the attackers.
     def _stop_crowds(self, seen, floods, flows):
         here = defaultdict(lambda: defaultdict(list))
         for flow in flows:
-            if self._role(seen, flow) in ("source", "starter"):
-                here[self._target(flow)][self._sender(seen.dpid, flow)].append(flow)
-        self.loads[seen.dpid] = (self.clock, {target: {sender: sum(flow.rate for flow in members) for sender, members in senders.items()}
-                                              for target, senders in here.items()})
+            is_loose = flow.is_small and not self._confirms(seen, flow) and not self._service(flow)
+            if flow.result != "ALLOW" or flow.is_history or not (is_loose or self._is_stream(seen, flow)):
+                continue
+            role = self._role(seen, flow)
+            # Only an accomplice with the address of the target can make unanswered packets look like those of a victim
+            if role in ("source", "starter") or not self._is_new(("crowd", flow.id)) and (role == "unclear" or not flow.is_small):
+                here[self._target(flow), "small" if flow.is_small else "unanswered"][self._sender(seen.dpid, flow)].append(flow)
+        loads = {}
+        for target, senders in here.items():
+            for sender, members in senders.items():
+                rate = sum(flow.rate for flow in members)
+                usual = self.usual.get((seen.dpid, target, sender), (0,))[0]
+                loads.setdefault(target, {})[sender] = (rate, max(0, rate - usual))
+        self.loads[seen.dpid] = (self.clock, loads)
         current = [(switch, targets) for switch, (when, targets) in list(self.loads.items()) if self.clock - when <= LOAD_SECONDS]
         for target, senders in here.items():
-            rates = {(switch, sender): rate for switch, targets in current for sender, rate in targets.get(target, {}).items()}
-            total = rest = sum(rates.values())
+            rates = {(switch, sender): load for switch, targets in current for sender, load in targets.get(target, {}).items()}
+            total = rest = sum(rate for rate, _ in rates.values())
             if total <= MAX_NORMAL_PKTS_PER_S:
+                for sender in senders:  # What is usual follows slowly
+                    usual = self.usual.get((seen.dpid, target, sender), (0,))[0]
+                    self.usual[(seen.dpid, target, sender)] = (usual + 0.2 * (loads[target][sender][0] - usual), self.clock)
                 continue
             ports = Counter()
-            for (switch, sender), rate in rates.items():
-                ports[switch, sender[0]] += rate
+            for (switch, sender), (_, more) in rates.items():
+                ports[switch, sender[0]] += more
             stopped = defaultdict(list)
             for switch, sender in sorted(rates, key=lambda who: (ports[who[0], who[1][0]], rates[who]), reverse=True):
                 if rest <= MAX_NORMAL_PKTS_PER_S:
                     break
-                rest -= rates[(switch, sender)]
+                rest -= rates[(switch, sender)][0]
                 if switch == seen.dpid:  # The others are stopped when their switch is measured
                     stopped[sender[0]] += senders[sender]
             for members in stopped.values():
-                floods.stop(members, f"Part of {round(total)} small packets/s from several sources to {members[0].key[3] or members[0].key[1]}",
+                floods.stop(members, f"Part of {round(total)} {target[1]} packets/s from several sources to {members[0].key[3] or members[0].key[1]}",
                             is_certain=all(self._role(seen, flow) == "source" for flow in members), is_crowd=True)
 
     # ---- floods of TCP connection attempts ----
@@ -347,9 +419,11 @@ class DescribedPorts:
                 answer = self._answer(seen, flow)
                 rest = flow.rate - (answer.rate * answer.size / MIN_BYTES_PER_CONFIRMATION if answer else 0)
                 return rest if flow.is_small else rest / 100
-            # At other ports than those of one host, somebody else can have sent them. The confirmations of a download are
-            # many as well, so they do not make its receiver the one who opens connections.
-            large = [flow for flow in free if not flow.is_wide and (flow.rate if place.kind == "host" else unexplained(flow)) >= flags[0] / 2]
+            large = [flow for flow in free if not flow.is_wide and flow.rate >= flags[0] / 2]
+            if place.kind != "host":  # Somebody else can have sent them, and a download has many confirmations as well
+                suspects, large = large, [flow for flow in large if self._shares(seen.dpid, flow)[0] * flow.rate >= flags[0] / 2]
+                if suspects and not large and self._is_new(("syn", seen.dpid, port)):
+                    continue  # The next measurement knows it exactly, see _shares
             if free:
                 yield max(large, key=unexplained, default=None), free, flags[0]
 
@@ -385,7 +459,9 @@ class DescribedPorts:
                 count = len({when for when, _ in notes})
             else:
                 count = min(len({when for when, _ in notes}), len({mac for _, mac in notes}) if kind == "shared" else len(notes))
-            if count >= MAX_FLOODS_PER_PORT:
+            # A limit is not renewed, because nobody can see whether normal traffic is all that is left. If the flood goes on,
+            # it is limited again at once.
+            if count >= MAX_FLOODS_PER_PORT or (floods.dpid, name) in self.ended_limits:
                 floods.slow_down(flow, f"{len(notes)} floods within {BLOCK_SECONDS} seconds, with different addresses", name)
 
 
@@ -395,43 +471,48 @@ class Floods:
         self.controller, self.datapath, self.seen, self.dpid = controller, datapath, seen, datapath.id
 
     def report(self, flow, kind, reason, probability=None, states=(), rate=None):
+        event = self.note(flow, kind, reason, probability, states, rate)
+        self.controller._report(event)
+        return event
+
+    def note(self, flow, kind, reason, probability=None, states=(), rate=None):
         controller, (src_mac, src_ip, dst_ip, _) = self.controller, flow.rule
         event = controller._event(kind, flow.rule, states, src_mac=src_mac, src_ip=src_ip, dst_ip=dst_ip,
                                   rate=min(round(rate or flow.rate), MAX_REPORTED_RATE), reason=reason, probability=probability,
                                   decision_ms=round((time.monotonic() - controller.clock) * 1000, 1))
-        controller._report(event)
         return event
 
     # Blocks the packets of one flow. is_certain: its sender has surely started it, so this counts as a flood of the port.
     def block(self, flow, kind, reason, probability=None, is_certain=True, is_part=False, only_syn=False, rate=None):
         controller, place = self.controller, self.controller.policy.port(self.dpid, flow.port)
         flow.result = "DROP"
-        if flow.is_wide:
-            if is_certain:
-                self.slow_down(flow, reason)
+        if flow.is_wide:  # It has no address that could be blocked
+            self.slow_down(flow, reason, None if is_certain else controller._pair_name(flow))
             return
         # Many users can share the address behind a router. If the flood only opens connections, the others keep theirs.
-        only_syn = only_syn or place.kind == "router" and controller._shares(self.dpid, flow)[0] >= 0.5
+        only_syn = only_syn or place.kind == "router" and controller._shares(self.dpid, flow, at_most=True)[0] >= 0.5
         if controller._was_just_blocked(self.dpid, flow):
             # The packets from before a block do not make a second incident of another kind, and need no second block
             if (kind, flow.rule) in controller.known_attacks:
                 self.report(flow, kind, reason, probability, rate=rate)
             return
-        event = self.report(flow, kind, reason, probability, rate=rate)
+        event = self.note(flow, kind, reason, probability, rate=rate)
         is_new = not event.states
         controller._block_flow(self.datapath, flow.port, event, flow, BLOCK_SECONDS, only_syn)
+        controller._report(event)  # Now it has a state. Another thread writes it down at once.
         if not controller.monitor_only and place.kind != "router":
             controller.caught[(self.dpid, flow.port, flow.key[0])] = time.monotonic() + BLOCK_SECONDS
         if is_new and not is_part:
             controller._note_flood(self, flow, is_certain)
 
     # Stops several flows that are only a flood together. The slowest can be normal traffic of the same host.
-    def stop(self, members, reason, probability=None, is_certain=True, is_crowd=False):
+    # name: what to limit instead, see slow_down
+    def stop(self, members, reason, probability=None, is_certain=True, is_crowd=False, name=None):
         rate = sum(flow.rate for flow in members)
         strongest = sorted((flow for flow in members if flow.rate >= MIN_SHARE_OF_FLOOD * rate or not is_certain), key=lambda flow: flow.rate, reverse=True)
-        if is_certain and (not strongest or len(strongest) > MAX_BLOCKS_PER_FLOOD):
+        if name or is_certain and (not strongest or len(strongest) > MAX_BLOCKS_PER_FLOOD):
             flow = max(members, key=lambda flow: flow.rate)
-            self.slow_down(flow, reason, self.controller._slow_names(self.dpid, flow)[-1 if is_crowd else 0], rate)
+            self.slow_down(flow, reason, name or self.controller._slow_names(self.dpid, flow)[-1 if is_crowd else 0], rate)
             for flow in members:
                 flow.result = "DROP"
             return
@@ -454,7 +535,9 @@ class Floods:
         match, free = {"in_port": port}, ()
         if by_target:
             match |= {"eth_type": IPV4, "eth_dst": flow.key[1]}
-            if not flow.is_wide and controller._target(flow) != flow.key[1]:
+            if name[-1] == "everybody":
+                match["eth_dst"] = switch_rules.ALL_GROUPS
+            elif not flow.is_wide and controller._target(flow) != flow.key[1]:
                 match["ipv4_dst"] = flow.key[3]
             free = self.known_users(flow, name)
         elif is_pair:

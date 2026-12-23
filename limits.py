@@ -58,7 +58,7 @@ WAITING_SECONDS = 10
 # many addresses within SOURCE_WINDOW_SECONDS, the addresses are forged. The AI cannot see such
 # a flood, because every forged address is a new flow with a single packet.
 # A router behind a switch port would also look like this, so tell the controller about it in the network policy.
-# The first address of a host, and those it has used for longer than this time, keep working during a block.
+# The addresses that the host has used before, at most 10 and always the first one, keep working during a block.
 MAX_SOURCES_PER_HOST = 10
 SOURCE_WINDOW_SECONDS = 10
 
@@ -137,7 +137,12 @@ SYN_SHARE = 0.7
 # A receiver confirms at least every 64 KB, which are 45 full packets. Without that nobody wants the packets.
 # There are services over UDP that never answer, for example video, so they may be faster.
 ANSWERED_SHARE = 1 / 100
-MAX_UNANSWERED = {6: 5000, 17: 20000}  # Packets per second with TCP, and with UDP and all others
+MAX_UNANSWERED = {"TCP": 5000, "all": 20000}  # Packets per second with TCP, and with all protocols together
+# The counters for TCP flags are for a whole port. If it is not clear to which conversation this many per second belong,
+# the switch gets a counter for this conversation alone, before anybody is blamed.
+MIN_UNCLEAR_FLAGS = 200
+MIN_RATE_FOR_COUNTERS = 1000   # A slower conversation is never blamed for them
+MAX_EXACT_COUNTERS = 100       # Conversations with own counters, for each switch
 REFUSED_SHARE = 0.4            # A transfer of which more than this is refused (RST) is no transfer
 REFUSING_SECONDS = 1.5         # A host that refuses packets gets this time until the flood behind them is found
 LOAD_SECONDS = 3               # Measurements of different switches belong together within this time

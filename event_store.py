@@ -19,7 +19,7 @@ class EventStore:
     def __init__(self, path, say=print, max_events=10000, max_bytes=64 * 1024 * 1024):
         """path: the file, or None to keep the incidents only in the memory."""
         self.path, self.say, self.max_events, self.max_bytes = path and Path(path), say, max_events, max_bytes
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()  # put is also called by the others
         # The time of day, but it goes on evenly if somebody changes the clock while the controller runs
         self.epoch = time.time() - time.monotonic()
         self.db = None
@@ -81,7 +81,7 @@ class EventStore:
             report = json.loads(text)
             if report["block"] == "pending":
                 report["block"] = "failed"  # Nobody knows whether the switch has installed it
-            elif report["block"] in ("installed", "dropping", "limited") and self.now() - seen > FINAL_SECONDS:
+            elif (report["block"] in ("installed", "dropping") or report["block"] == "limited" and report["kind"] == "port") and self.now() - seen > FINAL_SECONDS:
                 report["block"] = "expired"
             else:
                 continue
@@ -165,10 +165,16 @@ class EventStore:
                 del self.memory[least[0]]
                 self.lost += 1
 
+    # Only a new incident writes to the file. So after a problem, somebody has to try again.
+    def _try_again(self):
+        if self.path and self.memory and time.monotonic() >= self.next_try:
+            self.put([])
+
     def take(self, count):
         """The newest rows: what happens now is more important than what has waited for a long time.
         Returns the ID, the revision, and the report with its age."""
         with self.lock:
+            self._try_again()
             rows = list(self.memory.values())
             if self.db:
                 try:
@@ -218,6 +224,7 @@ class EventStore:
 
     def state(self):
         with self.lock:
+            self._try_again()
             waiting = len(self.memory)
             if self.db:
                 try:

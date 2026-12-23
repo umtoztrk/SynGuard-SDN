@@ -43,6 +43,13 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual((policy.port(switch, 3).new_conversations, policy.port(switch, 9).kind, policy.port(5, 1).kind), (9000, "shared", "shared"))
         self.assertEqual((policy.max_rules, policy.source, policy.knows_ports), (500, "lab.json", True))
 
+    def test_a_device_with_several_network_cards(self):
+        policy = self.load({"switches": {"1": {"1": {"type": "host", "device": "server"}, "2": {"type": "host", "device": "server"}, "3": "host"}}})
+        self.assertEqual([policy.port(1, n).device for n in (1, 2, 3)], ["server", "server", ""])
+        for wrong in ({"type": "host", "device": 5}, {"type": "host", "device": "x" * 41}, {"type": "router", "device": "server"}):
+            with self.assertRaises(PolicyError):
+                self.load({"switches": {"1": {"1": wrong}}})
+
     def test_services_count_in_both_directions(self):
         policy = self.load({"services": [{"name": "dns", "address": "10.0.0.53", "protocol": "udp", "clients": "10.0.1.0/24", "max_packets_per_second": 5}]})
         for source, target, protocol, expected in (("10.0.1.7", "10.0.0.53", 17, "dns"), ("10.0.0.53", "10.0.1.7", 17, "dns"),
