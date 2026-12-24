@@ -104,7 +104,7 @@ class Features(unittest.TestCase):
             "switch": 1, "port": 1, "group": "tcp", "rate": 1000, "mean_size": (900 * 60 + 100 * 1000) / 1000, "small_share": 0.9, "flows": 2, "new_flows": 2,
             "senders": 2, "answered_share": 0.45, "syn_share": 0.25, "refused_share": 0.3, "acceleration": fast / slow, "excess": 1000, "pulse_share": 0.1,
             "target_share": 1000 / 1500, "targets": 2, "sender_entropy": -(0.9 * math.log2(0.9) + 0.1 * math.log2(0.1)), "completed_share": 0.2, "unmeasured_share": 0,
-            "port_kind": "host", "interval": 1, "delay": 0.01, "history": 1, "is_warm": False, "back_rate": 450, "port_tcp_rate": 1000, "syn_rate": 250, "own_rst_rate": 0}
+            "port_kind": "host", "interval": 1, "delay": 0.01, "history": 1, "is_warm": False, "unmeasured_elsewhere": 0, "back_rate": 450, "port_tcp_rate": 1000, "syn_rate": 250, "own_rst_rate": 0}
         for name, value in expected.items():
             with self.subTest(name):
                 self.assertAlmostEqual(row[name], value, 9) if isinstance(value, float) else self.assertEqual(row[name], value)

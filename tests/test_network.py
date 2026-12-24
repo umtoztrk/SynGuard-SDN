@@ -2147,6 +2147,22 @@ class MonitorMode(NetworkTest):
                 self.assertTrue(self.network.events)
                 self.assertLessEqual({event["block"] for event in self.network.events.values()}, {"monitor", "none"})
 
+    def test_random_addresses_do_not_keep_the_controller_busy_at_every_switch(self):
+        """Each switch on the way would send a copy of every packet of such a flood, and the switches would not be measured any more."""
+        self.start(MITIGATION="monitor")
+        number = itertools.count()
+
+        def flood(_):
+            for _ in range(150):  # 1,500 per second from h4 to h2, over the switches 4, 2 and 3
+                n = next(number)
+                self.h[4].send(2, flags=SYN, src_ip=f"10.{50 + n // 62500}.{n // 250 % 250}.{n % 250 + 1}")
+        self.run_for(9, flood, constant(self.h[1], 2, 50))
+        self.assertEqual(next(number), 13500)
+        self.assertEqual(sum(count for packet, count in self.h[2].received.items() if packet.src == mac(4) and packet.flags == SYN), 13500)
+        self.assertEqual(self.share(2, 50, 9, src=mac(1), kind=0x0800), 1)
+        for switch, port, most in ((4, 2, 500), (2, 2, 3300), (3, 3, 3300)):
+            self.assertLess(self.network.switches[switch].packet_ins[port], most, f"switch {switch}")
+
     def test_no_rule_of_the_security_can_drop_or_limit(self):
         self.start(MITIGATION="monitor")
         self.run_for(5, *self.everything())

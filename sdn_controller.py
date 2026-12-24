@@ -29,7 +29,7 @@ from limits import (
     MAX_PACKETS_WITHOUT_RULE, MAX_SOURCES_PER_HOST, MAX_WAITING_PACKETS, MOVE_SECONDS, NEXT_CARD_SECONDS,
     OFTEN_SECONDS, SOURCE_WINDOW_SECONDS, STATS_TIMEOUT_SECONDS, THREAD_SWITCH_SECONDS, WAITING_SECONDS, is_group_address, say)
 from mitigation import Mitigation
-from network_policy import load_policy
+from network_policy import DEFAULTS, load_policy
 from reporting import Reporting
 import switch_rules
 from switch_rules import (
@@ -511,6 +511,8 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             if needs_rule:  # Otherwise its next packet would look like one that was waiting for the rule
                 del self.installed[(dpid, *flow)]
             return None
+        if needs_rule and not enters_here and waiting == 0 and not answers and self._forwards_by_itself(dpid):
+            self._limit_copies(datapath, in_port, now)
 
         # A known host on another port may be a forger, who wants to look like the one who was attacked
         if ipv4_pkt is not None and (is_home or now - self.moved.get((dpid, src), (-SOURCE_WINDOW_SECONDS,))[0] >= SOURCE_WINDOW_SECONDS):
@@ -752,10 +754,26 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             say(f"[🛡️ DEFENSE] {reason}: {'only reported' if self.monitor_only else 'the rest is ignored'}")
             self._report(self._event("overload", (dpid, port), {dpid: "monitor" if self.monitor_only else "limited"}, reason=reason))
             if self._forwards_by_itself(dpid):
-                # No more copies for a moment. The packets themselves are not touched.
-                datapath.send_msg(switch_rules.add(datapath, FORWARD, LIMIT_PRIORITY, {"in_port": port}, [switch_rules.output(
-                    datapath, datapath.ofproto.OFPP_NORMAL)], WATCH_COOKIE, hard_timeout=SOURCE_WINDOW_SECONDS))
+                self._stop_copies(datapath, port)
         return count >= limit and not self.monitor_only
+
+    # No more copies for a moment. The packets themselves are not touched.
+    @staticmethod
+    def _stop_copies(datapath, port):
+        datapath.send_msg(switch_rules.add(datapath, FORWARD, LIMIT_PRIORITY, {"in_port": port}, [switch_rules.output(
+            datapath, datapath.ofproto.OFPP_NORMAL)], WATCH_COOKIE, hard_timeout=SOURCE_WINDOW_SECONDS))
+
+    # Only in monitor mode: a flood from random addresses is a new conversation for every switch on its way. The port where it enters
+    # stops its copies, but those of the links kept the controller so busy that a switch was not measured for 69 seconds in the lab.
+    # A link carries the conversations of many hosts, so it may have as many as a router.
+    def _limit_copies(self, datapath, port, now):
+        name = (datapath.id, port, "copies")
+        started, count = self.without_rule.get(name, (now, 0))
+        if now - started > SOURCE_WINDOW_SECONDS:
+            started, count = now, 0
+        self.without_rule[name] = (started, count + 1)
+        if count == DEFAULTS["router"].new_conversations:
+            self._stop_copies(datapath, port)
 
     # Removes everything that is no longer needed, at most once per SOURCE_WINDOW_SECONDS. Doing it
     # for every packet would slow the controller down exactly when it is flooded.

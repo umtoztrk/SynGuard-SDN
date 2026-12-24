@@ -130,6 +130,7 @@ WINDOW_COLUMNS = (
     Column("delay", "float64", AUDIT, "Seconds between the question and the answer"),
     Column("history", "float64", AUDIT, "Seconds since the switch is measured"),
     Column("is_warm", "bool", AUDIT, "The history is long enough for the features over time"),
+    Column("unmeasured_elsewhere", "float64", AUDIT, "Packets/s of the other ports of this switch without a rule of their own. Answers can be among them, so answered_share can be too low"),
     Column("back_rate", "float64", AUDIT, "Packets/s from the target back to the senders"),
     Column("port_tcp_rate", "float64", AUDIT, "TCP packets/s of the port, in all windows"),
     Column("syn_rate", "float64", AUDIT, "Connection attempts per second of the port, NaN if not counted"),

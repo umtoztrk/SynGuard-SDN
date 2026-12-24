@@ -185,7 +185,7 @@ class Windows:
             "unmeasured_share": rest / (rest + port_rate[port]),
             "port_kind": kind, "interval": measured.interval, "delay": measured.delay, "history": now - since,
             "is_warm": now - since >= settings.warm_seconds,
-            "back_rate": window.back, "port_tcp_rate": port_tcp[port], "syn_rate": syn, "own_rst_rate": own_rst}
+            "unmeasured_elsewhere": sum(rate for other, rate in measured.unmeasured.items() if other != port), "back_rate": window.back, "port_tcp_rate": port_tcp[port], "syn_rate": syn, "own_rst_rate": own_rst}
 
     def _forget(self, now):
         limit = now - self.settings.forget_seconds
