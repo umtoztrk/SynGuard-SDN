@@ -197,11 +197,12 @@ class Mitigation:
                 for key in [key for key, event in self.known_attacks.items() if event is block.event]:
                     del self.known_attacks[key]
 
-    # Returns True if a block stops what this sender could have answered
+    # Returns True if a block stops what this sender could have answered, or somebody else who has used its address. Then the
+    # target has sent its answers to this sender, which refused them.
     def _stops_the_other_side(self, other, block):
         src_mac, dst_mac = block.flow.key[:2] if block.flow else block.name[3:5]
         if other.flow:
-            return other.flow.rule[1:] == block.flow.opposite[2:] if block.flow else other.flow.key[:2] == (dst_mac, src_mac)
+            return other.flow.rule[1:] in (block.flow.opposite[2:], block.flow.key[2:]) if block.flow else other.flow.key[:2] == (dst_mac, src_mac)
         if other.name[2:3] == ("pair",):
             return other.name[3:5] == (dst_mac, src_mac)
         return other.name[:1] == ("slow",) and (other.dpid, other.name[1]) == self.homes.get(dst_mac)

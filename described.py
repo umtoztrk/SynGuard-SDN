@@ -243,9 +243,10 @@ class DescribedPorts:
         is_answer = self._can_be_an_answer(flow)
         # A service can send several large packets for each question, but not many small ones
         enough = flow.rate * (0.5 if flow.is_small else ANSWERED_SHARE)
+        # A third, because the real owner of the address refuses each answer to a forged question, so that these are half at most
         # Or it refuses the real answers to somebody who uses its address, at most one for each of them
         is_refusing = flow.is_small and caused >= enough and self._strangers(flow.key) >= flow.rate / 2
-        if not (is_opening and is_alone) and is_answer and (forged >= max(caused / 2, enough) or is_refusing):
+        if not (is_opening and is_alone) and is_answer and (forged >= max(caused / 3, enough) or is_refusing):
             return "victim"
         # The last answers to a flood are measured when the flood has been stopped already, so they seem to have no cause
         if is_opening or (is_first or opener is None) and not is_answer:

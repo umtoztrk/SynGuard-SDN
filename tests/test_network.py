@@ -1758,7 +1758,7 @@ class ThirdReview(NetworkTest):
 class RandomAttackers(NetworkTest):
     """A client and another host talk to a server while one or two attackers flood it, often with the address of the client.
     The idea and the way to choose come from the third review. Each seed has found a mistake in one of the versions since."""
-    SEEDS = (51022, 51030, 51042, 51050, 51116, 51128, 52012, 52026, 52028, 52108, 53095, 53126, 55039, 56103, 56120, 57006, 57063, 57103, 58021, 58123)
+    SEEDS = (51022, 51030, 51042, 51050, 51116, 51128, 52012, 52026, 52028, 52108, 53095, 53126, 55039, 56103, 58097, 56120, 57006, 57063, 57103, 58021, 58123)
 
     def losses(self, seed):
         """Which honest packets have not arrived. Everything depends on the seed only."""
@@ -1921,6 +1921,23 @@ class TwoAttackersTogether(NetworkTest):
                              constant(self.h[3], 1, 3400, protocol=UDP, size=60, src_ip=ip(2), dst_ip=address))
                 self.assertGreaterEqual(self.share(2, 3000, 25, src=mac(5)), 0.99)
                 self.assertGreaterEqual(self.share(5, 3000, 25, src=mac(2)), 0.99)
+
+    def test_a_client_is_released_when_the_one_with_its_address_is_stopped(self):
+        """Found with random networks. The client refused the answers to the flood. That looked like a flood of its own, if its
+        switch was measured first, and it stayed blocked for a minute."""
+        for seed in range(6):
+            with self.subTest(seed=seed):
+                self.start(self.policy(h5="shared"))
+                self.meet_all()
+                self.network.order.seed(seed)
+                self.h[2].listens = self.h[7].is_raw = True
+                honest = constant(self.h[5], 2, 800, size=FULL), constant(self.h[2], 5, 300)
+                self.run_for(4, *honest)
+                self.run_for(5, *honest, constant(self.h[7], 2, 55000, flags=SYN, size=61, src_ip=ip(5)))
+                before = self.network.arrived(2, src=mac(5), size=FULL)
+                self.run_for(10, *honest, constant(self.h[7], 2, 55000, flags=SYN, size=61, src_ip=ip(5)))
+                self.assertGreaterEqual((self.network.arrived(2, src=mac(5), size=FULL) - before) / 800 / 10, 0.99)
+                self.assertIn(mac(7), self.network.blocked())
 
     def test_a_client_that_gets_answers_is_no_stranger(self):
         """Found with random networks. The attacker was the first one with its address, and the forged packets of the server
