@@ -44,13 +44,13 @@ Bunun anlamı:
 - 50.000 paket/sn üstünü başka bir sabit kural saldırı sayıyor.
 - **Modelin karar verdiği tek yer 10–50.000 aralığı ve orada tek bir sınırı var.** İçerik taşıyan paketlerde model hiçbir koşulda saldırı diyemiyor.
 
-**Bulgunun sınırı:** Eşdeğerlik yalnızca canlı girdiler için geçerli. Veri setinin kendi satırlarında model eşikten daha iyi, çünkü orada dört değer birbirinden bağımsız (bölüm 4).
+**Bulgunun sınırı:** Eşdeğerlik yalnızca canlı girdiler için geçerli. Veri setinin kendi satırlarında model eşikten daha iyi, çünkü orada dört değer birbirine bu kadar sıkı bağlı değil (bölüm 4).
 
 ## 2. Model hangi ilişkiyi öğrenmiş?
 
 ### Saldırı satırlarındaki "hız" bir saldırı hızı değil
 
-Saldırı satırlarının %92,1'inde yalnızca üç paket var: bir bağlantı denemesi, yanıtı ve reddi. Bu üç paket ortanca 84 mikrosaniye sürüyor. CICFlowMeter hızı paket sayısını süreye bölerek hesapladığı için **3 / 84 µs = 35.714 paket/sn** yazıyor. **[Ölçüm, `dataset_profile.py`]**
+Saldırı satırlarının %92,1'inde yalnızca üç paket var: giden bir, dönen iki. Muhtemelen bir bağlantı denemesi ve yanıtları **[Tahmin]**. Bu üç paket ortanca 84 mikrosaniye sürüyor. CICFlowMeter hızı paket sayısını süreye bölerek hesapladığı için **3 / 84 µs = 35.714 paket/sn** yazıyor. **[Ölçüm, `dataset_profile.py`]**
 
 CSV'deki akışlara göre saldırgan **saniyede yaklaşık 10 bağlantı** denemiş (dakikada 598–599). Yani:
 
@@ -62,7 +62,7 @@ CSV'deki akışlara göre saldırgan **saniyede yaklaşık 10 bağlantı** denem
 
 ### Aynı saldırı biraz daha yavaş bir ağda kaydedilseydi
 
-Saldırı satırlarının yalnızca sürelerini değiştirdim. Bu, aynı saldırının yanıt süresi farklı bir ağda kaydedilmesine karşılık gelir. **[Ölçüm, `latency_shift.py`]**
+Üç paketlik saldırı satırlarının (%92) yalnızca sürelerini değiştirdim. Bu, aynı saldırının yanıt süresi farklı bir ağda kaydedilmesine karşılık gelir. **[Ölçüm, `latency_shift.py`]**
 
 | Üç paketin süresi | Flow Pkts/s | Hâlâ saldırı denen |
 | ---: | ---: | ---: |

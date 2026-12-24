@@ -2,8 +2,8 @@
 
 latency_shift.py <TCP-SYNC DATASET.csv> <xgboost_model.json> [recall.csv]
 
-An attack in the data set is three packets: an attempt, the answer and the refusal. How long they take depends on the network and
-not on the attacker. So the durations of the attacks are multiplied by a factor, and everything else stays: with twice the time,
+An attack in the data set is three packets: one sent and two returned, probably an attempt and its answers. How long they take
+depends on the network and not on the attacker. So the durations of the attacks are multiplied by a factor, and everything else stays: with twice the time,
 Flow Pkts/s is half and Flow IAT Mean is double.
 """
 import sys
