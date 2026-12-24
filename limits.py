@@ -91,6 +91,10 @@ MAX_PACKETS_PER_SECOND_AND_PORT = 1000
 # ARP between hosts that know each other, and broadcasts, have limits of their own. A server that is flooded from forged
 # addresses asks everybody for each of them. If its answers to others had to wait behind that, nobody could reach it.
 MAX_ARP_PER_SECOND = 300
+# In monitor mode every switch forwards all packets itself, and only sends copies of those without a rule. So many per second and switch
+# reach the controller at most. Without this, a single flood sent copies faster than the controller could read them, the rule that ends
+# them came too late, and the switches were not measured for up to 69 seconds. Seven switches together can use a quarter of the controller.
+MAX_COPIES_PER_SECOND = 500
 MAX_BROADCASTS_PER_SECOND = 300
 
 # A new conversation costs the controller some milliseconds. If packets wait although all of this is limited, everybody

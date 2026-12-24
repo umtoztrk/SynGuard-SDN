@@ -105,6 +105,16 @@ def set_meter(datapath, meter, rate, is_new=False):
     datapath.send_msg(parser.OFPBarrierRequest(datapath))  # The rule needs the meter
 
 
+def limit_copies(datapath, rate):
+    """Limits what a switch sends to the controller, but not what it forwards: OpenFlow has a meter of its own for this. rate: packets per
+    second, or None for no limit."""
+    parser = datapath.ofproto_parser
+    if rate is None:
+        return [parser.OFPMeterMod(datapath, ofp.OFPMC_DELETE, 0, ofp.OFPM_CONTROLLER, [])]
+    band = parser.OFPMeterBandDrop(rate=rate, burst_size=rate)
+    return [parser.OFPMeterMod(datapath, command, ofp.OFPMF_PKTPS | ofp.OFPMF_BURST, ofp.OFPM_CONTROLLER, [band]) for command in (ofp.OFPMC_ADD, ofp.OFPMC_MODIFY)]
+
+
 def delete(datapath, cookie, mask=EXACT, table=ofp.OFPTT_ALL, port=ofp.OFPP_ANY, **match):
     """Deletes the rules with this cookie and these addresses, or only those that send to a port."""
     parser = datapath.ofproto_parser

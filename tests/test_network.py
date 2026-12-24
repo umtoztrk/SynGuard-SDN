@@ -21,7 +21,7 @@ from virtual_network import ACK, ARP, EVERYONE, HOSTS, ICMP, PING, PONG, POLICY,
 
 from control_channel import MAX_NORMAL_PKTS_PER_S
 from limits import (
-    BLOCK_SECONDS, IPV6_PACKETS_PER_SECOND, MAX_ARP_PER_SECOND, MAX_CARD_BLOCKS, MAX_NEW_HOSTS_PER_PORT,
+    BLOCK_SECONDS, IPV6_PACKETS_PER_SECOND, MAX_ARP_PER_SECOND, MAX_CARD_BLOCKS, MAX_COPIES_PER_SECOND, MAX_NEW_HOSTS_PER_PORT,
     MAX_PACKETS_WHILE_BUSY, MAX_PACKETS_WITHOUT_RULE, SLOW_PACKETS_PER_SECOND)
 import detection
 import mitigation
@@ -2163,29 +2163,52 @@ class MonitorMode(NetworkTest):
         for switch, port, most in ((4, 2, 500), (2, 2, 3300), (3, 3, 3300)):
             self.assertLess(self.network.switches[switch].packet_ins[port], most, f"switch {switch}")
 
-    def test_a_busy_controller_asks_for_less_copies(self):
-        """What it ignores because it is busy is not counted for the other limits, so it would never ask for a pause."""
-        for mitigation, expected in (("monitor", True), ("block", False)):
-            self.start(MITIGATION=mitigation)
-            number = itertools.count()
+    def test_copies_are_limited_and_packets_are_not(self):
+        """Packets that never get a rule, such as those of unknown protocols, would reach the controller for ever."""
+        self.start(MITIGATION="monitor")
+        before = {number: sum(switch.packet_ins.values()) for number, switch in self.network.switches.items()}
+        self.run_for(6, constant(self.h[4], 2, 20000, kind=0x88B5, protocol=None), constant(self.h[1], 2, 50))
+        self.assertEqual(round(self.share(2, 20000, 6, kind=0x88B5), 3), 1)
+        for number in (4, 2, 3):
+            copies = sum(self.network.switches[number].packet_ins.values()) - before[number]
+            self.assertLessEqual(copies, 7 * MAX_COPIES_PER_SECOND, number)
+            self.assertGreater(copies, MAX_COPIES_PER_SECOND, number)
 
-            def flood(_):
-                for _ in range(30):
-                    n = next(number)
-                    self.h[4].send(2, flags=SYN, src_ip=f"10.50.{n // 250}.{n % 250 + 1}")
-            with mock.patch.object(self.network.controller, "events", SimpleNamespace(qsize=lambda: 128, maxsize=128)):
-                self.run_for(4, flood)
-            pauses = [rule for rule in self.network.switches[2].all_rules() if rule.message.priority == switch_rules.LIMIT_PRIORITY and rule.message.cookie == switch_rules.WATCH_COOKIE]
-            self.assertEqual(bool(pauses), expected, mitigation)
-            if expected:  # Everything arrives nevertheless
-                self.assertEqual(self.network.arrived(2, src=mac(4), flags=SYN), next(number))
+    def test_a_switch_that_cannot_forward_by_itself_has_no_limit_for_copies(self):
+        """There the controller passes on the packets, so the limit would drop them."""
+        for without, is_limited in (((), True), (("normal",), False), (("meters",), False)):
+            self.start(MITIGATION="monitor", without=without)
+            self.assertEqual({ofp.OFPM_CONTROLLER in switch.meters for switch in self.network.switches.values()}, {is_limited}, without)
+
+    def test_the_limit_for_copies_ends_with_the_monitor_mode(self):
+        """Otherwise the next controller, which blocks, would hear of too few new conversations."""
+        self.start(MITIGATION="monitor")
+        self.network.settings["MITIGATION"] = "block"
+        self.network.restart_controller()
+        self.assertFalse([switch.id for switch in self.network.switches.values() if ofp.OFPM_CONTROLLER in switch.meters])
+
+    def test_the_start_of_a_fast_stream_does_not_hide_the_answers_to_it(self):
+        """A stream sends many copies until its rule works. In the first recording of the pilot, that made a busy controller stop the copies of
+        the link. The answers had no rule for ten seconds, and it looked as if nobody answered."""
+        self.start(MITIGATION="monitor")
+        with mock.patch.object(self.network.controller, "events", SimpleNamespace(qsize=lambda: 128, maxsize=128)):
+            self.run_for(5, constant(self.h[5], 2, 40000, size=FULL), self.replies(2, ip(5), 5, share=0.5))
+        self.assertGreater(max(switch.packet_ins[port] for switch in self.network.switches.values() for port in (1, 2, 3)), MAX_PACKETS_WHILE_BUSY)
+        for switch in self.network.switches.values():
+            rules = switch.all_rules()
+            self.assertFalse([rule for rule in rules if rule.message.priority == switch_rules.LIMIT_PRIORITY and rule.message.cookie == switch_rules.WATCH_COOKIE], switch.id)
+        for number in (6, 5, 1, 2, 3):  # Both directions are measured at every switch between h5 and h2
+            self.assertLessEqual({(mac(5), mac(2)), (mac(2), mac(5))}, {key[:2] for key in self.network.controller.active[number]}, number)
+        self.check_quiet()
 
     def test_no_rule_of_the_security_can_drop_or_limit(self):
         self.start(MITIGATION="monitor")
         self.run_for(5, *self.everything())
         for switch in self.network.switches.values():
-            self.assertEqual(switch.meters, {})
+            # The only meter is the one for copies to the controller. No rule uses it or any other one, so no packet depends on it.
+            self.assertEqual(set(switch.meters), {ofp.OFPM_CONTROLLER})
             for rule in switch.all_rules():
+                self.assertIsNone(switch.meter_of(rule), rule.match)
                 self.assertTrue(rule.message.instructions and all(getattr(step, "actions", True) for step in rule.message.instructions), rule.match)
                 self.assertTrue(rule.message.table_id != 0 or not rule.match, "the table for security lets everything through")
 

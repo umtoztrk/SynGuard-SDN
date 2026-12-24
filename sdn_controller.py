@@ -24,7 +24,7 @@ from event_store import EventStore
 import fast_openflow
 from limits import (
     BLOCK_SECONDS, BUSY_SECONDS, CARD_SECONDS, ENTRY_SECONDS, ERROR_PAUSE_SECONDS, EVALUATING, EVENTS_PER_REPORT, FORGET_SWITCH_SECONDS, IDLE_SECONDS,
-    IPV6_PACKETS_PER_SECOND, IPV6_SETTINGS, LOAD_SECONDS, MAX_ARP_PER_SECOND, MAX_BROADCASTS_PER_SECOND, MAX_CARD_BLOCKS,
+    IPV6_PACKETS_PER_SECOND, IPV6_SETTINGS, LOAD_SECONDS, MAX_ARP_PER_SECOND, MAX_BROADCASTS_PER_SECOND, MAX_CARD_BLOCKS, MAX_COPIES_PER_SECOND,
     MAX_KNOWN_HOSTS, MAX_MEASUREMENTS, MAX_NEW_HOSTS_PER_PORT, MAX_PACKETS_PER_SECOND_AND_PORT, MAX_PACKETS_WHILE_BUSY,
     MAX_PACKETS_WITHOUT_RULE, MAX_SOURCES_PER_HOST, MAX_WAITING_PACKETS, MOVE_SECONDS, NEXT_CARD_SECONDS,
     OFTEN_SECONDS, SOURCE_WINDOW_SECONDS, STATS_TIMEOUT_SECONDS, THREAD_SWITCH_SECONDS, WAITING_SECONDS, is_group_address, say)
@@ -43,6 +43,7 @@ VLAN_TAGS = (0x8100, 0x88A8)
 
 # What the limits of a port count separately
 CONVERSATIONS, ARP_PACKETS, BROADCASTS = "new conversations", "ARP packets", "broadcasts or packets to unknown targets"
+COPIES = "a limit for copies to the controller"  # What a switch may not support
 
 
 # Reads only the headers that are needed. The general parser of OS-Ken also opens TCP, and a single
@@ -286,6 +287,9 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         for rule in rules:
             datapath.send_msg(rule)
         self._send_optional(datapath, native, "forwarding by itself")
+        # Only copies can be limited. Otherwise the controller passes on what it gets, and a limit of an earlier monitor mode has to go.
+        rate = MAX_COPIES_PER_SECOND if self._forwards_by_itself(datapath.id) else None
+        self._send_optional(datapath, switch_rules.limit_copies(datapath, rate), COPIES)
 
     def _can(self, dpid, what):
         return (dpid, what) not in self.without
@@ -452,9 +456,6 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         if now - started > 1:  # seconds: how many in a row had too many packets
             started, count, seconds = now, 0, seconds + 1 if count > MAX_PACKETS_WHILE_BUSY and now - started <= 2 else 0
         self.while_busy[(dpid, port)] = (started, count + 1, seconds)
-        if count == MAX_PACKETS_WHILE_BUSY and self._forwards_by_itself(dpid) and dpid in self.datapaths:
-            # In monitor mode nothing else would stop the copies: what is ignored here is not counted for any other limit
-            self._stop_copies(self.datapaths[dpid], port)
         if count == MAX_PACKETS_WHILE_BUSY and seconds >= BUSY_SECONDS - 1 and self.policy.port(dpid, port).kind != "switch":
             self._report(self._event("overload", (dpid, port), {dpid: "monitor" if self.monitor_only else "limited"}, reason=
                          f"The controller cannot keep up with the new conversations from switch {dpid}, port {port}"))
@@ -766,9 +767,9 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         datapath.send_msg(switch_rules.add(datapath, FORWARD, LIMIT_PRIORITY, {"in_port": port}, [switch_rules.output(
             datapath, datapath.ofproto.OFPP_NORMAL)], WATCH_COOKIE, hard_timeout=SOURCE_WINDOW_SECONDS))
 
-    # Only in monitor mode: a flood from random addresses is a new conversation for every switch on its way. The port where it enters
-    # stops its copies, but those of the links kept the controller so busy that a switch was not measured for 69 seconds in the lab.
-    # A link carries the conversations of many hosts, so it may have as many as a router.
+    # Only in monitor mode: a flood from random addresses is a new conversation for every switch on its way, and each of them would leave a
+    # rule behind. The port where it enters stops its copies, and this does the same for the links. A link carries the conversations of
+    # many hosts, so it may have as many as a router.
     def _limit_copies(self, datapath, port, now):
         name = (datapath.id, port, "copies")
         started, count = self.without_rule.get(name, (now, 0))

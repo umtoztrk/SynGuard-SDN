@@ -124,7 +124,7 @@ If your servers have IPv6 addresses, an attacker can use IPv6 to get around the 
 
 ### Monitor mode
 
-Try the detection in a new network without letting it interrupt anyone: start the controller with `MITIGATION=monitor`. Every switch then forwards all packets itself, like a switch without a controller, and only sends copies of the first ones. No rule drops or limits anything, and if the controller stops, the network goes on. In the lab, a flood of 342,992 packets arrived as completely as with switches that have no controller at all. The dashboard marks every incident as "Monitor only, not blocked".
+Try the detection in a new network without letting it interrupt anyone: start the controller with `MITIGATION=monitor`. Every switch then forwards all packets itself, like a switch without a controller, and only sends copies of the first ones. No rule drops or limits anything, and if the controller stops, the network goes on. Only the copies are limited, to 500 per second from each switch, so that a flood cannot keep the controller busy for minutes. In the lab, a flood of 342,992 packets arrived as completely as with switches that have no controller at all. The dashboard marks every incident as "Monitor only, not blocked".
 
 ### Recording a data set
 

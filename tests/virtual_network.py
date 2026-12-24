@@ -319,6 +319,8 @@ class Switch:
             if others:
                 self.output(port, others, packet, now)
             if asks and self.is_connected:
+                if ofp.OFPM_CONTROLLER in self.meters:  # Limits what the controller gets, but not what is forwarded
+                    now = self.pass_meter(ofp.OFPM_CONTROLLER, now, packet.size)
                 self.packet_ins[port] += now
                 message = SimpleNamespace(datapath=self, match={"in_port": port}, data=packet.frame(), buffer_id=ofp.OFP_NO_BUFFER, cookie=path[-1].message.cookie)
                 for _ in range(now):
