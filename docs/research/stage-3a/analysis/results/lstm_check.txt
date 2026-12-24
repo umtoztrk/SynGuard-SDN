@@ -1,0 +1,26 @@
+scaler: fitted with 6233 rows, so with the test rows too. Maxima: {'Flow Pkts/s': 1000000.0, 'Flow Byts/s': 15500000.0, 'Pkt Size Avg': 1352.5, 'Flow IAT Mean': 107000000.0}
+
+1. The test of the notebook again: [[394, 7], [4, 529]] (the notebook shows [[394, 7], [3, 530]])
+   test windows whose neighbour with 9 of 10 equal rows is a training window: 90.7%
+   test windows whose last row, which gives the label, is part of a training window: 100.0%
+   windows with rows of both classes: 9 of 6223. All other windows show ten different flows of one class
+   accuracy at the threshold of the service (0.88): 99.14%
+
+2. Live: the same flow ten times, as the service fills its memory at the first measurement
+   60 bytes, 10 to 1,000,000 packets/s: attack ['23,353 to 318,879'], highest probability 1.0000
+   128 bytes, 10 to 1,000,000 packets/s: attack never, highest probability 0.0001
+   200 bytes, 10 to 1,000,000 packets/s: attack never, highest probability 0.0000
+   400 bytes, 10 to 1,000,000 packets/s: attack never, highest probability 0.0000
+   600 bytes, 10 to 1,000,000 packets/s: attack never, highest probability 0.0000
+   1000 bytes, 10 to 1,000,000 packets/s: attack never, highest probability 0.0000
+   1500 bytes, 10 to 1,000,000 packets/s: attack never, highest probability 0.0000
+
+3. A flow with 100 packets/s becomes a flood of small packets: measurements until the answer is attack
+   17,000 packets/s: never
+   20,000 packets/s: never
+   30,000 packets/s: 8
+   49,000 packets/s: 5
+   100,000 packets/s: 4
+
+4. Does the order of the ten rows matter? Test windows with their first nine rows in random order
+   same decision after shuffling: 99.57%, with ten copies of the last row: 95.18%
