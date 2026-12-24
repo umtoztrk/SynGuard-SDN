@@ -1755,6 +1755,56 @@ class ThirdReview(NetworkTest):
         self.assertGreaterEqual(self.share(5, 3000, 12, size=FULL), 0.999)
 
 
+class OneLayerAtATime(NetworkTest):
+    """Protections that another one covered in all other tests, so that nobody would have noticed their loss."""
+    def test_a_limit_has_no_exceptions_for_the_flood(self):
+        """If it has, the flood is only stopped by the blocks that come later."""
+        self.start(self.policy(h4="router"))
+        who = [{"src_ip": f"10.0.5.{n}"} for n in range(20)]
+        self.run_for(12, *[constant(self.h[4], 2, 20, protocol=UDP, **one) for one in who])
+        self.run_for(3, *[constant(self.h[4], 2, 10000, protocol=UDP, **one) for one in who])
+        spared = [key for block in self.network.controller.rules.values() for key in block.free]
+        self.assertIn(("port", "limited"), self.network.found("kind", "block"))
+        self.assertLessEqual(len(spared), MAX_NORMAL_PKTS_PER_S / 10000)
+
+    def test_an_old_flood_comes_before_a_new_client(self):
+        """The flood stays below the limit until it is usual. Then only its strength tells it from the client."""
+        self.start()
+        flood = [constant(self.h[n], 2, 12475, protocol=UDP) for n in (4, 5, 6, 7)]
+        with mock.patch("described.USUAL_SECONDS", 10):
+            self.run_for(60, *flood)
+            self.run_for(12, *flood, constant(self.h[1], 2, 2000, protocol=UDP))
+        self.assertGreaterEqual(self.share(2, 2000, 12, src=mac(1)), 0.99)
+
+    def test_a_flood_does_not_become_usual_within_seconds(self):
+        """The new client is more than half as strong as each attacker, so only the growth tells them apart."""
+        self.start()
+        flood = [constant(self.h[n], 2, 12475, protocol=UDP) for n in (4, 5, 6, 7)]
+        self.run_for(20, *flood)
+        self.run_for(12, *flood, constant(self.h[1], 2, 7000, protocol=UDP))
+        self.assertGreaterEqual(self.share(2, 7000, 12, src=mac(1)), 0.99)
+
+    def test_neighbours_behind_other_routers_again_and_again(self):
+        """Refusals are excused three times within ten minutes. After that, only the neighbours with the same address explain them."""
+        self.start(self.policy(h4="router", h6="router", h7="router", h8="router"))
+        user, back = {"src_ip": "10.0.4.77"}, {"dst_ip": "10.0.4.77", "dst": mac(4)}
+        honest = constant(self.h[4], 2, 60000, size=FULL, **user), constant(self.h[2], 4, 30000, **back)
+        self.run_for(4, *honest)
+
+        def flood(t):
+            neighbour = (6, 7, 8)[int(t / 22) % 3]
+            self.h[neighbour].is_raw = True
+            self.h[neighbour].send(2, 4900 if t % 22 < 3 else 0, size=1400, **user)
+        self.run_for(300, *honest, flood, self.replies(2, "10.0.4.77", 4, lambda packet: packet.size == 1400, flags=RST, **back))
+        self.assertGreaterEqual(self.share(2, 60000, 304, size=FULL, src=mac(4)), 0.99)
+
+    def test_a_flood_that_is_limited_is_not_judged_again(self):
+        """All sums find this flood. One incident is enough."""
+        self.start()
+        self.run_for(3, *[constant(self.h[4], 2, 6000, protocol=UDP, src_ip=f"10.0.6.{n}") for n in range(9)])
+        self.assertEqual([(event["kind"], event["src_mac"]) for event in self.network.events.values()], [("port", mac(4))])
+
+
 class RandomAttackers(NetworkTest):
     """A client and another host talk to a server while one or two attackers flood it, often with the address of the client.
     The idea and the way to choose come from the third review. Each seed has found a mistake in one of the versions since."""
@@ -1992,10 +2042,14 @@ class TwoAttackersTogether(NetworkTest):
         self.h[4].send(1, src=second, dst=EVERYONE, kind=ARP, protocol=None, src_ip="10.0.4.51")
         quiet = constant(self.h[8], 4, 100, protocol=UDP, dst=first, dst_ip="10.0.4.50"), constant(self.h[4], 8, 2000, protocol=UDP, size=900, src=second, src_ip="10.0.4.50")
         self.run_for(5, *quiet)
-        busy = [pair for n in (1, 2, 3) for pair in (constant(self.h[n], 4, 20000, protocol=UDP, size=80, dst=first, dst_ip="10.0.4.50"),
-                                                     constant(self.h[4], n, 20000, protocol=UDP, size=100, src=second, src_ip="10.0.4.50"))]
-        self.run_for(15, *quiet, *busy)
-        self.assertGreaterEqual(self.share(8, 2000, 20, src=second), 0.99)
+        for answers, size in ((20000, 100), (2000, 900)):
+            with self.subTest(answers=answers):
+                before = self.network.arrived(8, src=second)
+                busy = [pair for n in (1, 2, 3) for pair in (constant(self.h[n], 4, 20000, protocol=UDP, size=80, dst=first, dst_ip="10.0.4.50"),
+                                                             constant(self.h[4], n, answers, protocol=UDP, size=size, src=second, src_ip="10.0.4.50"))]
+                self.run_for(15, *quiet, *busy)
+                self.assertGreaterEqual((self.network.arrived(8, src=second) - before) / 2000 / 15, 0.99)
+                self.run_for(BLOCK_SECONDS + 5, *quiet)
 
     def test_a_download_is_not_the_cause_of_more_answers_than_packets(self):
         """Found with random networks. Behind two routers, a client and an attacker have the same address."""
