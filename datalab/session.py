@@ -170,6 +170,8 @@ def prepare(content, net, plan):
     if net.has_router:
         router = content.get(ROUTER)
         router.cmd(f"ip addr add {INSIDE}254/24 dev {ROUTER}-eth1; ip link set {ROUTER}-eth1 up")
+        # With another value, which is the default on some computers, the router would drop packets with forged addresses
+        router.cmd(f"sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.{ROUTER}-eth0.rp_filter=0 net.ipv4.conf.{ROUTER}-eth1.rp_filter=0")
         router.cmd("sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.disable_ipv6=1 net.ipv4.conf.all.send_redirects=0")
         if plan["has_nat"]:
             error = router.cmd(f"iptables -t nat -A POSTROUTING -o {ROUTER}-eth0 -j MASQUERADE").strip()
