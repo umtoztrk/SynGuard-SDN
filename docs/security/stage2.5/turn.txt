@@ -1,0 +1,62 @@
+# Stage 2.5 (129ab70)
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+== S2-01: h2 has sent a ping to three addresses of h4. Then h4 sends 120,000 pings/s from them
+   17s  h1:ok  h5:ok  rules/switch:    12  blocked: h4 as 10.0.6.40->h2, h4 as 10.0.6.41->h2, h4 as 10.0.6.42->h2
+   24s  h1:ok  h5:ok  rules/switch:    12  blocked: h4 as 10.0.6.40->h2, h4 as 10.0.6.41->h2, h4 as 10.0.6.42->h2
+   31s  h1:ok  h5:ok  rules/switch:    12  blocked: h4 as 10.0.6.40->h2, h4 as 10.0.6.41->h2, h4 as 10.0.6.42->h2
+      h1 downloads from the server: 4458 Mbit/s, 384806 full packets/s, longest pause 0.01 s
+      h5 asks the server: 6300 sent, 6300 answered (100.0%)
+      the attacker: 2399936 sent
+== S2-02: h6 floods, and pulls its cable every 4 s to get a new network card address
+   40s  h1:ok  h5:ok  rules/switch:    18  blocked: h4 as 10.0.6.40->h2, h4 as 10.0.6.41->h2, h4 as 10.0.6.42->h2, h6->10.0.7.0, h6->10.0.7.1, h6->10.0.7.2 and 5 more
+   49s  h1:ok  h5:ok  rules/switch:    16  blocked: h4 as 10.0.6.40->h2, h4 as 10.0.6.41->h2, h4 as 10.0.6.42->h2, h6->10.0.7.0, h6->10.0.7.1, h6->10.0.7.2 and 5 more
+   57s  h1:ok  h5:ok  rules/switch:    16  blocked: h4 as 10.0.6.40->h2, h4 as 10.0.6.41->h2, h4 as 10.0.6.42->h2, h6->10.0.7.0, h6->10.0.7.1, h6->10.0.7.2 and 5 more
+      h1 downloads from the server: 4804 Mbit/s, 414715 full packets/s, longest pause 0.01 s
+      h5 asks the server: 7200 sent, 7200 answered (100.0%)
+      764378 of 863894 packets of the attacker arrived (with the answers for the download)
+# controller log
+[OpenFlow] 127.0.0.1:6653 (local TCP)
+[Policy] start-topology.json
+[IPv6] forward, not examined
+[Mitigation] attacks are blocked
+      1 [🛡️ DEFENSE] Switch 6, port 2: 3 floods within 60 seconds, with different addresses: LIMITED to N packets/s!
+      1 [🛡️ DEFENSE] N TCP connection attempts/s from switch 6, port 2: LIMITED to 1000 packets/s!
+      1 [🛡️ DEFENSE] Attack from IP 10.0.6.42 (00:00:00:00:00:04) to 10.0.0.2 BLOCKED for 60 seconds! (Model)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.6.41 (00:00:00:00:00:04) to 10.0.0.2 BLOCKED for 60 seconds! (Model)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.6.40 (00:00:00:00:00:04) to 10.0.0.2 BLOCKED for 60 seconds! (Model)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.6 (00:00:00:00:00:06) to 10.0.7.5 BLOCKED for 60 seconds! (Part of N small packets/s from one sender, spread over 5 flows)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.6 (00:00:00:00:00:06) to 10.0.7.4 BLOCKED for 60 seconds! (Part of N small packets/s from one sender, spread over 5 flows)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.6 (00:00:00:00:00:06) to 10.0.7.3 BLOCKED for 60 seconds! (Part of N small packets/s from one sender, spread over 5 flows)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.6 (00:00:00:00:00:06) to 10.0.7.2 BLOCKED for 60 seconds! (Part of N small packets/s from one sender, spread over 5 flows)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.6 (00:00:00:00:00:06) to 10.0.7.1 BLOCKED for 60 seconds! (Part of N small packets/s from one sender, spread over 2 flows)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.6 (00:00:00:00:00:06) to 10.0.7.0 BLOCKED for 60 seconds! (Part of N small packets/s from one sender, spread over 2 flows)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.2 (00:00:00:00:00:02) to 10.0.6.42 BLOCKED for 60 seconds! (Model)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.2 (00:00:00:00:00:02) to 10.0.6.41 BLOCKED for 60 seconds! (Model)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.2 (00:00:00:00:00:02) to 10.0.6.40 BLOCKED for 60 seconds! (Model)
+# incidents
+Reply to a Flood | 10.0.6.42 | 00:00:00:00:00:04 | 10.0.0.2 | none | 4 | 31801 |  | 38.9 ms | Model
+Reply to a Flood | 10.0.6.40 | 00:00:00:00:00:04 | 10.0.0.2 | none | 4 | 31800 |  | 39.1 ms | Model
+Reply to a Flood | 10.0.6.41 | 00:00:00:00:00:04 | 10.0.0.2 | none | 4 | 31800 |  | 39.1 ms | Model
+Reply to a Flood | 10.0.0.2 | 00:00:00:00:00:02 | 10.0.6.41 | expired | 3 | 31865 | 87522 | 47.5 ms | Model
+Reply to a Flood | 10.0.0.2 | 00:00:00:00:00:02 | 10.0.6.42 | expired | 3 | 31864 | 87522 | 48.1 ms | Model
+Reply to a Flood | 10.0.0.2 | 00:00:00:00:00:02 | 10.0.6.40 | expired | 3 | 31863 | 83272 | 48.5 ms | Model
+DDoS L4 Flood | 10.0.6.40 | 00:00:00:00:00:04 | 10.0.0.2 | missing | 4 | 43761 | 698130 | 24.5 ms | Model
+DDoS L4 Flood | 10.0.6.41 | 00:00:00:00:00:04 | 10.0.0.2 | missing | 4 | 43756 | 698130 | 25.0 ms | Model
+DDoS L4 Flood | 10.0.6.42 | 00:00:00:00:00:04 | 10.0.0.2 | missing | 4 | 43756 | 698129 | 25.5 ms | Model
+Repeated Floods from a Port |  |  |  | missing | 6 | 43970 | 32045 |  | 28434 TCP connection attempts/s from switch 6, port 2
+Distributed Flood | 10.0.0.6 | 00:00:00:00:00:06 | 10.0.7.0 | missing | 6 | 11734 | 59890 | 10.7 ms | Part of 21636 small packets/s from one sender, spread over 2 flows
+Distributed Flood | 10.0.0.6 | 00:00:00:00:00:06 | 10.0.7.1 | missing | 6 | 9902 | 60023 | 11.3 ms | Part of 21636 small packets/s from one sender, spread over 2 flows
+Distributed Flood | 10.0.0.6 | 00:00:00:00:00:06 | 10.0.7.5 | missing | 6 | 11967 | 60019 | 40.3 ms | Part of 30826 small packets/s from one sender, spread over 5 flows
+Repeated Floods from a Port |  | 00:00:00:00:00:06 |  | missing | 6 | 11967 | 409593 |  | Switch 6, port 2: 3 floods within 60 seconds, with different addresses
+Distributed Flood | 10.0.0.6 | 00:00:00:00:00:06 | 10.0.7.4 | missing | 6 | 11653 | 59991 | 41.2 ms | Part of 30826 small packets/s from one sender, spread over 5 flows
+Distributed Flood | 10.0.0.6 | 00:00:00:00:00:06 | 10.0.7.3 | missing | 6 | 3643 | 60015 | 42.2 ms | Part of 30826 small packets/s from one sender, spread over 5 flows
+Distributed Flood | 10.0.0.6 | 00:00:00:00:00:06 | 10.0.7.2 | missing | 6 | 3166 | 59972 | 42.7 ms | Part of 30826 small packets/s from one sender, spread over 5 flows
+17 rows
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)
+[+] First admin account created: labadmin
+🚀 SYNGUARD Backend Started on Port 3001
+🔐 SQL Database and Encryption Active!

@@ -1,0 +1,29 @@
+# Stage 2.5 (129ab70)
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+== for 10 s: 30,000 SYN packets/s, 5,000 of them each with another IP address, a copied address, and IPv6
+      342985 packets sent, 343331 arrived at the server (with the web pages of the others)
+      ipv6: 20001 sent, 20001 answered (100.0%)
+      questions: 20000 sent, 20000 answered (100.0%)
+   22s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:    12  blocked: -
+      rules that drop or limit something: 0
+# controller log
+[OpenFlow] 127.0.0.1:6653 (local TCP)
+[Policy] start-topology.json
+[IPv6] forwarded, not examined
+[Mitigation] monitor only, nothing is blocked
+      5 [🛡️ DEFENSE] Attack from IP 10.0.0.4 (00:00:00:00:00:04) to 10.0.0.2 only reported! (Model)
+      1 [🛡️ DEFENSE] Network card 00:00:00:00:00:01 on switch 4, port 1 is not the one of this port (00:00:00:00:00:03): only reported!
+      1 [🛡️ DEFENSE] N TCP connection attempts/s from switch 6, port 2: only reported!
+# incidents
+Forged IP Addresses |  | 00:00:00:00:00:01 |  | monitor | 4 |  |  |  | Network card 00:00:00:00:00:01 on switch 4, port 1 is not the one of this port (00:00:00:00:00:03)
+Repeated Floods from a Port |  |  |  | monitor | 6 | 4420 |  |  | 4420 TCP connection attempts/s from switch 6, port 2
+DDoS L4 Flood | 10.0.0.4 | 00:00:00:00:00:04 | 10.0.0.2 | monitor | 4 | 25696 |  | 16.4 ms | Model
+3 rows
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)
+[+] First admin account created: labadmin
+🚀 SYNGUARD Backend Started on Port 3001
+🔐 SQL Database and Encryption Active!

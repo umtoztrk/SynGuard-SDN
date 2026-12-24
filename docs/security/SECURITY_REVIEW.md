@@ -530,6 +530,91 @@ the computer and differ by some 30 % between two runs.
   were answered. 5.5 of the missing 5.8 seconds are those in which the test itself had removed the controller from the switch of this client:
   Open vSwitch then deletes all rules.
 
+## Stage 2.5
+
+The subject was reliability, performance and architecture, see [ROADMAP.md](../../ROADMAP.md#stage-25-reliability-performance-architecture),
+which also has a table of all open risks with their causes. By decision of the owner, no other model reviewed this stage, and no
+other agent worked on it. The changes were checked by their author, with tests, random networks and the lab.
+
+### What was found
+
+| Finding | How it was found | Now |
+| --- | --- | --- |
+| A server that answers questions with a forged sender was itself seen as the attacker, and the client whose address was used stayed blocked for up to 23 s | Random networks (seeds 58097 and 53051) | Corrected. About 2 s |
+| The controller read the same rules again every second, see [performance](performance/README.md) | Profile | Corrected |
+| Between two answers of a switch, one port could get 6,604 rules instead of 5,000. The faster controller made this visible | Benchmark | Corrected, at most 5,053 in the tests |
+| After an unexpected error, the evaluation tried again at once, as often as it could | Reading | Waits half a second |
+| 1 MB for a slow switch had to be sent within one time limit | Reading | Sent in pieces of 16 KB |
+| The new memory for rules that have been read forgot them only after 50,000 others | First run of the endurance test: the memory rose from 55 to 104 MB in 60 minutes | They are forgotten after two minutes |
+| A busy controller applied packets of a connection that had ended to the present one. The switch then lost the limits of its ports until the next reconnect | Endurance test with more attacks | Such packets are ignored |
+| A rule that named a lost meter was taken as a sign that the switch supports no meters. Limits then became complete blocks | The same | The refused message tells the difference |
+
+### The seven protections that no test had noticed
+
+At the end of stage 2, 7 of 47 protections could be removed without a failing test. Another protection was assumed to cover each of them. For four this is true.
+For the other three it is not, or only sometimes:
+
+- "Members of a limit that has been reached go on": without it, the archive gets the same incident twice.
+- "A neighbour behind another router is no excuse": the other protection covers it only for three excuses in ten minutes.
+- "A stranger at the same port": without it, other clients get only 70 % of their answers.
+
+Each of the seven now has a test in which nothing else can cover it. Removing any of them makes a test fail (7 of 7).
+
+### Honest users
+
+| What | Result |
+| --- | --- |
+| 1,040 random networks in which attackers mostly use the address of a client | 6 with losses of an honest user (8 before). Five of them for 3 to 9 s, in floods of forged SYN-ACK packets. One is a client above the 16,500 packets per second of the README |
+| 1,680 random networks with attackers that work together | No losses. 3 floods got through (SG-N1) |
+| 500 random networks without a policy and without an attack | No losses |
+| 800 without a policy and with attackers | 11 with losses (SG-H1, SG-H3, SG-M1) |
+| Fast upload and download, video, 8,000 DNS questions/s, IPv6 at the same time, in the lab | 4,038 and 2,422 Mbit/s, longest pause 0.01 s, 99.6 % and 100 % answered |
+| Download from behind a router while others there flood | 3,396 and 3,584 Mbit/s, longest pause 0.01 s, others 100 % |
+
+### When something fails
+
+One client asks the server 200 questions per second while somebody else attacks ([scenario `recover`](mininet/scenario.py)):
+
+| What fails | Answered |
+| --- | ---: |
+| Controller ended with `kill -9`, starts again after 3 s | 100 % |
+| The switch of the client has no controller for 3 s | 100 % |
+| The cable of another host is pulled for a second | 100 % |
+| The cable of the client itself is pulled for a second | 83.9 % of 12 s. With the same switches and no policy 92.9 % |
+
+The last difference is not a longer interruption. The connection is back at the same moment. But the client then sends some 170 waiting packets
+at once, and the controller passes on only the first 20 of a flow until its rule exists. This limit protects it against floods, so it stays.
+
+### Endurance
+
+60 minutes with real traffic in Open vSwitch: eleven kinds of attacks from random hosts, switches that lose their controller, unplugged cables,
+and the backend stopped and the AI service killed once in about 85 seconds. One client asks 100 questions per second all the time.
+
+| | First run (129ab70) | Second run (5b8e2a0) | Beside it, with an attack every 1.9 s (5b8e2a0) |
+| --- | ---: | ---: | ---: |
+| Attacks, switches taken away | 817, 136 | 816, 136 | 1,881, 314 |
+| Memory of the controller after 0, 5, 20, 40, 60 minutes | 55, 69, 82, 95, 103 MB | 56, 70, 73, 78, 78 MB | 52, 66, 74, 95, 103 MB |
+| Rise in the last 20 minutes | 0.44 MB per minute | 0.01 | 0.15 |
+| Threads | 22 | 22 | 23, for a while up to 34 |
+| Incidents stored, lost | 738, 0 | 761, 0 | 985, 0 |
+| Questions answered | 99.11 % | 99.11 % | 97.09 % |
+
+- **The first run failed:** the memory never stopped rising. One reason was the new memory for rules that have been read, see above. The second run is flat from
+  minute 40 on. The backend used 30 MB, the AI service 128 MB.
+- In the second run, all 3,189 missing answers belong to the seconds after the test itself had taken the controller away from the switch of this client (22 times). Open vSwitch then
+  deletes all rules and meters.
+- **The run with more attacks showed another mistake.** For 13 minutes the controller used a whole processor, and 607 answers were missing that the test did not cause.
+  The computer itself was slower at that time: the other lab needed twice its usual CPU time in the same minutes. The slow controller then still read packets of connections that had ended,
+  and sent the limits of the ports to the old connection. So the switch had no limits, and floods reached the controller. This is corrected in 9b6209f.
+- **The correction was tested in another way, not with one more hour:** the controller got an eighth of a processor, 131 attacks and 43 reconnects in 150 seconds. Before, up to 11 of
+  15 port limits were missing on the switches for more than a minute, and 703 answers were missing without a cause in the test. After it, no limit was missing for long, and no such answer was missing
+  ([before](stage2.5/overload-before.txt), [after](stage2.5/overload-after.txt)).
+
+### Other results
+
+The scenarios of stage 2 have the same results as before, see [stage2.5/](stage2.5/): only attackers are blocked, all seven incidents of an outage arrive once,
+with a full disk 703 of 703, and in monitor mode 343,331 packets of a flood arrive, compared with 343,357 without a controller.
+
 ## False positives and accepted results
 
 | Tool | Result | Assessment |
@@ -549,7 +634,7 @@ the computer and differ by some 30 % between two runs.
 1. **Leaked passwords** (finding 4) stay valid wherever they were reused until someone changes them.
 2. **The model misses slower floods.** It decides like one rule: packets below 128 bytes on average and more than about
    16,500 per second. Stage 2 added rules for sums, connection attempts and packets that nobody answers, but slower floods
-   and requests that a server really answers are still missed. This is the first item of stage 3 (SG-A1). The accuracy in the
+   and requests that a server really answers are still missed. This is the first item of stage 3A (SG-A1). The accuracy in the
    README is valid for its own dataset only.
 3. **Only described ports are protected against changed and copied addresses.** At ports without a type in the
    [network policy](../../README.md#network-policy), the controller still guesses. A host port without `macs` belongs to the
@@ -569,10 +654,10 @@ the computer and differ by some 30 % between two runs.
 ## What was not tested
 
 - **The corrections after the third review** (631891b, 7352e6f) were tested, but not reviewed by anyone else. The same is true for
-  the last corrections of stage 2 (9786d9e, 11ac6d5, f4d28ad).
+  the last corrections of stage 2 (9786d9e, 11ac6d5, f4d28ad) and for all of stage 2.5.
 - **Other switches.** Everything ran on Open vSwitch 3.5 on one computer. Switches without meters, TCP flags or the action
   NORMAL exist only in the emulator of the tests.
-- **More than 15 minutes** without a break, more than eight hosts with real traffic, and links with losses or delays.
+- **More than 60 minutes** without a break. The last correction of stage 2.5 (9b6209f) came after the 60 minutes and was tested only for some minutes. Also not tested: more than eight hosts with real traffic, and links with losses or delays.
 - **The GitHub Actions run.** The branch was not pushed. Its test jobs were reproduced in Linux containers.
 - **`start.sh` on a Linux desktop.** It opens terminal windows. The controller command and the topology it
   uses were tested in the Mininet container instead.
@@ -619,7 +704,8 @@ cd synguard-dashboard/backend && npm ci && npm test   # backend tests
 python -m unittest discover -s tests                  # controller and AI tests
 docs/security/scan.sh after HEAD all                  # scans, stack must be running
 node docs/security/exploit-check.mjs                  # attacks, writes test data
-docs/security/mininet/run.sh HEAD basic               # real traffic, about 4 minutes, also: forged, misuse, hide, control
+docs/security/mininet/run.sh HEAD basic               # real traffic, about 4 minutes, also: forged, misuse, hide, control, recover
+docs/security/performance/run.sh HEAD 15 0            # speed of the controller
 ```
 
 Screenshots from the running system: [live alert](after/ui-live-alert.jpg),

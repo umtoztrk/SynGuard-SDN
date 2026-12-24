@@ -1,0 +1,268 @@
+# Endurance, first run: the code before the correction of the memory (129ab70)
+    0s RSS 55 MB, threads 22, files 13, cpu 2.5%, most rules 15, waiting 0, lost 0, file 20 KB
+   33s RSS 57 MB, threads 22, files 14, cpu 8.8%, most rules 25, waiting 0, lost 0, file 20 KB
+   63s RSS 58 MB, threads 22, files 14, cpu 9.6%, most rules 27, waiting 4, lost 0, file 20 KB
+   91s RSS 58 MB, threads 22, files 14, cpu 7.4%, most rules 33, waiting 0, lost 0, file 20 KB
+  122s RSS 65 MB, threads 22, files 14, cpu 9.7%, most rules 338, waiting 0, lost 0, file 20 KB
+  154s RSS 65 MB, threads 22, files 14, cpu 9.8%, most rules 38, waiting 5, lost 0, file 20 KB
+  182s RSS 68 MB, threads 22, files 14, cpu 10.9%, most rules 940, waiting 0, lost 0, file 28 KB
+  210s RSS 69 MB, threads 22, files 14, cpu 12.0%, most rules 357, waiting 0, lost 0, file 28 KB
+  243s RSS 69 MB, threads 22, files 14, cpu 11.5%, most rules 41, waiting 20, lost 0, file 28 KB
+  272s RSS 69 MB, threads 22, files 14, cpu 10.7%, most rules 84, waiting 0, lost 0, file 36 KB
+  305s RSS 69 MB, threads 22, files 14, cpu 11.5%, most rules 75, waiting 0, lost 0, file 36 KB
+  332s RSS 69 MB, threads 22, files 14, cpu 10.8%, most rules 81, waiting 13, lost 0, file 36 KB
+  361s RSS 71 MB, threads 22, files 12, cpu 11.1%, most rules 643, waiting 0, lost 0, file 36 KB
+  391s RSS 72 MB, threads 22, files 14, cpu 11.0%, most rules 644, waiting 0, lost 0, file 36 KB
+  424s RSS 73 MB, threads 22, files 14, cpu 10.9%, most rules 347, waiting 19, lost 0, file 36 KB
+  452s RSS 73 MB, threads 22, files 12, cpu 10.7%, most rules 375, waiting 1, lost 0, file 36 KB
+  484s RSS 73 MB, threads 22, files 14, cpu 10.5%, most rules 54, waiting 2, lost 0, file 36 KB
+  511s RSS 73 MB, threads 22, files 14, cpu 10.1%, most rules 36, waiting 9, lost 0, file 36 KB
+  543s RSS 73 MB, threads 22, files 12, cpu 9.9%, most rules 337, waiting 4, lost 0, file 36 KB
+  572s RSS 73 MB, threads 22, files 14, cpu 9.5%, most rules 46, waiting 4, lost 0, file 36 KB
+  600s RSS 76 MB, threads 22, files 14, cpu 9.7%, most rules 648, waiting 0, lost 0, file 36 KB
+  632s RSS 76 MB, threads 22, files 12, cpu 9.5%, most rules 77, waiting 10, lost 0, file 36 KB
+  660s RSS 75 MB, threads 22, files 14, cpu 9.6%, most rules 361, waiting 6, lost 0, file 36 KB
+  693s RSS 77 MB, threads 22, files 14, cpu 10.0%, most rules 54, waiting 0, lost 0, file 36 KB
+  722s RSS 77 MB, threads 22, files 14, cpu 10.1%, most rules 28, waiting 0, lost 0, file 36 KB
+  750s RSS 76 MB, threads 22, files 14, cpu 9.8%, most rules 68, waiting 6, lost 0, file 36 KB
+  782s RSS 76 MB, threads 22, files 14, cpu 9.7%, most rules 118, waiting 0, lost 0, file 36 KB
+  810s RSS 76 MB, threads 22, files 14, cpu 9.5%, most rules 74, waiting 0, lost 0, file 36 KB
+  844s RSS 77 MB, threads 22, files 14, cpu 9.3%, most rules 52, waiting 13, lost 0, file 36 KB
+  871s RSS 77 MB, threads 22, files 14, cpu 9.3%, most rules 60, waiting 0, lost 0, file 36 KB
+  900s RSS 77 MB, threads 22, files 13, cpu 9.2%, most rules 84, waiting 9, lost 0, file 36 KB
+  932s RSS 78 MB, threads 22, files 14, cpu 9.2%, most rules 371, waiting 14, lost 0, file 36 KB
+  961s RSS 79 MB, threads 22, files 12, cpu 9.4%, most rules 639, waiting 0, lost 0, file 36 KB
+  991s RSS 79 MB, threads 22, files 14, cpu 9.2%, most rules 80, waiting 0, lost 0, file 36 KB
+ 1021s RSS 79 MB, threads 22, files 14, cpu 9.1%, most rules 50, waiting 9, lost 0, file 36 KB
+ 1053s RSS 79 MB, threads 22, files 12, cpu 8.9%, most rules 52, waiting 8, lost 0, file 36 KB
+ 1081s RSS 79 MB, threads 22, files 14, cpu 8.9%, most rules 342, waiting 0, lost 0, file 36 KB
+ 1113s RSS 82 MB, threads 22, files 14, cpu 9.0%, most rules 764, waiting 19, lost 0, file 36 KB
+ 1141s RSS 82 MB, threads 22, files 12, cpu 8.9%, most rules 382, waiting 7, lost 0, file 36 KB
+ 1172s RSS 82 MB, threads 22, files 14, cpu 8.8%, most rules 71, waiting 3, lost 0, file 36 KB
+ 1202s RSS 82 MB, threads 22, files 14, cpu 8.7%, most rules 43, waiting 2, lost 0, file 36 KB
+ 1231s RSS 82 MB, threads 22, files 12, cpu 8.7%, most rules 338, waiting 5, lost 0, file 36 KB
+ 1263s RSS 82 MB, threads 22, files 14, cpu 8.7%, most rules 37, waiting 8, lost 0, file 36 KB
+ 1293s RSS 82 MB, threads 22, files 14, cpu 8.5%, most rules 50, waiting 0, lost 0, file 36 KB
+ 1322s RSS 82 MB, threads 22, files 13, cpu 8.4%, most rules 65, waiting 5, lost 0, file 36 KB
+ 1353s RSS 82 MB, threads 22, files 14, cpu 8.3%, most rules 43, waiting 6, lost 0, file 36 KB
+ 1383s RSS 82 MB, threads 22, files 14, cpu 8.2%, most rules 336, waiting 0, lost 0, file 36 KB
+ 1413s RSS 82 MB, threads 22, files 14, cpu 8.2%, most rules 45, waiting 0, lost 0, file 36 KB
+ 1443s RSS 82 MB, threads 22, files 14, cpu 8.3%, most rules 47, waiting 7, lost 0, file 36 KB
+ 1471s RSS 85 MB, threads 22, files 14, cpu 8.5%, most rules 659, waiting 0, lost 0, file 36 KB
+ 1503s RSS 85 MB, threads 22, files 14, cpu 8.5%, most rules 75, waiting 0, lost 0, file 36 KB
+ 1533s RSS 85 MB, threads 22, files 14, cpu 8.3%, most rules 109, waiting 11, lost 0, file 36 KB
+ 1567s RSS 85 MB, threads 22, files 12, cpu 8.4%, most rules 89, waiting 5, lost 0, file 36 KB
+ 1595s RSS 85 MB, threads 22, files 14, cpu 8.4%, most rules 55, waiting 1, lost 0, file 36 KB
+ 1623s RSS 85 MB, threads 22, files 14, cpu 8.3%, most rules 61, waiting 16, lost 0, file 36 KB
+ 1652s RSS 85 MB, threads 22, files 12, cpu 8.3%, most rules 345, waiting 5, lost 0, file 36 KB
+ 1684s RSS 86 MB, threads 22, files 14, cpu 8.3%, most rules 355, waiting 2, lost 0, file 36 KB
+ 1712s RSS 86 MB, threads 22, files 14, cpu 8.3%, most rules 70, waiting 0, lost 0, file 36 KB
+ 1740s RSS 87 MB, threads 22, files 12, cpu 8.4%, most rules 349, waiting 8, lost 0, file 36 KB
+ 1774s RSS 87 MB, threads 22, files 14, cpu 8.4%, most rules 347, waiting 7, lost 0, file 36 KB
+ 1804s RSS 87 MB, threads 22, files 14, cpu 8.5%, most rules 47, waiting 0, lost 0, file 36 KB
+ 1833s RSS 88 MB, threads 22, files 13, cpu 8.6%, most rules 355, waiting 0, lost 0, file 36 KB
+ 1862s RSS 89 MB, threads 22, files 14, cpu 8.7%, most rules 346, waiting 4, lost 0, file 36 KB
+ 1890s RSS 89 MB, threads 22, files 14, cpu 8.7%, most rules 64, waiting 0, lost 0, file 36 KB
+ 1924s RSS 91 MB, threads 22, files 14, cpu 8.8%, most rules 659, waiting 0, lost 0, file 36 KB
+ 1951s RSS 92 MB, threads 22, files 14, cpu 9.0%, most rules 369, waiting 8, lost 0, file 36 KB
+ 1981s RSS 92 MB, threads 22, files 14, cpu 8.8%, most rules 110, waiting 0, lost 0, file 36 KB
+ 2016s RSS 92 MB, threads 22, files 14, cpu 8.9%, most rules 89, waiting 0, lost 0, file 36 KB
+ 2043s RSS 92 MB, threads 22, files 14, cpu 8.8%, most rules 85, waiting 14, lost 0, file 36 KB
+ 2071s RSS 92 MB, threads 22, files 14, cpu 8.7%, most rules 69, waiting 0, lost 0, file 36 KB
+ 2104s RSS 92 MB, threads 22, files 14, cpu 8.7%, most rules 357, waiting 0, lost 0, file 36 KB
+ 2133s RSS 92 MB, threads 22, files 14, cpu 8.6%, most rules 82, waiting 8, lost 0, file 36 KB
+ 2161s RSS 93 MB, threads 22, files 12, cpu 8.7%, most rules 332, waiting 1, lost 0, file 36 KB
+ 2193s RSS 93 MB, threads 22, files 14, cpu 8.7%, most rules 64, waiting 0, lost 0, file 36 KB
+ 2222s RSS 94 MB, threads 22, files 14, cpu 8.9%, most rules 624, waiting 12, lost 0, file 36 KB
+ 2254s RSS 94 MB, threads 22, files 12, cpu 8.9%, most rules 66, waiting 3, lost 0, file 36 KB
+ 2284s RSS 94 MB, threads 22, files 14, cpu 8.8%, most rules 47, waiting 3, lost 0, file 36 KB
+ 2311s RSS 94 MB, threads 22, files 14, cpu 8.8%, most rules 64, waiting 0, lost 0, file 36 KB
+ 2343s RSS 94 MB, threads 22, files 12, cpu 8.8%, most rules 372, waiting 11, lost 0, file 36 KB
+ 2371s RSS 95 MB, threads 22, files 14, cpu 8.8%, most rules 342, waiting 3, lost 0, file 36 KB
+ 2402s RSS 95 MB, threads 22, files 14, cpu 8.8%, most rules 81, waiting 0, lost 0, file 36 KB
+ 2430s RSS 95 MB, threads 22, files 12, cpu 8.7%, most rules 69, waiting 14, lost 0, file 36 KB
+ 2462s RSS 95 MB, threads 22, files 14, cpu 8.6%, most rules 60, waiting 5, lost 0, file 36 KB
+ 2491s RSS 95 MB, threads 22, files 14, cpu 8.5%, most rules 64, waiting 0, lost 0, file 36 KB
+ 2521s RSS 95 MB, threads 22, files 14, cpu 8.5%, most rules 51, waiting 0, lost 0, file 36 KB
+ 2553s RSS 96 MB, threads 22, files 14, cpu 8.7%, most rules 347, waiting 4, lost 0, file 36 KB
+ 2580s RSS 96 MB, threads 22, files 14, cpu 8.6%, most rules 39, waiting 0, lost 0, file 36 KB
+ 2612s RSS 96 MB, threads 22, files 14, cpu 8.6%, most rules 326, waiting 0, lost 0, file 36 KB
+ 2642s RSS 96 MB, threads 22, files 14, cpu 8.6%, most rules 371, waiting 7, lost 0, file 36 KB
+ 2670s RSS 96 MB, threads 22, files 14, cpu 8.5%, most rules 79, waiting 0, lost 0, file 36 KB
+ 2707s RSS 96 MB, threads 22, files 14, cpu 8.5%, most rules 54, waiting 0, lost 0, file 36 KB
+ 2732s RSS 96 MB, threads 22, files 14, cpu 8.5%, most rules 36, waiting 12, lost 0, file 36 KB
+ 2763s RSS 96 MB, threads 22, files 12, cpu 8.5%, most rules 31, waiting 0, lost 0, file 36 KB
+ 2793s RSS 96 MB, threads 22, files 14, cpu 8.4%, most rules 32, waiting 0, lost 0, file 36 KB
+ 2821s RSS 96 MB, threads 22, files 14, cpu 8.4%, most rules 44, waiting 12, lost 0, file 36 KB
+ 2855s RSS 96 MB, threads 22, files 12, cpu 8.5%, most rules 327, waiting 2, lost 0, file 36 KB
+ 2882s RSS 98 MB, threads 22, files 14, cpu 8.5%, most rules 625, waiting 1, lost 0, file 36 KB
+ 2914s RSS 98 MB, threads 22, files 14, cpu 8.5%, most rules 32, waiting 0, lost 0, file 36 KB
+ 2941s RSS 97 MB, threads 22, files 12, cpu 8.5%, most rules 73, waiting 6, lost 0, file 36 KB
+ 2973s RSS 97 MB, threads 22, files 14, cpu 8.5%, most rules 337, waiting 5, lost 0, file 36 KB
+ 3002s RSS 98 MB, threads 22, files 14, cpu 8.5%, most rules 327, waiting 0, lost 0, file 36 KB
+ 3033s RSS 99 MB, threads 22, files 12, cpu 8.6%, most rules 333, waiting 7, lost 0, file 36 KB
+ 3062s RSS 99 MB, threads 22, files 14, cpu 8.5%, most rules 340, waiting 8, lost 0, file 36 KB
+ 3090s RSS 99 MB, threads 22, files 14, cpu 8.6%, most rules 628, waiting 0, lost 0, file 36 KB
+ 3121s RSS 99 MB, threads 22, files 14, cpu 8.6%, most rules 49, waiting 0, lost 0, file 36 KB
+ 3151s RSS 100 MB, threads 22, files 14, cpu 8.7%, most rules 632, waiting 7, lost 0, file 36 KB
+ 3183s RSS 100 MB, threads 22, files 14, cpu 8.8%, most rules 39, waiting 0, lost 0, file 36 KB
+ 3218s RSS 100 MB, threads 22, files 14, cpu 8.7%, most rules 54, waiting 0, lost 0, file 36 KB
+ 3243s RSS 100 MB, threads 22, files 14, cpu 8.7%, most rules 61, waiting 13, lost 0, file 36 KB
+ 3272s RSS 100 MB, threads 22, files 14, cpu 8.7%, most rules 346, waiting 0, lost 0, file 36 KB
+ 3302s RSS 101 MB, threads 22, files 13, cpu 8.7%, most rules 628, waiting 8, lost 0, file 36 KB
+ 3333s RSS 101 MB, threads 22, files 14, cpu 8.7%, most rules 353, waiting 9, lost 0, file 36 KB
+ 3362s RSS 102 MB, threads 22, files 12, cpu 8.8%, most rules 350, waiting 1, lost 0, file 36 KB
+ 3392s RSS 102 MB, threads 22, files 14, cpu 8.8%, most rules 326, waiting 0, lost 0, file 36 KB
+ 3424s RSS 102 MB, threads 22, files 14, cpu 8.8%, most rules 46, waiting 13, lost 0, file 36 KB
+ 3453s RSS 102 MB, threads 22, files 12, cpu 8.8%, most rules 70, waiting 2, lost 0, file 36 KB
+ 3483s RSS 102 MB, threads 22, files 14, cpu 8.8%, most rules 84, waiting 1, lost 0, file 36 KB
+ 3514s RSS 102 MB, threads 22, files 14, cpu 8.7%, most rules 71, waiting 0, lost 0, file 36 KB
+ 3543s RSS 103 MB, threads 22, files 12, cpu 8.9%, most rules 356, waiting 8, lost 0, file 36 KB
+ 3571s RSS 103 MB, threads 22, files 14, cpu 8.8%, most rules 54, waiting 3, lost 0, file 36 KB
+817 attacks. h1: 360000 sent, 356796 answered (99.1%)
+end: RSS 104 MB, threads 22, files 14, cpu 8.8%, most rules 376, waiting 0, lost 0, file 36 KB
+ 3678s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     7  blocked: -
+a minute later: RSS 104 MB, threads 22, files 14, cpu 8.7%, most rules 56, waiting 0, lost 0, file 36 KB
+# outside
+1: backend away
+1 sgs2_soak_be 1.19% 29.09MiB / 15.51GiB;sgs2_soak_ai 1.96% 126.3MiB / 15.51GiB;sgs2_soak_lab 239.01% 1.083GiB / 15.51GiB; archive 56 KB
+2: backend away
+2 sgs2_soak_be 0.46% 30.46MiB / 15.51GiB;sgs2_soak_ai 1.14% 126.6MiB / 15.51GiB;sgs2_soak_lab 369.44% 1.84GiB / 15.51GiB; archive 60 KB
+3: backend away
+3 sgs2_soak_be 0.47% 29.31MiB / 15.51GiB;sgs2_soak_ai 0.96% 127.7MiB / 15.51GiB;sgs2_soak_lab 19.62% 2.141GiB / 15.51GiB; archive 68 KB
+4: backend away
+4 sgs2_soak_be 1.15% 30.27MiB / 15.51GiB;sgs2_soak_ai 1.86% 126.4MiB / 15.51GiB;sgs2_soak_lab 188.66% 2.143GiB / 15.51GiB; archive 72 KB
+5: backend away
+5 sgs2_soak_be 0.17% 29.44MiB / 15.51GiB;sgs2_soak_ai 1.04% 126.7MiB / 15.51GiB;sgs2_soak_lab 7.53% 2.214GiB / 15.51GiB; archive 84 KB
+6: backend away
+6 sgs2_soak_be 0.17% 29.32MiB / 15.51GiB;sgs2_soak_ai 0.99% 126.4MiB / 15.51GiB;sgs2_soak_lab 41.20% 3.068GiB / 15.51GiB; archive 88 KB
+7: backend away
+7 sgs2_soak_be 0.24% 29.62MiB / 15.51GiB;sgs2_soak_ai 1.11% 128.5MiB / 15.51GiB;sgs2_soak_lab 231.80% 3.397GiB / 15.51GiB; archive 100 KB
+8: backend away
+8 sgs2_soak_be 0.88% 29.11MiB / 15.51GiB;sgs2_soak_ai 1.61% 127.7MiB / 15.51GiB;sgs2_soak_lab 387.04% 3.571GiB / 15.51GiB; archive 104 KB
+9: backend away
+9 sgs2_soak_be 0.32% 30.06MiB / 15.51GiB;sgs2_soak_ai 1.53% 127.5MiB / 15.51GiB;sgs2_soak_lab 13.72% 3.611GiB / 15.51GiB; archive 108 KB
+10: backend away
+10 sgs2_soak_be 0.03% 28.88MiB / 15.51GiB;sgs2_soak_ai 0.76% 126.7MiB / 15.51GiB;sgs2_soak_lab 131.07% 3.657GiB / 15.51GiB; archive 112 KB
+11: backend away
+11 sgs2_soak_be 0.25% 30.13MiB / 15.51GiB;sgs2_soak_ai 1.90% 127.6MiB / 15.51GiB;sgs2_soak_lab 131.71% 3.663GiB / 15.51GiB; archive 156 KB
+12: backend away
+12 sgs2_soak_be 0.45% 30.05MiB / 15.51GiB;sgs2_soak_ai 2.89% 128.7MiB / 15.51GiB;sgs2_soak_lab 202.45% 3.938GiB / 15.51GiB; archive 132 KB
+13: backend away
+13 sgs2_soak_be 0.35% 29.74MiB / 15.51GiB;sgs2_soak_ai 0.95% 127MiB / 15.51GiB;sgs2_soak_lab 21.71% 3.938GiB / 15.51GiB; archive 136 KB
+14: backend away
+14 sgs2_soak_be 0.37% 30.08MiB / 15.51GiB;sgs2_soak_ai 1.29% 127MiB / 15.51GiB;sgs2_soak_lab 35.32% 3.968GiB / 15.51GiB; archive 140 KB
+15: backend away
+15 sgs2_soak_be 0.40% 29.52MiB / 15.51GiB;sgs2_soak_ai 1.27% 126.8MiB / 15.51GiB;sgs2_soak_lab 13.50% 4.024GiB / 15.51GiB; archive 144 KB
+16: backend away
+16 sgs2_soak_be 0.26% 29.17MiB / 15.51GiB;sgs2_soak_ai 1.00% 127.2MiB / 15.51GiB;sgs2_soak_lab 44.98% 4.04GiB / 15.51GiB; archive 144 KB
+17: backend away
+17 sgs2_soak_be 0.17% 29.43MiB / 15.51GiB;sgs2_soak_ai 0.92% 126.9MiB / 15.51GiB;sgs2_soak_lab 64.34% 4.317GiB / 15.51GiB; archive 152 KB
+18: backend away
+18 sgs2_soak_be 0.80% 29.98MiB / 15.51GiB;sgs2_soak_ai 1.90% 126.9MiB / 15.51GiB;sgs2_soak_lab 105.13% 4.372GiB / 15.51GiB; archive 156 KB
+19: backend away
+19 sgs2_soak_be 0.48% 29.64MiB / 15.51GiB;sgs2_soak_ai 2.02% 127.1MiB / 15.51GiB;sgs2_soak_lab 31.76% 4.373GiB / 15.51GiB; archive 160 KB
+20: backend away
+20 sgs2_soak_be 0.86% 30.18MiB / 15.51GiB;sgs2_soak_ai 1.02% 128MiB / 15.51GiB;sgs2_soak_lab 14.01% 4.413GiB / 15.51GiB; archive 172 KB
+21: backend away
+21 sgs2_soak_be 0.16% 30.04MiB / 15.51GiB;sgs2_soak_ai 0.97% 127MiB / 15.51GiB;sgs2_soak_lab 111.70% 4.553GiB / 15.51GiB; archive 176 KB
+22: backend away
+22 sgs2_soak_be 0.60% 29.52MiB / 15.51GiB;sgs2_soak_ai 3.50% 129.5MiB / 15.51GiB;sgs2_soak_lab 191.83% 4.562GiB / 15.51GiB; archive 184 KB
+23: backend away
+23 sgs2_soak_be 0.32% 29.63MiB / 15.51GiB;sgs2_soak_ai 0.98% 127.1MiB / 15.51GiB;sgs2_soak_lab 29.27% 4.562GiB / 15.51GiB; archive 188 KB
+24: backend away
+24 sgs2_soak_be 0.42% 29.48MiB / 15.51GiB;sgs2_soak_ai 1.06% 127.1MiB / 15.51GiB;sgs2_soak_lab 96.49% 4.562GiB / 15.51GiB; archive 192 KB
+25: backend away
+25 sgs2_soak_be 0.29% 29.94MiB / 15.51GiB;sgs2_soak_ai 1.04% 127.2MiB / 15.51GiB;sgs2_soak_lab 16.53% 4.559GiB / 15.51GiB; archive 192 KB
+26: backend away
+26 sgs2_soak_be 0.37% 29.97MiB / 15.51GiB;sgs2_soak_ai 1.07% 127.5MiB / 15.51GiB;sgs2_soak_lab 7.42% 4.561GiB / 15.51GiB; archive 204 KB
+27: backend away
+27 sgs2_soak_be 0.32% 29.47MiB / 15.51GiB;sgs2_soak_ai 1.85% 129MiB / 15.51GiB;sgs2_soak_lab 96.26% 4.482GiB / 15.51GiB; archive 208 KB
+28: backend away
+28 sgs2_soak_be 0.16% 30.21MiB / 15.51GiB;sgs2_soak_ai 1.72% 127.3MiB / 15.51GiB;sgs2_soak_lab 13.95% 4.486GiB / 15.51GiB; archive 216 KB
+29: backend away
+29 sgs2_soak_be 0.91% 30.34MiB / 15.51GiB;sgs2_soak_ai 2.96% 129.4MiB / 15.51GiB;sgs2_soak_lab 851.70% 4.556GiB / 15.51GiB; archive 220 KB
+30: backend away
+30 sgs2_soak_be 0.91% 29.73MiB / 15.51GiB;sgs2_soak_ai 2.78% 129.2MiB / 15.51GiB;sgs2_soak_lab 367.59% 4.563GiB / 15.51GiB; archive 224 KB
+31: backend away
+31 sgs2_soak_be 0.15% 29.38MiB / 15.51GiB;sgs2_soak_ai 0.92% 127.4MiB / 15.51GiB;sgs2_soak_lab 22.88% 4.558GiB / 15.51GiB; archive 228 KB
+32: backend away
+32 sgs2_soak_be 0.34% 29.56MiB / 15.51GiB;sgs2_soak_ai 1.06% 127.4MiB / 15.51GiB;sgs2_soak_lab 227.64% 4.724GiB / 15.51GiB; archive 240 KB
+33: backend away
+33 sgs2_soak_be 0.58% 30.01MiB / 15.51GiB;sgs2_soak_ai 1.39% 129.2MiB / 15.51GiB;sgs2_soak_lab 54.55% 4.721GiB / 15.51GiB; archive 240 KB
+34: backend away
+34 sgs2_soak_be 0.50% 29.86MiB / 15.51GiB;sgs2_soak_ai 2.33% 129.7MiB / 15.51GiB;sgs2_soak_lab 202.07% 4.659GiB / 15.51GiB; archive 244 KB
+35: backend away
+35 sgs2_soak_be 0.23% 29.81MiB / 15.51GiB;sgs2_soak_ai 1.36% 128MiB / 15.51GiB;sgs2_soak_lab 265.57% 4.675GiB / 15.51GiB; archive 252 KB
+36: backend away
+36 sgs2_soak_be 1.18% 29.57MiB / 15.51GiB;sgs2_soak_ai 4.23% 129MiB / 15.51GiB;sgs2_soak_lab 328.72% 4.679GiB / 15.51GiB; archive 256 KB
+37: backend away
+37 sgs2_soak_be 0.29% 30.15MiB / 15.51GiB;sgs2_soak_ai 1.25% 127.6MiB / 15.51GiB;sgs2_soak_lab 33.01% 4.721GiB / 15.51GiB; archive 260 KB
+38: backend away
+38 sgs2_soak_be 0.81% 29.41MiB / 15.51GiB;sgs2_soak_ai 1.40% 128.4MiB / 15.51GiB;sgs2_soak_lab 22.49% 4.718GiB / 15.51GiB; archive 268 KB
+39: backend away
+39 sgs2_soak_be 0.28% 30.46MiB / 15.51GiB;sgs2_soak_ai 1.74% 127.7MiB / 15.51GiB;sgs2_soak_lab 501.61% 4.726GiB / 15.51GiB; archive 276 KB
+40: backend away
+40 sgs2_soak_be 0.16% 29.8MiB / 15.51GiB;sgs2_soak_ai 1.01% 127.8MiB / 15.51GiB;sgs2_soak_lab 61.86% 4.725GiB / 15.51GiB; archive 284 KB
+41: backend away
+41 sgs2_soak_be 0.44% 29.9MiB / 15.51GiB;sgs2_soak_ai 1.61% 127.8MiB / 15.51GiB;sgs2_soak_lab 27.37% 4.721GiB / 15.51GiB; archive 288 KB
+42: backend away
+42 sgs2_soak_be 0.21% 29.3MiB / 15.51GiB;sgs2_soak_ai 0.21% 126.9MiB / 15.51GiB;sgs2_soak_lab 1.16% 4.714GiB / 15.51GiB; archive 292 KB
+43: backend away
+# controller log
+[OpenFlow] 127.0.0.1:6653 (local TCP)
+[Policy] start-topology.json
+[IPv6] forward, not examined
+[Mitigation] attacks are blocked
+    123 [!] API Connection Error: ConnectionError. Only the fixed limits work for 5 seconds.
+     24 [!] Switch 7 has lost the block of 10.0.0.7
+     23 [!] The dashboard did not accept a report (ConnectionError). Incidents waiting: 0. Next attempt in 1 seconds.
+     22 [🛡️ DEFENSE] N TCP connection attempts/s from switch 7, port 1: LIMITED to 1000 packets/s!
+     20 [🛡️ DEFENSE] N TCP connection attempts/s from switch 6, port 1: LIMITED to 1000 packets/s!
+     20 [🛡️ DEFENSE] N TCP connection attempts/s from switch 4, port 1: LIMITED to 1000 packets/s!
+     19 [!] The dashboard did not accept a report (502). Incidents waiting: 1. Next attempt in 2 seconds.
+     18 [!] The dashboard did not accept a report (502). Incidents waiting: 0. Next attempt in 1 seconds.
+     17 [🛡️ DEFENSE] N TCP connection attempts/s from switch 6, port 2: LIMITED to 1000 packets/s!
+     17 [🛡️ DEFENSE] Host 00:00:00:00:00:07 on switch 7, port 1 uses forged IP addresses: new addresses are BLOCKED for 60 seconds!
+     16 [🛡️ DEFENSE] More than 500 broadcasts or packets to unknown targets from switch 4, port 2: the rest is ignored
+     16 [!] The dashboard did not accept a report (502). Incidents waiting: 1. Next attempt in 1 seconds.
+     15 [🛡️ DEFENSE] N TCP connection attempts/s from switch 4, port 2: LIMITED to 1000 packets/s!
+     15 [!] Switch 7 has lost the block of 00:00:00:00:00:07
+     14 [🛡️ DEFENSE] More than 300 new conversations from switch 4, port 1: the rest is ignored
+     14 [!] The dashboard did not accept a report (ConnectionError). Incidents waiting: 1. Next attempt in 2 seconds.
+     14 [!] The dashboard did not accept a report (ConnectionError). Incidents waiting: 1. Next attempt in 1 seconds.
+     14 [!] The dashboard did not accept a report (ConnectionError). Incidents waiting: 0. Next attempt in 2 seconds.
+     14 [!] The dashboard did not accept a report (502). Incidents waiting: 2. Next attempt in 4 seconds.
+     13 [🛡️ DEFENSE] Host 00:00:00:00:00:03 on switch 4, port 1 uses forged IP addresses: new addresses are BLOCKED for 60 seconds!
+     13 [!] Switch 7 has lost the block of a port
+     12 [🛡️ DEFENSE] More than 300 new conversations from switch 7, port 1: the rest is ignored
+     11 [🛡️ DEFENSE] N TCP connection attempts/s from switch 7, port 2: LIMITED to 1000 packets/s!
+     11 [🛡️ DEFENSE] More than 500 broadcasts or packets to unknown targets from switch 7, port 2: the rest is ignored
+     11 [🛡️ DEFENSE] More than 500 broadcasts or packets to unknown targets from switch 4, port 1: the rest is ignored
+     11 [🛡️ DEFENSE] More than 300 new conversations from switch 6, port 2: the rest is ignored
+     11 [🛡️ DEFENSE] Host 00:00:00:00:00:04 on switch 4, port 2 uses forged IP addresses: new addresses are BLOCKED for 60 seconds!
+     10 [🛡️ DEFENSE] Switch 4, port 1: The flood goes on after its limit has ended: LIMITED to N packets/s!
+     10 [🛡️ DEFENSE] More than 500 broadcasts or packets to unknown targets from switch 6, port 1: the rest is ignored
+     10 [🛡️ DEFENSE] More than 300 new conversations from switch 6, port 1: the rest is ignored
+     10 [🛡️ DEFENSE] Host 00:00:00:00:00:05 on switch 6, port 1 uses forged IP addresses: new addresses are BLOCKED for 60 seconds!
+     10 [!] The dashboard did not accept a report (ConnectionError). Incidents waiting: 3. Next attempt in 4 seconds.
+     10 [!] The dashboard did not accept a report (ConnectionError). Incidents waiting: 2. Next attempt in 4 seconds.
+     10 [!] The dashboard did not accept a report (502). Incidents waiting: 2. Next attempt in 2 seconds.
+     10 [!] Switch 6 has lost the block of a port
+      9 [🛡️ DEFENSE] Switch 6, port 1: The flood goes on after its limit has ended: LIMITED to N packets/s!
+      9 [🛡️ DEFENSE] Switch 6, port 1: 3 floods within 60 seconds, with different addresses: LIMITED to N packets/s!
+      9 [🛡️ DEFENSE] More than 300 new conversations from switch 4, port 2: the rest is ignored
+      9 [!] The dashboard did not accept a report (ConnectionError). Incidents waiting: 1. Next attempt in 4 seconds.
+      9 [!] The dashboard did not accept a report (502). Incidents waiting: 7. Next attempt in 8 seconds.
+# incidents
+Forged IP Addresses |  | 00:00:00:00:00:01 |  | missing | 6 |  | 99998 |  | Network card 00:00:00:00:00:01 on switch 6, port 1 belongs to switch 3, port 1
+Controller Overload |  |  |  | limited | 7 |  |  |  | More than 500 broadcasts or packets to unknown targets from switch 7, port 2
+Controller Overload |  |  |  | limited | 7 |  |  |  | More than 500 broadcasts or packets to unknown targets from switch 7, port 1
+Forged IP Addresses |  | 02:00:00:00:02:01 |  | expired | 7 |  | 118972 |  | Network card 02:00:00:00:02:01 on switch 7, port 1 is not the one of this port (02:00:00:00:02:00)
+Controller Overload |  |  |  | limited | 4 |  |  |  | More than 500 broadcasts or packets to unknown targets from switch 4, port 1
+738 rows
+# backend log
+🔐 SQL Database and Encryption Active!
+[+] SQLite Database Connection Successful (synguard.db)
+🚀 SYNGUARD Backend Started on Port 3001
+🔐 SQL Database and Encryption Active!

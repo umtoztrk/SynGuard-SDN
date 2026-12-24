@@ -1,0 +1,21 @@
+# The same switches without a controller
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     0  blocked: -
+== for 10 s: 30,000 SYN packets/s, 5,000 of them each with another IP address, a copied address, and IPv6
+      342987 packets sent, 343357 arrived at the server (with the web pages of the others)
+      ipv6: 20000 sent, 20000 answered (100.0%)
+      questions: 20000 sent, 20000 answered (100.0%)
+   22s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     0  blocked: -
+      rules that drop or limit something: 0
+# controller log
+head: cannot open '/tmp/controller.log' for reading: No such file or directory
+grep: /tmp/controller.log: No such file or directory
+# incidents
+0 rows
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)
+[+] First admin account created: labadmin
+🚀 SYNGUARD Backend Started on Port 3001
+🔐 SQL Database and Encryption Active!

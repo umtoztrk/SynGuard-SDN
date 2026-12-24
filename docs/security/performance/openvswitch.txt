@@ -1,0 +1,43 @@
+# Open vSwitch, end of stage 2 (2df2f12)
+== 300 new conversations/s for 12 s: 3600 sent, 261/s reached the server; controller 95 % CPU, VmRSS:	  101716 kB; h1: ; h1->h5: 55 packets transmitted, 55 received, 0% packet loss, time 11070ms rtt min/avg/max/mdev = 0.045/0.070/0.182/0.024 ms
+   rules: 3150
+== 900 new conversations/s for 12 s: 10800 sent, 312/s reached the server; controller 120 % CPU, VmRSS:	  117608 kB; h1: ; h1->h5: 55 packets transmitted, 55 received, 0% packet loss, time 11096ms rtt min/avg/max/mdev = 0.041/0.274/11.016/1.462 ms
+   rules: 3797
+# controller log
+[OpenFlow] 127.0.0.1:6653 (local TCP)
+[Policy] benchmark.json
+[IPv6] forward, not examined
+[Mitigation] attacks are blocked
+# incidents
+Controller Overload |  |  |  | limited | 4 |  |  |  | The controller cannot keep up with the new conversations from switch 4, port 2
+Controller Overload |  |  |  | limited | 4 |  |  |  | The controller cannot keep up with the new conversations from switch 4, port 2
+Controller Overload |  |  |  | none | 2 |  |  |  | Switch 2 has 5002 rules, 5000 for port 2: conversations now share rules
+Controller Overload |  |  |  | none | 3 |  |  |  | Switch 3 has 5003 rules, 5000 for port 3: conversations now share rules
+4 rows
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)
+[+] First admin account created: labadmin
+🚀 SYNGUARD Backend Started on Port 3001
+🔐 SQL Database and Encryption Active!
+
+# Open vSwitch, stage 2.5 (129ab70)
+== 300 new conversations/s for 12 s: 3600 sent, 301/s reached the server; controller 45 % CPU, VmRSS:	   77424 kB; h1: ; h1->h5: 55 packets transmitted, 55 received, 0% packet loss, time 11086ms rtt min/avg/max/mdev = 0.041/0.061/0.151/0.018 ms
+   rules: 3634
+== 900 new conversations/s for 12 s: 10800 sent, 864/s reached the server; controller 58 % CPU, VmRSS:	   94232 kB; h1: ; h1->h5: 55 packets transmitted, 55 received, 0% packet loss, time 11050ms rtt min/avg/max/mdev = 0.041/0.285/12.205/1.622 ms
+   rules: 5035
+# controller log
+[OpenFlow] 127.0.0.1:6653 (local TCP)
+[Policy] benchmark.json
+[IPv6] forward, not examined
+[Mitigation] attacks are blocked
+# incidents
+Controller Overload |  |  |  | limited | 4 |  |  |  | The controller cannot keep up with the new conversations from switch 4, port 2
+Controller Overload |  |  |  | none | 3 |  |  |  | Switch 3 has 5003 rules, 5000 for port 3: conversations now share rules
+Controller Overload |  |  |  | none | 2 |  |  |  | Switch 2 has 5002 rules, 5000 for port 2: conversations now share rules
+Controller Overload |  |  |  | none | 4 |  |  |  | Switch 4 has 5000 rules, 5000 for port 2: conversations now share rules
+4 rows
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)
+[+] First admin account created: labadmin
+🚀 SYNGUARD Backend Started on Port 3001
+🔐 SQL Database and Encryption Active!
