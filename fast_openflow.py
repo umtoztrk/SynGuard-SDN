@@ -116,7 +116,8 @@ class BufferedSocket:
 
 class Datapath(controller.Datapath):
     """The connection to a switch. Messages leave in the order of send(), whichever thread calls it."""
-    MAX_WAITING_BYTES = 1 << 20  # Whoever sends more has to wait, as with the 16 messages of OS-Ken
+    MAX_WAITING_BYTES = 1 << 18  # Whoever sends more has to wait, as with the 16 messages of OS-Ken
+    BYTES_AT_ONCE = 1 << 14
 
     def __init__(self, connection, address):
         self.outgoing, self.outgoing_size, self.is_closing = [], 0, False
@@ -142,8 +143,14 @@ class Datapath(controller.Datapath):
                 with self.change:
                     while not self.outgoing and not self.is_closing:
                         self.change.wait()
-                    data, self.outgoing, self.outgoing_size = b"".join(self.outgoing), [], 0
-                    is_last = self.is_closing
+                    # Not everything at once: the time limit of the socket is for the whole call, and a switch can be far away
+                    count = size = 0
+                    while count < len(self.outgoing) and size < self.BYTES_AT_ONCE:
+                        size += len(self.outgoing[count])
+                        count += 1
+                    data, self.outgoing = b"".join(self.outgoing[:count]), self.outgoing[count:]
+                    self.outgoing_size -= size
+                    is_last = self.is_closing and not self.outgoing
                     self.change.notify_all()
                 self.socket.sendall(data)
                 if is_last:
