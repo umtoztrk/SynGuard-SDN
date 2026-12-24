@@ -52,11 +52,13 @@ Bunun anlamı:
 
 Saldırı satırlarının %92,1'inde yalnızca üç paket var: bir bağlantı denemesi, yanıtı ve reddi. Bu üç paket ortanca 84 mikrosaniye sürüyor. CICFlowMeter hızı paket sayısını süreye bölerek hesapladığı için **3 / 84 µs = 35.714 paket/sn** yazıyor. **[Ölçüm, `dataset_profile.py`]**
 
-Gerçekte saldırgan **saniyede yaklaşık 10 bağlantı** denemiş (dakikada 598–599). Yani:
+CSV'deki akışlara göre saldırgan **saniyede yaklaşık 10 bağlantı** denemiş (dakikada 598–599). Yani:
 
 - Model, "35.714 paket/sn" derken saldırının şiddetini değil, aynı bilgisayardaki sanal ağda bir yanıtın ne kadar çabuk döndüğünü ölçüyor.
-- Aynı saldırı bugün ağımıza yapılsa denetleyici saniyede yaklaşık 10 paket sayar ve model "normal" der. **Model, eğitildiği saldırıyı canlıda tanıyamaz.**
+- Bu tempodaki bir saldırı bugün ağımıza yapılsa denetleyici saniyede yaklaşık 10 paket sayar ve model "normal" der. **Model, eğitildiği satırların canlı karşılığını tanıyamaz.**
 - 16.529 eşiğinin gerçek saldırılarda işe yaraması bir rastlantı. Bu sayının ağ güvenliği açısından bir anlamı yok.
+
+**Açık kalan nokta:** CSV'deki bütün saldırı akışları 22.098 paket ediyor, yayımlanan ham saldırı kaydı ise 384 MB. Makale de hızlı gönderim seçeneğinin (`--faster`) kullanıldığını yazıyor (K1). Kayıtta CSV'ye girmemiş çok trafik olmalı **[Varsayım]**. Saldırının gerçek hızı ancak ham kayıt incelenince kesinleşir. Yukarıdaki sonuçlar bundan etkilenmiyor, çünkü model yalnızca CSV'yi gördü.
 
 ### Aynı saldırı biraz daha yavaş bir ağda kaydedilseydi
 
@@ -187,7 +189,7 @@ Bulgular kendi NumPy hesabımla çıkarıldı. Defterin karmaşıklık matrisi b
 - **Sıra önemsiz.** İlk dokuz satır karıştırıldığında kararların %99,6'sı değişmiyor.
 - **Ağır sızıntı.** Pencereler birer satır kaydırılıp sonra rastgele bölünmüş. Test pencerelerinin %90,7'sinin on satırından dokuzu bir eğitim penceresinde de var. Ölçekleyici test satırlarını da görmüş.
 - **Canlı davranışı.** Küçük paketlerde yalnızca 23.353–318.879 paket/sn arasında alarm veriyor. 128 bayt ve üstünde hiç vermiyor. Sakin bir akış saldırıya dönüşünce alarm 30.000 paket/sn'de sekizinci, 49.000'de beşinci ölçümde geliyor. 20.000'de hiç gelmiyor.
-- **Kırılgan sınır.** Küçük paketlerde 10–20.000 paket/sn aralığının tamamında olasılık 0,85–0,87. Karar sınırı 0,88. Sınır 0,03 düşük seçilseydi neredeyse her küçük paketli akış saldırı sayılacaktı.
+- **Kırılgan sınır.** Küçük paketlerde 10–20.000 paket/sn aralığının tamamında olasılık 0,85–0,87. Karar sınırı 0,88. Sınır 0,03 düşük seçilseydi neredeyse her küçük paketli akış saldırı sayılacaktı. Üstelik bu sınır, defterde **sınama kümesine bakılarak** seçilmiş.
 
 LSTM Docker kurulumunda kullanılmıyor **[Kod]**. Anlamlı bir işlevi yok.
 
@@ -216,4 +218,4 @@ Son satır mimari bir gariplik: Yapay zekâ servisi bugün model olarak değil, 
 - XGBoost dosyası **karşılaştırma tabanı ve belge** olarak saklansın, geliştirilmesine zaman harcanmasın.
 - Bütün yeni modeller bu modelle değil, **ayarlanmış eşik kuralıyla** yarışsın.
 - LSTM servisi ve üç kopya model dosyası için kaldırma kararı 3D'de verilsin.
-- README'deki başarı tablosu düzeltilsin. Önerdiğim metin [yönetici özetinde](00_YONETICI_OZETI.md#benden-karar-bekleyen-konular).
+- README'deki başarı tablosu düzeltilsin. Önerdiğim metin [yönetici özetinde](00_YONETICI_OZETI.md#senden-karar-bekleyen-konular).

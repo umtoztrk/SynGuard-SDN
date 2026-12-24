@@ -10,8 +10,8 @@ Until stage 2, other models reviewed every stage. Since stage 2.5 this is no lon
 | --- | --- | --- |
 | 1 | Protect the current version, plan | Done, accepted by the owner on 23 December 2026 |
 | 2 | Reliability and correct blocking | Done, accepted by the owner on 24 December 2026 |
-| 2.5 | Reliability, performance and a solid architecture | Done on 24 December 2026, waits for the owner |
-| 3A | AI research and training strategy | Planned |
+| 2.5 | Reliability, performance and a solid architecture | Done on 24 December 2026, [report](docs/reports/ASAMA_2_5_RAPORU.md) waits for the owner |
+| 3A | AI research and training strategy | Done on 24 December 2026, [summary](docs/research/stage-3a/00_YONETICI_OZETI.md) waits for the owner |
 | 3B | Telemetry and data set | Planned |
 | 3C | Training of new models | Planned |
 | 3D | Comparison of the models and integration | Planned |
@@ -36,7 +36,7 @@ real rule tables: in the emulator of the tests, or in the Mininet lab.
 | SG-M1 | Medium | A host that copies the MAC and IP address of another one gets the owner blocked for 60 s (O2 F5, O3 F6, G1 F-02.1) | 2 | Closed at described ports. Open at undescribed ones |
 | SG-M2 | Medium | Normal transfers above about 600 Mbit/s are blocked (O1 M2, O2 F9, O3 F11) | 2 | Closed for TCP. UDP above 50,000/s needs an entry in the policy |
 | SG-M3 | Medium | The number of rules on a switch and the size of the archives have no limit (O1 M3, O2 F16, O3 F8 and F14) | 2 | Closed |
-| SG-A1 | High | The model decides like one threshold: below 128 bytes and above 16,529 packets/s, in 400,000 of 400,000 random cases (O2 F8, O3 F12, G2 F-08) | **3A, first item** | Recorded, no training before stage 3C |
+| SG-A1 | High | The model decides like one threshold: below 128 bytes and above 16,529 packets/s, in all 195 cells of its trees (O2 F8, O3 F12, G2 F-08) | **3A, first item** | Explained in 3A: the training data have one attack. Open until 3D |
 
 New risks that were found during stage 2 and were not fully solved there. The limits are in the README.
 
@@ -131,18 +131,20 @@ The results are in the [security review](docs/security/SECURITY_REVIEW.md#stage-
 
 ## Stage 3: the model
 
-Known before it starts:
+What stage 3A has found, in Turkish in [docs/research/stage-3a](docs/research/stage-3a/00_YONETICI_OZETI.md):
 
-- **SG-A1:** The present model adds nothing to the rule "below 128 bytes and more than 16,529 packets/s". This rule is the
-  baseline of every comparison (O2 F8, O3 F12, G2 F-08).
-- The owner has found the original notebook for XGBoost and Random Forest (`SYNGUARD_XGBOOST_&_RF.ipynb`, run on Google Colab), and
-  most likely the data set: <https://data.mendeley.com/datasets/236bd4cjmk/2>. Neither has been examined yet.
-- A copy of the data (`TCP-SYNC DATASET.csv`) is on the owner's computer: 6,234 rows with 84 columns, 3,554 of them labelled DDOS and
-  2,679 Normal. The saved scaler has seen 6,233 rows, so it is most likely the data of the present models.
+- **SG-A1 is explained.** For everything that the controller can send, the present model decides exactly like the rule "below 128 bytes and more than
+  16,529 packets/s". All 195 cells of its trees were checked, not only samples. This rule is the baseline of every comparison (O2 F8, O3 F12, G2 F-08).
+- **The cause is the data.** All attacks of the data set come from one sender in one recording of six minutes. The rate in the data set is the speed of one answer
+  in that lab and not the speed of the attack. With answers that take 0.1 ms longer, the model would know 26 % of the same attacks.
+- The model was trained with the 80 % of the notebook. 85 % of the records behind the published 99.6 % were training records.
+- The data set is <https://data.mendeley.com/datasets/236bd4cjmk/2> (CC BY 4.0). The local file has the published SHA-256.
+- The LSTM has never seen a time series: its windows are ten different flows.
+- **Proposal:** first an own data set from the counters of the controller, then simple models against tuned rules. A model that is not better is not added.
 - The four features were chosen mainly because the controller could see little more. Larger data sets, other features and training
   from the beginning are possible.
 - The present model files stay unchanged. No new model is activated without the approval of the owner.
-- Data sets stay out of Git until their source and licence are known.
+- Data sets stay out of Git.
 
 ### 3A: research and strategy
 
@@ -154,6 +156,8 @@ Known before it starts:
 *Done when* the owner can decide with a written plan, and nothing has been trained.
 
 ### 3B: telemetry and data set
+
+The detailed proposal is in [11_UYGULAMA_YOL_HARITASI.md](docs/research/stage-3a/11_UYGULAMA_YOL_HARITASI.md). It starts only with the approval of the owner.
 
 - The values that 3A has chosen, measured in the controller, with their cost in the benchmark of stage 2.5.
 - Faster measurement, or samples of packets: SG-N1, SG-N2, SG-N5 and SG-H4 depend on it.
@@ -204,7 +208,7 @@ with TensorFlow, and starting all containers in the CI (G1 F-13).
 
 ## Decisions for the owner
 
-1. *Answered on 24 December:* the notebook and the likely source of the data set, see stage 3. Open: its licence, which 3A examines.
+1. *Answered on 24 December:* the notebook and the source of the data set. Stage 3A has confirmed the source and the licence (CC BY 4.0).
 2. *Decided on 23 December:* IPv6 becomes a setting, and it is not blocked by default. (stage 2)
 3. What the present role "user" becomes. The plan is "viewer", because it can only read today. (stage 4a)
 
