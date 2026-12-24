@@ -80,6 +80,8 @@ class Reporting:
     # The event itself is queued, not a copy, so the dashboard always gets its latest state.
     def _report(self, event):
         self.reports.put(event)
+        if self.telemetry:
+            self.telemetry.event(event)
 
     # Writes everything that is new to the disk at once, also while the dashboard does not answer.
     def _store_reports(self):

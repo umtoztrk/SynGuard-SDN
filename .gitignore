@@ -13,7 +13,8 @@ __pycache__/
 *.pfx
 # Generated reports. Their sources are in docs/
 output/
-# Incidents that wait for the dashboard
+# Incidents that wait for the dashboard, and recordings
 controller_data/
+datasets/
 *.db-*
 *.broken-*

@@ -1,0 +1,536 @@
+"""The telemetry: right values, the same values as the controller, never the future, and no influence on the detection."""
+import csv
+from dataclasses import replace
+import gzip
+import io
+import json
+import math
+import os
+from pathlib import Path
+import random
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(__file__))
+
+from virtual_network import ACK, POLICY, RST, SYN, TCP, UDP, Network, as_message, constant, ofp, rule_as_bytes
+
+from network_policy import load_policy, policy_from
+import switch_rules
+from telemetry import counters, feed, frames, openflow, schema, windows, worker
+from telemetry.counters import ACCEPTED, FINISHED, FLOW, Counter, Meter, Sample
+
+ROOT = Path(__file__).parent.parent
+KINDS = {(1, 1): "host", (1, 2): "host", (1, 3): "switch", (2, 1): "host", (2, 3): "switch", (3, 1): "router"}
+A, B, S, T = "10.0.0.1", "10.0.0.2", "10.0.0.9", "10.0.0.8"
+
+
+def card(address):
+    return "00:00:00:00:00:" + f"{int(address.split('.')[-1]):02x}"
+
+
+class Source:
+    """A switch that counts. rates: per kind, port and conversation (source, target, protocol): packets per second and bytes per packet."""
+    def __init__(self, switch, now=100.0):
+        self.switch, self.now, self.connection, self.born, self.total = switch, now, 1, {}, {}
+
+    def answer(self, seconds=1.0, **rates):
+        self.now += seconds
+        return self._sample(rates.get("rates", {}), seconds)
+
+    def _sample(self, rates, seconds):
+        for name, (rate, size) in rates.items():
+            self.born.setdefault(name, self.now - seconds)
+            packets, total = self.total.get(name, (0, 0))
+            self.total[name] = packets + round(rate * seconds), total + round(rate * seconds) * size
+        rows = []
+        for (kind, port, flow), (packets, size) in self.total.items():
+            key = flow and (card(flow[0]), card(flow[1]), *flow)
+            rows.append(Counter(kind, port, key, packets, size, self.now - self.born[(kind, port, flow)]))
+        return Sample(self.switch, self.connection, self.now - 0.01, self.now, rows)
+
+
+def calculate(samples, settings=schema.SETTINGS, kinds=KINDS):
+    meter, table = Meter(), windows.Windows(lambda *here: kinds.get(here, "unknown"), settings)
+    return [table.add(meter.read(sample)) for sample in samples]
+
+
+def one(rows, **wanted):
+    found = [row for row in rows if all(row[name] == value for name, value in wanted.items())]
+    assert len(found) == 1, (wanted, rows)
+    return found[0]
+
+
+class SinceLast(unittest.TestCase):
+    def test_what_a_rule_has_counted(self):
+        cases = {
+            "as usual": (((1000, 10, 5.0), (3000, 30, 6.0), False, 1), (20, 2000, 1.0)),
+            "an answer is missing": (((1000, 10, 5.0), (3000, 30, 8.0), False, 3), (20, 2000, 3.0)),
+            "nothing new": (((1000, 10, 5.0), (1000, 10, 6.0), False, 1), None),
+            "a young rule counts as a full second": (((0, 0, 0), (500, 5, 0.3), False, 1), (5, 500, 1.0)),
+            "an older one that is seen for the first time": (((0, 0, 0), (500, 5, 2.5), False, 3), (5, 500, 2.5)),
+            "the switch has set its counters to zero": (((1000, 10, 50.0), (300, 3, 0.5), False, 1), (3, 300, 1.0)),
+            "installed again without a reset": (((1000, 10, 50.0), (1500, 15, 0.5), False, 1), (5, 500, 1.0)),
+            "the same rule after a reconnect": (((1000, 10, 50.0), (3000, 30, 55.0), True, 5), (20, 2000, 5.0)),
+            "a new rule after a reconnect has counted more than the old one": (((1000, 10, 50.0), (3000, 30, 52.0), True, 5), (30, 3000, 52.0)),
+            "the same moment": (((1000, 10, 5.0), (3000, 30, 5.005), False, 0), None),
+        }
+        for name, (question, expected) in cases.items():
+            with self.subTest(name):
+                result = counters.since_last(*question)
+                self.assertEqual(result and tuple(round(value, 6) for value in result), expected)
+
+
+class Features(unittest.TestCase):
+    """One example that can be calculated by hand."""
+    def setUp(self):
+        here, there = Source(1), Source(2)
+        attack = {(FLOW, 1, (A, S, TCP)): (900, 54), (FLOW, 1, (B, S, TCP)): (100, 1000), (FLOW, 1, (A, T, UDP)): (500, 200),
+                  (FLOW, 3, (S, A, TCP)): (450, 60), ("syn", 1, None): (250, 60), ("rst", 1, None): (0, 60), (FINISHED, 1, None): (50, 60), (ACCEPTED, 1, None): (0, 60)}
+        server = {(FLOW, 3, (A, S, TCP)): (900, 54), (FLOW, 3, (B, S, TCP)): (100, 1000), (FLOW, 1, (S, A, TCP)): (450, 60), ("rst", 1, None): (300, 54), ("syn", 1, None): (0, 60)}
+        empty = {name: (0, 60) for name in attack if name[2] is None}, {name: (0, 60) for name in server if name[2] is None}
+        self.samples = [here.answer(rates=empty[0]), there.answer(rates=empty[1]), there.answer(rates=server), here.answer(rates=attack)]
+        self.rows = calculate(self.samples)
+
+    def test_all_features(self):
+        row = one(self.rows[3], target=S)
+        fast, slow = 1 - math.exp(-1 / 3), 1 - math.exp(-1 / 30)
+        expected = {
+            "switch": 1, "port": 1, "group": "tcp", "rate": 1000, "mean_size": (900 * 54 + 100 * 1000) / 1000, "small_share": 0.9, "flows": 2, "new_flows": 2,
+            "senders": 2, "answered_share": 0.45, "syn_share": 0.25, "refused_share": 0.3, "acceleration": fast / slow, "excess": 1000, "pulse_share": 0.1,
+            "target_share": 1000 / 1500, "targets": 2, "sender_entropy": -(0.9 * math.log2(0.9) + 0.1 * math.log2(0.1)), "completed_share": 0.2, "unmeasured_share": 0,
+            "port_kind": "host", "interval": 1, "delay": 0.01, "history": 1, "is_warm": False, "back_rate": 450, "port_tcp_rate": 1000, "syn_rate": 250, "own_rst_rate": 0}
+        for name, value in expected.items():
+            with self.subTest(name):
+                self.assertAlmostEqual(row[name], value, 9) if isinstance(value, float) else self.assertEqual(row[name], value)
+        self.assertEqual({*expected, "target", "received"}, {column.name for column in schema.WINDOW_COLUMNS})
+
+    def test_another_protocol_of_the_same_port(self):
+        row = one(self.rows[3], target=T)
+        self.assertEqual((row["group"], row["rate"], row["syn_share"], row["refused_share"], row["answered_share"]), ("udp", 500, 0, 0, 0))
+        self.assertTrue(math.isnan(row["completed_share"]))
+
+    def test_the_answers_have_a_window_at_the_port_of_the_server_only(self):
+        self.assertEqual([(row["switch"], row["port"], row["target"]) for row in self.rows[2]], [(2, 1, A)])
+        self.assertEqual({row["port"] for row in self.rows[3]}, {1})
+
+    def test_the_first_answer_of_a_switch_gives_no_rows(self):
+        self.assertEqual(self.rows[:2], [[], []])
+
+    def test_every_value_is_in_its_range(self):
+        for rows in self.rows:
+            for row in rows:
+                for feature in schema.FEATURES:
+                    if not math.isnan(row[feature.name]):
+                        self.assertTrue(feature.minimum <= row[feature.name] <= feature.maximum, (feature.name, row[feature.name]))
+
+
+class Missing(unittest.TestCase):
+    def rates(self, protocol=TCP, rate=100, **more):
+        return {(FLOW, 1, (A, S, protocol)): (rate, 60)} | {(kind, 1, None): (value, 60) for kind, value in more.items()}
+
+    def last(self, samples, **settings):
+        return calculate(samples, replace(schema.SETTINGS, **settings))[-1][0]
+
+    def test_a_switch_that_cannot_count_flags(self):
+        for protocol, unknown in ((TCP, True), (UDP, False)):
+            source = Source(1)
+            row = self.last([source.answer(rates=self.rates(protocol)) for _ in range(2)])
+            self.assertEqual(math.isnan(row["syn_share"]), unknown)
+            self.assertEqual(row["syn_share"] == 0, not unknown)
+
+    def test_refusals_that_nobody_has_counted_lately(self):
+        here, there = Source(1), Source(2)
+        server = {(FLOW, 1, (S, A, TCP)): (10, 60), (FLOW, 3, (A, S, TCP)): (100, 60), ("rst", 1, None): (50, 60)}
+        samples = [here.answer(rates={}), there.answer(rates={("rst", 1, None): (0, 60)}), there.answer(rates=server), here.answer(rates=self.rates())]
+        self.assertEqual(self.last(samples)["refused_share"], 0.5)
+        for _ in range(4):  # The other switch does not answer any more
+            samples.append(here.answer(rates=self.rates()))
+        self.assertTrue(math.isnan(self.last(samples)["refused_share"]))
+
+    def test_a_target_that_has_never_sent_anything_has_refused_nothing(self):
+        source = Source(1)
+        self.assertEqual(self.last([source.answer(rates=self.rates()) for _ in range(2)])["refused_share"], 0)
+
+    def test_a_switch_that_counts_nothing(self):
+        calculator = worker.Calculator()
+        calculator.start({"policy": {}})
+        self.assertEqual(calculator.rows_of(Sample(1, 1, 1.0, 1.0, [], False)), [])
+
+    def test_two_answers_are_missing(self):
+        source = Source(1)
+        source.answer(rates={})
+        samples = [source.answer(rates={}), source.answer(3.0, rates=self.rates(rate=100))]
+        row = self.last(samples)
+        self.assertEqual((row["interval"], round(row["rate"], 6), round(row["new_flows"], 6)), (3, 100, round(1 / 3, 6)))
+        self.assertAlmostEqual(row["pulse_share"], 0.3)
+        self.assertAlmostEqual(row["excess"], 300)
+
+    def test_new_counters_never_look_like_a_flood(self):
+        source = Source(1)
+        samples = [source.answer(rates=self.rates(rate=1000)) for _ in range(5)]
+        for name in list(source.total):  # The switch has started again
+            source.total[name], source.born[name] = (0, 0), source.now
+        source.connection += 1
+        samples += [source.answer(rates=self.rates(rate=1000)) for _ in range(3)]
+        for rows in calculate(samples)[1:]:
+            self.assertAlmostEqual(rows[0]["rate"], 1000)
+
+    def test_old_rules_after_a_start_say_nothing_about_now(self):
+        source = Source(1)
+        for _ in range(100):
+            source.answer(rates=self.rates(rate=5000))
+        rows = calculate([source.answer(rates=self.rates(rate=10)), source.answer(rates=self.rates(rate=10))])
+        self.assertEqual(rows[0], [])
+        self.assertEqual((round(rows[1][0]["rate"], 6), rows[1][0]["new_flows"], round(rows[1][0]["excess"], 6)), (10, 0, 10))
+
+
+class OverTime(unittest.TestCase):
+    def history(self, rates, seconds=1.0, settings=schema.SETTINGS):
+        history = windows.History(0.0)
+        for n, rate in enumerate(rates):
+            if rate:
+                history.silent(n * seconds, settings)
+                history.add((n + 1) * seconds, rate, settings)
+        return history
+
+    def test_seconds_without_packets_count(self):
+        """Adding them up when the next packet arrives gives the same as looking at each of them."""
+        settings, gap = schema.SETTINGS, 37
+        at_once, step_by_step = self.history([500] * 40), self.history([500] * 40)
+        at_once.silent(40.0 + gap, settings)
+        for second in range(gap):
+            step_by_step.silent(41.0 + second, settings)
+        for name in ("fast", "slow", "usual", "excess", "until"):
+            self.assertAlmostEqual(getattr(at_once, name), getattr(step_by_step, name), 6)
+
+    def test_a_steady_stream_is_no_pulse_and_not_faster_than_usual(self):
+        history = self.history([500] * 600)
+        self.assertEqual(history.pulse_share(schema.SETTINGS), 1)
+        self.assertAlmostEqual(history.acceleration(), 1, 3)
+        self.assertEqual(history.excess, 0)
+
+    def test_pulses(self):
+        history = self.history(([20000] + [0] * 4) * 20 + [20000])
+        self.assertAlmostEqual(history.pulse_share(schema.SETTINGS), 0.2)
+        self.assertGreater(history.excess, 0)
+
+    def test_a_start_looks_the_same_at_every_rate(self):
+        self.assertAlmostEqual(self.history([10]).acceleration(), self.history([50000]).acceleration())
+        self.assertLess(self.history([10]).acceleration(), 10)
+
+    def test_the_future_changes_nothing(self):
+        rng, sources = random.Random(5), [Source(1), Source(2), Source(3)]
+        samples = []
+        for _ in range(120):
+            source = rng.choice(sources)
+            source.now = max(source.now, samples[-1].received if samples else 0)
+            rates = {(FLOW, rng.choice((1, 2, 3)), (f"10.0.0.{rng.randrange(1, 9)}", f"10.0.0.{rng.randrange(1, 9)}", rng.choice((6, 17, 1)))): (rng.randrange(1, 9000), rng.randrange(54, 1500)) for _ in range(6)}
+            samples.append(source.answer(rng.choice((0.5, 1.0, 1.02, 3.0)), rates=rates | {(kind, port, None): (rng.randrange(500), 60) for kind in ("syn", "rst") for port in (1, 2)}))
+        complete = calculate(samples)
+        for length in (10, 50, 119):
+            self.assertEqual(repr(calculate(samples[:length])), repr(complete[:length]))
+
+    def test_the_memory_has_a_limit(self):
+        settings, source = replace(schema.SETTINGS, most_windows=50), Source(3)
+        meter, table = Meter(), windows.Windows(lambda *here: "router", settings)
+        for n in range(20):
+            table.add(meter.read(source.answer(rates={(FLOW, 1, (f"10.1.{n}.{m}", f"10.2.{n}.{m}", UDP)): (5, 60) for m in range(1, 20)})))
+        self.assertLessEqual(len(table.histories), 50)
+        self.assertLessEqual(len(table.homes), 50)
+        source.now += settings.forget_seconds + 1
+        table.add(meter.read(source.answer(rates={})))
+        self.assertEqual(len(table.histories), 0)
+
+
+class Schema(unittest.TestCase):
+    # A new definition needs a new version. Then put its fingerprint here.
+    KNOWN = {"1.0.0": "141883313c5bb5ae"}
+
+    def test_a_definition_does_not_change_without_a_new_version(self):
+        self.assertEqual(schema.fingerprint(), self.KNOWN[schema.FEATURE_VERSION])
+
+    def test_a_model_gets_nothing_that_describes_the_lab(self):
+        self.assertEqual(len(schema.S1), 12)
+        roles = {column.name: column.role for column in (*schema.WINDOW_COLUMNS, *schema.LABEL_COLUMNS)}
+        self.assertEqual({name for name, role in roles.items() if role == schema.INPUT}, set(schema.S1))
+        for name in ("switch", "port", "target", "received", "session", "offset", "attack", "attack_share", "port_kind", "interval", "delay"):
+            self.assertNotIn(roles[name], (schema.INPUT, schema.CANDIDATE))
+
+    def test_the_input_of_a_model_has_a_fixed_order(self):
+        row = {feature.name: float(n) for n, feature in enumerate(schema.FEATURES)}
+        self.assertEqual(schema.model_input(row)[:3], [math.log1p(0), 1.0, 2.0])
+        self.assertEqual(len(schema.model_input(row, schema.S1 + schema.S2)), len(schema.FEATURES))
+
+    def test_the_dictionary_names_every_column(self):
+        text = schema.markdown()
+        for column in (*schema.WINDOW_COLUMNS, *schema.LABEL_COLUMNS):
+            self.assertIn(f"`{column.name}`", text)
+
+
+class Recordings(unittest.TestCase):
+    ANSWER = frames.Answer(7, 2, 1.25, 2.5, [b"first", b"", b"third"])
+
+    def test_what_is_written_can_be_read(self):
+        stream = io.BytesIO(frames.pack_json(frames.START, {"a": 1}) + frames.pack_answer(frames.COUNTERS, self.ANSWER))
+        self.assertEqual([frames.unpack(*frame) for frame in frames.read(stream)], [{"a": 1}, self.ANSWER])
+
+    def test_a_recording_without_an_end(self):
+        with tempfile.TemporaryDirectory() as folder:
+            data = frames.pack_answer(frames.COUNTERS, self.ANSWER) * 50
+            for cut, whole in ((data[:-3], 49), (data, 50)):
+                self.assertEqual(sum(1 for _ in frames.read(io.BytesIO(cut))), whole)
+            path = Path(folder) / "r.gz"
+            path.write_bytes(gzip.compress(data)[:-12])
+            self.assertLessEqual(sum(1 for _ in frames.read_file(path)), 50)
+
+    def test_something_else_is_refused(self):
+        with self.assertRaises(ValueError):
+            list(frames.read(io.BytesIO(b"\xff" * 50)))
+        with self.assertRaises(ValueError):
+            openflow.body(b"\x04\x13\x00\x20" + bytes(28), ofp.OFPMP_PORT_STATS)
+
+    def test_the_counters_of_ports(self):
+        data = ofp and as_message(ofp.OFPMP_PORT_STATS, b"".join(openflow.PORT.pack(port, *range(10, 22), 5, 6) for port in (1, 2)))
+        ports = openflow.ports(data)
+        self.assertEqual([port["port"] for port in ports], [1, 2])
+        self.assertEqual((ports[0]["rx_packets"], ports[0]["tx_packets"], ports[0]["duration_nsec"]), (10, 11, 6))
+
+    def test_the_policy_is_part_of_a_recording(self):
+        policy = load_policy(POLICY)
+        self.assertEqual(policy_from(json.loads(json.dumps(policy.content)), policy.source), policy)
+
+    def test_the_extra_counters_take_no_packet_from_those_of_the_detection(self):
+        old, new = (switch_rules.SYN, switch_rules.RST), (switch_rules.SYN_ACK, switch_rules.FIN)
+        for flags in range(256):
+            fits = [[flags & mask == value for value, mask in values] for values in (old, new)]
+            if any(fits[1]):
+                self.assertEqual(sum(fits[0]) + sum(fits[1]), 1, flags)
+
+    def test_a_full_disk_ends_the_recording_and_nothing_else(self):
+        start, answer = frames.pack_json(frames.START, {"policy": {}}), frames.pack_answer(frames.COUNTERS, frames.Answer(1, 1, 0.0, 0.0, []))
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(worker.shutil, "disk_usage", return_value=mock.Mock(free=1000)), mock.patch("sys.stderr"):
+            result = worker.work(io.BytesIO(start + answer * 5), Path(folder), True, True)
+            self.assertEqual(result["frames"], 6)
+            self.assertIn("full", result["stopped"])
+            self.assertEqual(list(frames.read_file(Path(folder) / "recording.gz")), [])
+
+    def test_a_broken_answer_does_not_end_the_recording(self):
+        start = frames.pack_json(frames.START, {"policy": {}})
+        broken, right = (frames.pack_answer(frames.COUNTERS, frames.Answer(1, 1, 0.0, 0.0, [message])) for message in (b"nonsense!", as_message(ofp.OFPMP_FLOW, b"")))
+        with tempfile.TemporaryDirectory() as folder, mock.patch("sys.stderr"):
+            result = worker.work(io.BytesIO(start + broken + right), Path(folder), True, True)
+        self.assertEqual((result["errors"], result["answers"], result["frames"]), (1, 2, 3))
+
+
+class TestFeed(feed.Feed):
+    """Keeps the frames instead of starting a program."""
+    __test__ = False
+
+    def __init__(self, controller, parts=("counters", "record", "features")):
+        super().__init__(set(parts) & {"counters"}, None, {}, lambda text: None)
+        self.frames, self.is_working = [], True
+        self._put(frames.pack_json(frames.START, {"policy": controller.policy.content, "policy_name": controller.policy.source}))
+
+    def _put(self, frame):
+        self.frames.append(frame)
+
+
+class InTheController(unittest.TestCase):
+    """The real controller in the virtual network."""
+    def scenario(self, is_recorded, **settings):
+        network = Network(self, settles=False, **settings)
+        if is_recorded:
+            network.controller.telemetry = TestFeed(network.controller)
+        for switch in network.switches.values():  # Once more, because the switches were connected before it was there
+            network.connect(switch)
+        network.settle()
+        network.seen, measure = [], network.controller._measure
+        network.sent = 0
+
+        def _measure(datapath, stats, received, requested=float("inf")):
+            flows = measure(datapath, stats, received, requested)
+            network.seen.append((datapath.id, received, [(flow.key, flow.port, flow.rate, flow.size, flow.is_history) for flow in flows],
+                                 {port: network.controller.flags.get((datapath.id, port)) for port in (1, 2)}))
+            return flows
+        network.controller._measure = _measure
+        network.meet()
+        h = network.hosts
+        normal = [constant(h[1], 2, 200, size=900), constant(h[2], 1, 90, size=60), constant(h[5], 2, 40, protocol=UDP, size=200), constant(h[3], 2, 15, flags=SYN)]
+        network.run(4, *normal)
+        network.run(3, *normal, constant(h[4], 2, 30000, flags=SYN))
+        network.disconnect(network.switches[3])
+        network.run(2, *normal)
+        network.connect(network.switches[3])
+        network.run(3, *normal)
+        network.switches[4].exact.clear()  # This one has lost its rules, not only the connection
+        network.disconnect(network.switches[4])
+        network.connect(network.switches[4])
+        network.late = 1.5
+        network.run(6, *normal, constant(h[7], 2, 8000, protocol=UDP, size=100), constant(h[8], 2, 3000, flags=RST))
+        network.late = 0
+        network.run(3, *normal)
+        return network
+
+    def rows(self, stream, is_text=True):
+        with tempfile.TemporaryDirectory() as folder:
+            result = worker.work(io.BytesIO(stream), Path(folder), True, True)
+            with gzip.open(Path(folder) / "features.csv.gz", "rt", encoding="utf-8") as file:
+                live = list(csv.DictReader(file))
+            return result, live, list(frames.read_file(Path(folder) / "recording.gz"))
+
+    def test_the_values_are_those_of_the_controller(self):
+        """The rates that decide about blocks, and the rates that the features are made of, for each answer of each switch."""
+        network = self.scenario(True)
+        meter, seen, compared = Meter(), iter(network.seen), 0
+        for kind, data in frames.read(io.BytesIO(b"".join(network.controller.telemetry.frames))):
+            if kind != frames.COUNTERS:
+                continue
+            answer = frames.unpack(kind, data)
+            measured = meter.read(Sample(answer.switch, answer.connection, answer.requested, answer.received, *openflow.counters(openflow.rules(answer.messages))))
+            switch, received, flows, flags = next(seen)
+            self.assertEqual((measured.switch, measured.received), (switch, received))
+            self.assertEqual([(flow.key, flow.port, flow.rate, flow.size, flow.is_history) for flow in measured.flows], flows)
+            for port, note in flags.items():
+                if note and note[2] == received:
+                    self.assertEqual((measured.flags.get(("syn", port), 0), measured.flags.get(("rst", port), 0)), note[:2])
+            compared += len(flows)
+        self.assertIsNone(next(seen, None))
+        self.assertGreater(compared, 200)
+
+    def test_a_recording_gives_the_same_features_as_the_live_calculation(self):
+        network = self.scenario(True)
+        result, live, recorded = self.rows(b"".join(network.controller.telemetry.frames))
+        self.assertEqual((result["errors"], result["lost_frames"]), (0, 0))
+        calculator, later = worker.Calculator(), []
+        for kind, content in recorded:
+            if kind == frames.START:
+                calculator.start(content)
+            elif kind == frames.COUNTERS:
+                later += calculator.rows(content)
+        names = [column.name for column in schema.WINDOW_COLUMNS]
+        self.assertEqual([[row[name] for name in names] for row in live], [[str(row[name]) for name in names] for row in later])
+        self.assertGreater(len(later), 50)
+        flood = [row for row in later if row["port"] == 2 and row["switch"] == 4 and row["syn_rate"] > 10000]
+        self.assertTrue(flood)
+        self.assertTrue(all(row["syn_share"] > 0.9 and row["small_share"] == 1 for row in flood))
+        self.assertTrue(any(kind == frames.PORTS and openflow.ports(content.messages[0])[0]["rx_packets"] for kind, content in recorded))
+        self.assertTrue(any(kind == frames.EVENT and content["kind"] == "flood" for kind, content in recorded))
+
+    def test_the_decisions_are_the_same_with_and_without_it(self):
+        for mitigation in ("block", "monitor"):
+            results = []
+            for is_recorded in (False, True):
+                network = self.scenario(is_recorded, MITIGATION=mitigation)
+                telemetry, rest = switch_rules.TELEMETRY_COOKIE, (switch_rules.COUNT, 0)
+                # The rule for the rest of the counting table does not see what the extra ones have counted. Nobody reads its counter.
+                rules = {number: sorted((str(rule.match), rule.message.table_id, rule.message.priority, (rule.message.table_id, rule.message.priority) != rest and rule.packets)
+                                        for rule in switch.all_rules() if rule.message.cookie != telemetry) for number, switch in network.switches.items()}
+                results.append((network.found("kind", "src_mac", "src_ip", "dst_ip", "block", "reason", "packets_per_second", "dropped_packets"), rules, network.blocked(),
+                                {number: dict(host.received) for number, host in network.hosts.items()}))
+                extra = sum(rule.message.cookie == telemetry for switch in network.switches.values() for rule in switch.all_rules())
+                self.assertEqual(extra, 16 if is_recorded else 0)  # Two at each of the eight ports with a host
+            self.assertEqual(*results)
+
+    def test_the_extra_counters_disappear_when_nobody_wants_them(self):
+        network = self.scenario(True)
+        network.restart_controller()
+        self.assertFalse([rule for switch in network.switches.values() for rule in switch.all_rules() if rule.message.cookie == switch_rules.TELEMETRY_COOKIE])
+
+
+class Independence(unittest.TestCase):
+    """Whatever happens to the telemetry, nobody waits for it."""
+    def answer(self, a_feed, size=1000):
+        a_feed.counters(mock.Mock(id=1), [bytes(size)], 0.0, 0.0)
+
+    def test_it_is_off_by_default(self):
+        self.assertIsNone(Network(self).controller.telemetry)
+        self.assertEqual(feed.read_parts(None), set())
+        self.assertEqual(feed.read_parts("record, features"), {"record", "features"})
+        with self.assertRaises(ValueError):
+            feed.read_parts("record,feature")
+
+    def test_the_controller_starts_without_it_if_the_folder_cannot_be_used(self):
+        with tempfile.NamedTemporaryFile() as file:
+            self.assertIsNone(Network(self, TELEMETRY="record", TELEMETRY_FOLDER=str(Path(file.name) / "inside")).controller.telemetry)
+
+    def test_a_worker_that_does_not_read(self):
+        gate, said = threading.Event(), []
+
+        class Pipe(io.BytesIO):
+            def write(self, data):
+                gate.wait(20)
+                return super().write(data)
+
+            def close(self):
+                self.result = self.getvalue()
+                super().close()
+        pipe = Pipe()
+        with mock.patch.object(feed.subprocess, "Popen", return_value=mock.Mock(stdin=pipe)), mock.patch.object(feed, "MOST_WAITING_BYTES", 5000), \
+                tempfile.TemporaryDirectory() as folder:
+            a_feed = feed.Feed({"record"}, folder, {}, said.append)
+            begin = time.perf_counter()
+            for _ in range(200):
+                self.answer(a_feed)
+            self.assertLess(time.perf_counter() - begin, 2)
+            self.assertGreater(a_feed.lost_ever, 100)
+            self.assertLessEqual(a_feed.waiting_bytes, 5000)
+            gate.set()
+            deadline = time.monotonic() + 10
+            while a_feed.waiting and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.answer(a_feed)
+            a_feed.close()
+        content = [(kind, frames.unpack(kind, data)) for kind, data in frames.read(io.BytesIO(pipe.result))]
+        self.assertEqual(sum(note["frames"] for kind, note in content if kind == frames.LOST), a_feed.lost_ever)
+        self.assertEqual(sum(kind == frames.COUNTERS for kind, _ in content), 201 - a_feed.lost_ever)
+        self.assertEqual(said, [])
+
+    def test_a_worker_that_is_gone(self):
+        said = []
+        with mock.patch.object(feed.subprocess, "Popen", return_value=mock.Mock(stdin=mock.MagicMock(**{"__enter__.return_value.write.side_effect": BrokenPipeError}))), \
+                tempfile.TemporaryDirectory() as folder:
+            a_feed = feed.Feed({"record"}, folder, {}, said.append)
+            a_feed.thread.join(10)
+            self.answer(a_feed)  # Nothing happens
+            self.assertFalse(a_feed.waiting)
+        self.assertEqual(len(said), 1)
+        self.assertIn("not affected", said[0])
+
+    def test_an_error_in_it_is_not_one_of_the_detection(self):
+        said = []
+        with mock.patch.object(feed.subprocess, "Popen", return_value=mock.Mock(stdin=mock.MagicMock())), tempfile.TemporaryDirectory() as folder:
+            a_feed = feed.Feed({"record"}, folder, {}, said.append)
+            a_feed.counters(mock.Mock(id="not a number"), [b""], 0.0, 0.0)
+            self.assertFalse(a_feed.is_working)
+            a_feed.close()
+        self.assertEqual(len(said), 1)
+
+    def test_the_real_worker(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a_feed = feed.Feed({"record", "features"}, folder, {"policy": {}}, self.fail)
+            rule = mock.Mock(table_id=3, priority=10, cookie=switch_rules.FORWARD_COOKIE, packet_count=0, byte_count=0, duration_sec=0, duration_nsec=0, match={
+                "in_port": 1, "eth_type": 0x0800, "eth_src": card(A), "eth_dst": card(S), "ipv4_src": A, "ipv4_dst": S, "ip_proto": UDP})
+            switch = mock.Mock(id=1)
+            for second in range(1, 4):
+                rule.packet_count, rule.byte_count, rule.duration_sec = 100 * second, 6000 * second, second
+                a_feed.counters(switch, [as_message(ofp.OFPMP_FLOW, rule_as_bytes(rule))], 50.0 + second, 50.1 + second)
+            a_feed.close(60)
+            result = json.loads((Path(folder) / "worker.json").read_text(encoding="utf-8"))
+            self.assertEqual((result["frames"], result["answers"], result["rows"], result["errors"]), (4, 3, 2, 0))
+            with gzip.open(Path(folder) / "features.csv.gz", "rt", encoding="utf-8") as file:
+                self.assertEqual([(row["rate"], row["mean_size"]) for row in csv.DictReader(file)], [("100.0", "60.0")] * 2)
+
+    def test_the_library_does_not_need_the_controller(self):
+        """Whoever has the counters of a data set can calculate features without OS-Ken."""
+        code = "import sys; from telemetry import counters, frames, schema, windows, worker; print('os_ken' in sys.modules)"
+        self.assertEqual(subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip(), "False")
+
+
+if __name__ == "__main__":
+    unittest.main()

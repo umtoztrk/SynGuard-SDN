@@ -113,6 +113,7 @@ class Policy:
     services: list = field(default_factory=list)
     max_rules: int = 10000                         # Forwarding rules per switch
     source: str = None                             # The name of the file, for the dashboard
+    content: dict = None                           # What is written in the file, for recordings
 
     @property
     def knows_ports(self):
@@ -144,6 +145,11 @@ def load_policy(path):
         data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
         raise PolicyError(f"The network policy {path} cannot be read: {e}") from e
+    return policy_from(data, Path(path).name)
+
+
+def policy_from(data, source=None):
+    """data: the content of a policy file."""
     known_keys(data, ("switches", "other_ports", "services", "max_rules_per_switch"), "The network policy")
     ports = {}
     for switch, its_ports in known_keys(data.get("switches", {}), data.get("switches", {}), "switches").items():
@@ -164,4 +170,4 @@ def load_policy(path):
         other_ports=read_port(data.get("other_ports", "unknown"), "other_ports"),
         services=[read_service(value, f"service {n + 1}") for n, value in enumerate(services)],
         max_rules=number(data.get("max_rules_per_switch", 10000), "max_rules_per_switch", 100, 10 ** 6),
-        source=Path(path).name)
+        source=source, content=data)

@@ -19,7 +19,7 @@ case "$SCENARIO" in monitor) MODE="${MITIGATION:-monitor}";; *) MODE="${MITIGATI
 ROOT="$(git rev-parse --show-toplevel)"
 SRC="$(mktemp -d)"; command -v cygpath >/dev/null && SRC="$(cygpath -m "$SRC")"
 # Older versions are a single file
-mapfile -t FILES < <(git -C "$ROOT" ls-tree -r --name-only "$REF" | grep -E '^([a-z_]+\.py|policies/.*\.json)$' | grep -vE '^(api_server|custom_topo|mininet_run)')
+mapfile -t FILES < <(git -C "$ROOT" ls-tree -r --name-only "$REF" | grep -E '^((telemetry/)?[a-z_]+\.py|policies/.*\.json)$' | grep -vE '^(api_server|custom_topo|mininet_run)')
 git -C "$ROOT" archive "$REF" "${FILES[@]}" | tar -x -C "$SRC"
 AUTH=()
 if git -C "$ROOT" cat-file -e "$REF:control_channel.py" 2>/dev/null; then

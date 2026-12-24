@@ -16,6 +16,7 @@ from limits import (
     RULE_MARGIN_SECONDS, say)
 import switch_rules
 from switch_rules import COUNT_COOKIE, FORWARD_PRIORITY, IPV4, IPV6, SLOW_PRIORITY, WIDE_PRIORITY
+from telemetry import counters
 
 
 @dataclass
@@ -103,27 +104,6 @@ class Seen:
 
 class Detection(DescribedPorts, UnknownPorts):
     """The part of the controller that measures. It uses the attributes of DDoSDetectionController."""
-    # Compares one rule with its last counters. Returns the present ones, and packets, bytes and seconds since then, or None if
-    # there is nothing new.
-    @staticmethod
-    def _since_last(before, stat, has_reconnected, passed):
-        # The age of the rule, measured by the switch together with the counters. Our own clock
-        # would be wrong when replies have to wait in the queue during an attack.
-        now = stat.byte_count, stat.packet_count, stat.duration_sec + stat.duration_nsec / 1e9
-        curr_bytes, curr_pkts, curr_time = now  # Kept for quiet flows too: otherwise the first second of an attack is averaged over the silence before
-        prev_bytes, prev_pkts, prev_time = before
-        # After a reconnect the switch may have new rules with new counters. It is the same
-        # rule only if its age has grown by the time that has really passed.
-        is_new = has_reconnected and abs(curr_time - prev_time - passed) > 1
-        if curr_pkts < prev_pkts or curr_bytes < prev_bytes or is_new:
-            prev_bytes, prev_pkts, prev_time = 0, 0, 0  # The rule is new, its counters restarted
-        if prev_time == 0 or curr_time < prev_time:
-            # First measurement, or the rule was installed again: that restarts the age but not
-            # the counters. Count a rule younger than 1 second as a full second.
-            prev_time = min(0, curr_time - 1)
-        delta = curr_pkts - prev_pkts, curr_bytes - prev_bytes, curr_time - prev_time
-        return now, delta if delta[0] > 0 and delta[2] > 0.01 else None
-
     # Compares the counters with those of the last answer. Returns the flows that have sent packets since.
     # requested: when the switch was asked. Rules that were sent later are missing in the answer.
     def _measure(self, datapath, stats, received, requested=float("inf")):
@@ -140,8 +120,9 @@ class Detection(DescribedPorts, UnknownPorts):
         flags, exact, complete, ipv6 = defaultdict(dict), defaultdict(dict), set(), []
 
         def since_last(name, stat):
-            current[name], delta = self._since_last(previous.get(name, (0, 0, 0)), stat, old_connection is not datapath, received - old_received)
-            return delta
+            # Kept for quiet flows too: otherwise the first second of an attack is averaged over the silence before
+            current[name] = now = stat.byte_count, stat.packet_count, stat.duration_sec + stat.duration_nsec / 1e9
+            return counters.since_last(previous.get(name, counters.NOTHING), now, old_connection is not datapath, received - old_received)
 
         # In the first answer since the start of the controller, an old rule may have counted a flood of yesterday
         def is_history(stat):

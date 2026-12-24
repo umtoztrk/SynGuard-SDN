@@ -40,6 +40,7 @@ COUNT_COOKIE = 0x5D2
 KNOWN_COOKIE = 0x5D3
 FORWARD_COOKIE = 0x5D4
 WATCH_COOKIE = 0x5D6                # Forwarding rules of the monitor mode
+TELEMETRY_COOKIE = 0x5D7            # Counters that only a recording needs, see telemetry/feed.py
 BLOCK_COOKIE = 0x5D5 << 32          # The lower half is the number of the block
 CLASS_MASK, EXACT = 0xFFFFFFFF00000000, 0xFFFFFFFFFFFFFFFF
 
@@ -54,6 +55,7 @@ EVERYONE = "ff:ff:ff:ff:ff:ff"
 ALL_MULTICAST = ("01:00:5e:00:00:00", "ff:ff:ff:80:00:00")  # Address and mask: all targets of IPv4 multicast
 ALL_GROUPS = ("01:00:00:00:00:00", "01:00:00:00:00:00")
 SYN, RST = (0x02, 0x12), (0x04, 0x04)  # TCP flags and mask: SYN without ACK, and RST
+SYN_ACK, FIN = (0x12, 0x16), (0x01, 0x07)  # Only without the flags of the two above, so a packet never fits twice
 
 
 def add(datapath, table, priority, match, instructions, cookie, **options):
@@ -115,6 +117,7 @@ def clean(datapath, monitor_only):
     """Deletes what an older version or the other mode has left behind. The permanent rules must be installed
     already, so that no packet is lost meanwhile. Other rules of this mode stay, so that a restarted controller
     does not interrupt anybody."""
+    delete(datapath, TELEMETRY_COOKIE, table=COUNT)
     delete(datapath, FORWARD_COOKIE, table=SECURITY)  # Older versions had only one table
     delete(datapath, 0, table=SECURITY)
     if monitor_only:
@@ -158,6 +161,12 @@ def counters(datapath, port, ipv6):
         return add(datapath, COUNT, 1, {"in_port": port, **match}, [go_to(datapath, FORWARD)], COUNT_COOKIE, flags=ofp.OFPFF_RESET_COUNTS)
     return ([count({"eth_type": IPV4, "ip_proto": 6, "tcp_flags": value}) for value in (SYN, RST)],
             [count({"eth_type": IPV6})] if ipv6 else [])
+
+
+def telemetry_counters(datapath, port):
+    """Counts how many TCP connections a port accepts and finishes. The detection does not use this."""
+    return [add(datapath, COUNT, 1, {"in_port": port, "eth_type": IPV4, "ip_proto": 6, "tcp_flags": value}, [go_to(datapath, FORWARD)],
+                TELEMETRY_COOKIE, flags=ofp.OFPFF_RESET_COUNTS) for value in (SYN_ACK, FIN)]
 
 
 def exact_counters(datapath, port, src_ip, dst_ip):

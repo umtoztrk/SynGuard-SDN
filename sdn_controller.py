@@ -36,6 +36,7 @@ from switch_rules import (
     ARP, CARD_PRIORITY, COUNT, FORGED_PRIORITY, FORWARD, FORWARD_COOKIE, FORWARD_PRIORITY, IPV4, IPV6,
     IPV6_PRIORITY, KNOWN_COOKIE, KNOWN_PRIORITY, LIMIT_COOKIE, LIMIT_PRIORITY, LIMITS, OWN_CARD_PRIORITY, SECURITY,
     SETUP_COOKIE, TO_CONTROLLER, WATCH_COOKIE, WIDE_PRIORITY)
+from telemetry.feed import Feed, read_parts
 
 VLAN_TAGS = (0x8100, 0x88A8)
 
@@ -222,12 +223,27 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.retry_seconds = 0
         self.uncounted = set()  # Switches that cannot count packets.
         self.report_session = self._ai_session(key)
+        self.telemetry = self._start_telemetry(os.environ)  # None, unless somebody records a data set
 
         # Starts the background threads to collect and evaluate intelligence upon controller startup.
         self.monitor_thread = hub.spawn(self._forever, self._monitor)
         self.evaluation_thread = hub.spawn(self._forever, self._evaluate_next)
         self.store_thread = hub.spawn(self._forever, self._store_reports)
         self.report_thread = hub.spawn(self._forever, self._send_reports)
+
+    def _start_telemetry(self, env):
+        parts = read_parts(env.get("TELEMETRY"))
+        if not parts:
+            return None
+        try:
+            feed = Feed(parts, env.get("TELEMETRY_FOLDER"), {
+                "policy": self.policy.content, "policy_name": self.policy.source, "ipv6": self.ipv6,
+                "mitigation": "monitor" if self.monitor_only else "block"}, say)
+        except OSError as e:  # A recording is never a reason to leave the network without its protection
+            say(f"[!] No telemetry: {e}")
+            return None
+        print(f"[Telemetry] {', '.join(sorted(parts))}")
+        return feed
 
     @staticmethod
     def _ai_session(key):
@@ -293,6 +309,8 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             return
         flags, ipv6 = switch_rules.counters(datapath, port, self.monitor_only or self.ipv6 != "drop")
         self._send_optional(datapath, flags, "TCP flags")
+        if self.telemetry and self.telemetry.asks_for_more:
+            self._send_optional(datapath, switch_rules.telemetry_counters(datapath, port), "counters of the telemetry")
         for rule in ipv6:
             datapath.send_msg(rule)
         if self.ipv6 == "limit" and not self.monitor_only:
@@ -963,6 +981,13 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         datapath.send_msg(request)
         if any(block.meter and block.dpid == datapath.id for block in list(self.rules.values())):
             datapath.send_msg(datapath.ofproto_parser.OFPMeterStatsRequest(datapath, 0, datapath.ofproto.OFPM_ALL))
+        if self.telemetry and self.telemetry.asks_for_more:
+            datapath.send_msg(datapath.ofproto_parser.OFPPortStatsRequest(datapath, 0, datapath.ofproto.OFPP_ANY))
+
+    @set_ev_cls(ofp_event.EventOFPPortStatsReply, MAIN_DISPATCHER)
+    def _port_stats_reply_handler(self, ev):
+        if self.telemetry and self.datapaths.get(ev.msg.datapath.id) is ev.msg.datapath:
+            self.telemetry.ports(ev.msg.datapath, ev.msg.buf, time.monotonic())
 
     # ==========================================
     # 6. AI COMMUNICATION AND FEATURE EXTRACTION
@@ -976,7 +1001,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             parts = self.answers.get(msg.datapath.id, {}).get(msg.xid)
             if parts is None:
                 return  # The rest of an answer that was given up
-            parts.append(msg.body)
+            parts.append((msg.body, msg.buf if self.telemetry else None))
             # A switch with many rules splits its answer into several messages
             if msg.flags & msg.datapath.ofproto.OFPMPF_REPLY_MORE:
                 self.stats_requested[msg.datapath.id] = time.monotonic()  # The next part has its own time limit
@@ -984,13 +1009,15 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             del self.answers[msg.datapath.id]
             requested = self.asked.get(msg.datapath.id, {}).get(msg.xid, 0)
             self.stats_requested[msg.datapath.id] = EVALUATING
-        self.stats_queue.put((msg.datapath, [stat for part in parts for stat in part], requested, time.monotonic()))
+        self.stats_queue.put((msg.datapath, [stat for body, _ in parts for stat in body], requested, [message for _, message in parts], time.monotonic()))
 
     def _evaluate_next(self):
-        datapath, stats, requested, received = self.stats_queue.get()
+        datapath, stats, requested, messages, received = self.stats_queue.get()
         if self.datapaths.get(datapath.id) is not datapath:
             return  # The switch has reconnected since
         try:
+            if self.telemetry:
+                self.telemetry.counters(datapath, messages, requested, received)
             self._check_blocks(datapath, stats, requested, received)
             self._judge(datapath, self._measure(datapath, stats, received, requested), received)
         finally:

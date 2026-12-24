@@ -20,6 +20,7 @@ from os_ken.controller.handler import DEAD_DISPATCHER, MAIN_DISPATCHER
 from os_ken.ofproto import ofproto_v1_3 as ofp, ofproto_v1_3_parser as parser
 import requests
 
+import fast_openflow
 import sdn_controller
 import switch_rules
 from control_channel import SMALL_PACKET_BYTES, apply_limits
@@ -88,6 +89,19 @@ def packet_of(data):
     return Packet(src, dst, None, None, None, kind=kind)
 
 
+def as_message(kind, body, xid=1, flags=0):
+    """An answer of a switch (OFPMultipartReply) as it is sent."""
+    return struct.pack("!BBHI", ofp.OFP_VERSION, ofp.OFPT_MULTIPART_REPLY, 16 + len(body), xid) + struct.pack("!HH4x", kind, flags) + body
+
+
+def rule_as_bytes(rule):
+    """rule: has the attributes of OFPFlowStats, with the match as a dictionary."""
+    match = bytearray()
+    fast_openflow.match(**rule.match).serialize(match, 0)
+    return struct.pack(ofp.OFP_FLOW_STATS_0_PACK_STR, 48 + len(match), rule.table_id, rule.duration_sec, rule.duration_nsec, rule.priority, 0, 0, 0,
+                       rule.cookie, rule.packet_count, rule.byte_count) + match
+
+
 CONVERSATION = ("in_port", "eth_src", "eth_dst", "ipv4_src", "ipv4_dst", "ip_proto")
 
 
@@ -127,6 +141,7 @@ class Switch:
         self.addresses = {}  # What the switch itself has learned, for packets that it forwards without the controller
         self.xid, self.is_connected = 0, True
         self.packet_ins = Counter()
+        self.passed = defaultdict(Counter)  # Per port: packets and bytes in both directions
 
     def all_rules(self):
         return [rule for table in self.exact.values() for rule in table.values()] + [rule for table in self.rules.values() for rule in table]
@@ -142,7 +157,7 @@ class Switch:
         message.serialize()  # A wrong argument is noticed only here
         handler = {parser.OFPFlowMod: self.change, parser.OFPMeterMod: self.change_meter, parser.OFPPacketOut: self.send_packet,
                    parser.OFPBarrierRequest: lambda m: self.answer("_barrier_reply_handler", m), parser.OFPFlowStatsRequest: self.show_rules,
-                   parser.OFPMeterStatsRequest: self.show_meters}[type(message)]
+                   parser.OFPMeterStatsRequest: self.show_meters, parser.OFPPortStatsRequest: self.show_ports}[type(message)]
         handler(message)
         return True
 
@@ -235,7 +250,17 @@ class Switch:
         body = [SimpleNamespace(table_id=rule.message.table_id, priority=rule.message.priority, cookie=rule.message.cookie, match=rule.match,
                                 packet_count=rule.packets, byte_count=rule.bytes, duration_sec=int(now - rule.installed),
                                 duration_nsec=int((now - rule.installed) % 1 * 1e9)) for rule in self.all_rules()]
-        self.answer("_flow_stats_reply_handler", message, body=body, flags=0)
+        if self.network.controller.telemetry is None:
+            return self.answer("_flow_stats_reply_handler", message, body=body, flags=0)
+        size = 400  # A real switch splits its answer, because a message has 64 KB at most
+        for at in range(0, max(len(body), 1), size):
+            part, flags = body[at:at + size], ofp.OFPMPF_REPLY_MORE if at + size < len(body) else 0
+            self.answer("_flow_stats_reply_handler", message, body=part, flags=flags, buf=as_message(ofp.OFPMP_FLOW, b"".join(map(rule_as_bytes, part)), message.xid, flags))
+
+    def show_ports(self, message):
+        body = b"".join(struct.pack(ofp.OFP_PORT_STATS_PACK_STR, port, *(self.passed[port][name] for name in ("rx", "tx", "rx_bytes", "tx_bytes")), *[0] * 10)
+                        for port in self.ports)
+        self.answer("_port_stats_reply_handler", message, buf=as_message(ofp.OFPMP_PORT_STATS, body, message.xid))
 
     def show_meters(self, message):
         self.answer("_meter_stats_handler", message, flags=0, body=[SimpleNamespace(meter_id=number, band_stats=[
@@ -262,6 +287,7 @@ class Switch:
 
     def receive(self, port, packet, count):
         fields = packet.fields(port)
+        self.passed[port].update(rx=count, rx_bytes=count * packet.size)
         while count > 0:
             path, meters, targets, table = [], [], [], 0
             while table is not None:
@@ -310,6 +336,7 @@ class Switch:
                 target = self.addresses.get(packet.dst, ofp.OFPP_FLOOD)
             for port in [p for p in self.ports if target in (p, ofp.OFPP_FLOOD)]:
                 if port != in_port:
+                    self.passed[port].update(tx=count, tx_bytes=count * packet.size)
                     self.network.deliver((self.id, port), packet, count)
 
 
