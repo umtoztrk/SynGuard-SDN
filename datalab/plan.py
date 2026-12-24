@@ -77,13 +77,15 @@ def honest(rng, net, servers, clients, conditions, has_crowd, has_nat):
     return [{"id": f"c{n}", **content} for n, content in enumerate(jobs, 1)]
 
 
-def attack(rng, kind, net, servers, clients, conditions, start, seconds):
+def attack(rng, kind, net, servers, clients, conditions, has_nat, start, seconds):
+    if kind == "syn-random" and has_nat:  # The router would give all of them its own address
+        clients = [name for name in clients if net.names[name].kind != "router"]
     count = min(rng.randint(3, 5), len(clients)) if kind == "distributed" else 1
     attackers = rng.sample(clients, count)
     target = rng.choice(servers)
     group = GROUPS[kind]
     tool = rng.choice(TOOLS) if kind in HPING_CAN else "raw"
-    size = {"udp-small": rng.randint(46, 120), "udp-large": rng.randint(400, 1400), "icmp": rng.choice((74, 98, 200)), "pulse": rng.randint(46, 200)}.get(kind, rng.choice((54, 58, 62, 66, 74)))
+    size = {"udp-small": rng.randint(46, 120), "udp-large": rng.randint(400, 1400), "icmp": rng.choice((74, 98, 200)), "pulse": rng.randint(46, 200)}.get(kind, rng.choice((58, 62, 66, 74, 74, 74) if kind not in ("ack", "rst", "hidden") else (54, 66, 66, 66)))
     if tool == "hping3" and group == "tcp":
         size = 54  # It cannot send TCP options
     wanted = between(rng, *ATTACKS[kind]) / count
@@ -104,26 +106,27 @@ def attack(rng, kind, net, servers, clients, conditions, start, seconds):
     return result
 
 
-def make(name, network, mix, seed, conditions=None, kinds=None):
-    """conditions, kinds: chosen by hand, so that a small number of sessions covers everything."""
+def make(name, network, mix, seed, conditions=None, kinds=None, has_nat=None):
+    """conditions, kinds, has_nat: chosen by hand, so that a small number of sessions covers everything."""
     rng, net = random.Random(f"{PLAN_VERSION}/{name}/{network}/{mix}/{seed}"), NETWORKS[network]
     conditions = conditions or {"bandwidth": rng.choice(BANDWIDTHS), "delay": rng.choice(DELAYS), "loss": rng.choice(LOSSES)}
     assert conditions["bandwidth"] in BANDWIDTHS and conditions["delay"] in DELAYS and conditions["loss"] in LOSSES
-    has_nat = net.has_router and rng.random() < 0.6
+    drawn = net.has_router and rng.random() < 0.6
+    has_nat = drawn if has_nat is None else has_nat
     alone = [host.name for host in net.hosts if host.kind == "host"]
     servers = sorted(rng.sample(alone[:3] if net.has_router else alone, 2))
     clients = [host.name for host in net.hosts if host.name not in servers]
     attacks, at = [], None
     if mix == "single":
         kind = (kinds or [rng.choice(list(ATTACKS))])[0]
-        attacks.append(attack(rng, kind, net, servers, clients, conditions, round(rng.uniform(CALM_SECONDS, 120), 1), round(rng.uniform(60, 110), 1)))
+        attacks.append(attack(rng, kind, net, servers, clients, conditions, has_nat, round(rng.uniform(CALM_SECONDS, 120), 1), round(rng.uniform(60, 110), 1)))
     elif mix == "mixed":
         kinds = kinds or rng.sample(list(ATTACKS), 4)
         slot = (SECONDS - 2 * CALM_SECONDS) / len(kinds)
         for n, kind in enumerate(kinds):
             seconds = round(rng.uniform(0.5, 0.7) * slot, 1)
             at = round(CALM_SECONDS + n * slot + rng.uniform(0, 0.9 * (slot - seconds)), 1)
-            attacks.append(attack(rng, kind, net, servers, clients, conditions, at, seconds))
+            attacks.append(attack(rng, kind, net, servers, clients, conditions, has_nat, at, seconds))
     failures = []
     if rng.random() < 0.5:  # Somebody trips over a cable, or walks to another room
         attackers = {attacker for one in attacks for attacker in one["attackers"]}
@@ -156,8 +159,12 @@ PILOT = (
 )
 
 
+# Random senders behind this router stay visible. Address translation is part of the two other sessions with a router.
+WITH_NAT = {110: True, 111: False, 112: True}
+
+
 def pilot():
-    return {f"{network}-{mix}-{seed}": make(f"{network}-{mix}-{seed}", network, mix, seed, conditions, kinds) for network, mix, seed, conditions, kinds in PILOT}
+    return {f"{network}-{mix}-{seed}": make(f"{network}-{mix}-{seed}", network, mix, seed, conditions, kinds, WITH_NAT.get(seed)) for network, mix, seed, conditions, kinds in PILOT}
 
 
 def plan_of(name):

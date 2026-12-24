@@ -115,11 +115,10 @@ class Feed:
                     with self.change:
                         while not self.waiting and not self.is_closing:
                             self.change.wait()
-                        data = b"".join(self.waiting)
-                        self.waiting.clear()
-                        self.waiting_bytes = 0
-                        if not data:
-                            return
+                        ready, self.waiting, self.waiting_bytes = self.waiting, deque(), 0
+                    if not ready:
+                        return
+                    data = b"".join(ready)  # Outside, because the controller waits for the lock
                     pipe.write(data)  # Waits for the worker, but nobody else does
                     pipe.flush()
         except (OSError, ValueError) as e:

@@ -12,7 +12,7 @@ import math
 
 from control_channel import SMALL_PACKET_BYTES
 
-FEATURE_VERSION = "1.0.0"
+FEATURE_VERSION = "1.1.0"
 RECORDING_VERSION = 1
 
 
@@ -20,6 +20,7 @@ RECORDING_VERSION = 1
 class Settings:
     """Everything that changes the value of a feature. Times are in seconds."""
     small_packet_bytes: int = SMALL_PACKET_BYTES
+    least_frame_bytes: int = 60       # Network cards fill shorter frames up. Virtual ones do not, and a model would learn that
     fast_seconds: float = 3           # Moving averages of the rate: after this time, 63 % of a change has arrived
     slow_seconds: float = 30
     usual_seconds: float = 120
@@ -60,9 +61,9 @@ NEVER = "never missing: a window only exists if packets were counted"
 COUNTERS = "packet and byte counters of the conversation rules (OFPFlowStats)"
 
 FEATURES = (
-    Feature("rate", "R = sum of r_i", "packets/s", COUNTERS, NOW, ALWAYS, NEVER, 0, math.inf, "one pass over the rules, no message",
+    Feature("rate", "R = sum of r_i, for a new rule its packets / interval", "packets/s", COUNTERS, NOW, ALWAYS, NEVER, 0, math.inf, "one pass over the rules, no message",
             "Open vSwitch updates its counters up to 0.5 s late, so single seconds can be too high or too low. The mean over several seconds is right.", True),
-    Feature("mean_size", "sum of r_i * s_i / R", "bytes per packet", COUNTERS, NOW, ALWAYS, NEVER, 0, 65535, "same pass",
+    Feature("mean_size", "sum of r_i * max(60, s_i) / R", "bytes per packet", COUNTERS, NOW, ALWAYS, NEVER, 60, 65535, "same pass",
             "On the wire, with the Ethernet header. Only comparable if the network cards do not merge packets (GRO, TSO)."),
     Feature("small_share", "sum of r_i with s_i < 128 / R", "share", COUNTERS, NOW, ALWAYS, NEVER, 0, 1, "same pass",
             "Uses the average size of each conversation, not of each packet. A conversation of small and large packets counts as one of both."),
@@ -76,7 +77,7 @@ FEATURES = (
     Feature("answered_share", "min(2, packets/s from the target back to these senders / R)", "packets per packet", COUNTERS + " of the other direction, same answer",
             NOW, ALWAYS, NEVER, 0, 2, "one search per conversation",
             "0 is normal for streams that nobody answers, such as video over UDP. Only what goes back to the same network card counts."),
-    Feature("syn_share", "min(1, SYN/s of the port / TCP packets/s of the port)", "share", "counter rules for TCP flags at the entry port (extension of Open vSwitch)", NOW,
+    Feature("syn_share", "min(1, SYN/s of the port / (TCP packets/s of the port + packets/s without a rule of their own))", "share", "counter rules for TCP flags at the entry port (extension of Open vSwitch)", NOW,
             "TCP, if the switch supports matching of TCP flags", "0 for other protocols, NaN if the switch cannot count flags", 0, 1, "two rules per port",
             "For the whole port. Two targets behind the same port get the same value."),
     Feature("refused_share", "min(1, RST/s from the port of the target / TCP packets/s to this port), both from the switch of the target", "share",

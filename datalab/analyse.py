@@ -44,6 +44,19 @@ def auc(positive, negative):
     return (ranks[:len(positive)].sum() - len(positive) * (len(positive) + 1) / 2) / len(positive) / len(negative)
 
 
+def binned_auc(positive, negative, bins=50):
+    """The same for a feature that is neither always higher nor always lower in attacks: each of 50 equally full ranges is ranked by its share of
+    attacks. It looks at the labels, so it is an upper limit for what this feature alone can tell, not a result."""
+    positive, negative = (np.asarray(values)[~np.isnan(values)] for values in (positive, negative))
+    if not len(positive) or not len(negative):
+        return np.nan
+    edges = np.unique(np.quantile(np.concatenate([positive, negative]), np.linspace(0, 1, bins + 1)))
+    places = [np.searchsorted(edges, values, "right") for values in (positive, negative)]
+    counts = [np.bincount(place, minlength=len(edges) + 1) / len(place) for place in places]
+    share = counts[0] / np.maximum(counts[0] + counts[1], 1e-12)
+    return auc(share[places[0]], share[places[1]])
+
+
 def either_way(value):
     """A feature that is always lower in an attack separates as well as one that is always higher."""
     return max(value, 1 - value)
@@ -98,13 +111,16 @@ def separations(data):
     benign = data[data.label == "benign"]
 
     def add(part, attacks, honest, name):
-        rows.append({"part": part, "feature": name, "auc": auc(attacks[name], honest[name]), "attacks": len(attacks), "honest": len(honest)})
+        rows.append({"part": part, "feature": name, "auc": auc(attacks[name], honest[name]), "auc_of_ranges": binned_auc(attacks[name], honest[name]), "attacks": len(attacks), "honest": len(honest)})
     for feature in FEATURES:
         attacks = data[data.label == "attack"]
         add("all", attacks, benign, feature.name)
         for group, part in data.groupby("group"):
             if (part.label == "attack").any():
                 add(f"protocol {group}", part[part.label == "attack"], part[part.label == "benign"], feature.name)
+        for session, part in data.groupby("session"):  # The session is the independent unit, not the row
+            if (part.label == "attack").any():
+                add(f"session {session}", part[part.label == "attack"], part[part.label == "benign"], feature.name)
         for network, part in data.groupby("network"):
             add(f"network {network}", part[part.label == "attack"], part[part.label == "benign"], feature.name)
         for kind, part in attacks.groupby("attack_kind"):
@@ -209,16 +225,29 @@ def found_by_the_rules(sessions):
     for name, about in sessions.items():
         begin, folder = about["clock_at_start"], about["folder"]
         attacks, decisions = pd.read_csv(folder / "labels.csv"), pd.read_csv(folder / "decisions.csv")
+        cards = {"00:00:00:00:00:fa" if host[0] == "u" else f"00:00:00:00:00:{int(host[1:]):02x}" for host in attacks.host}  # Behind the router, there is only its card
+
+        def is_about(report, part):
+            sources = {address for text in part.sources for address in str(text).split()}
+            places = [f"switch {int(row.switch)}, port {int(row.port)}" for row in part.itertuples()]
+            return (report.src_ip in sources or report.src_mac in cards or any(place in str(report.reason) for place in places)) and (pd.isna(report.dst_ip) or report.dst_ip in set(part.target))
+        real, used = decisions[~decisions.kind.isin(["reply", "echo"]) & (decisions["at"] > begin)], set()
         for attack, part in attacks[attacks.sent > 0].groupby("attack"):
             start, end = part.start.min(), part.end.max()
-            during = decisions[(decisions["at"] - begin >= start) & (decisions["at"] - begin <= end + 3) & ~decisions.kind.isin(["reply", "echo"])]
+            during = real[(real["at"] - begin >= start) & (real["at"] - begin <= end + 3)]
+            during = during[[is_about(report, part) for report in during.itertuples()]]
+            used |= set(during.id)
             rows.append({"session": name, "attack": attack, "kind": part.kind.iloc[0], "packets_per_second": round(part.sent.sum() / (end - start)), "reports": during.id.nunique(),
                          "seconds_until_the_first": round(during["at"].min() - begin - start, 1) if len(during) else None, "kinds_of_reports": " ".join(sorted(during.kind.unique()))})
-        spans = [(row.start - 1, row.end + 65) for row in attacks.itertuples() if row.sent]
-        outside = decisions[[not any(start <= at - begin <= end for start, end in spans) and at > begin for at in decisions["at"]]]
-        rows.append({"session": name, "attack": "outside of attacks", "kind": "", "packets_per_second": None, "reports": outside.id.nunique(), "seconds_until_the_first": None,
+        outside = real[~real.id.isin(used)]
+        rows.append({"session": name, "attack": "not about an attack", "kind": "", "packets_per_second": None, "reports": outside.id.nunique(), "seconds_until_the_first": None,
                      "kinds_of_reports": " ".join(sorted(outside.kind.unique()))})
     return pd.DataFrame(rows)
+
+
+def not_built(folder, sessions):
+    """Sessions that have failed before their quality could be checked. They count as rejected."""
+    return sorted(path.name for path in Path(folder).iterdir() if path.is_dir() and path.name not in sessions)
 
 
 def main():
@@ -237,17 +266,20 @@ def main():
     pairs = [(a, b, round(tables["correlation"].set_index("feature").loc[a, b], 3)) for n, a in enumerate(S1) for b in S1[n + 1:]]
     whole = tables["auc"][tables["auc"].part == "all"].set_index("feature").auc
     summary = {
-        "sessions": len(sessions), "accepted": len(accepted), "windows": len(data), "labels": data.label.value_counts().to_dict(), "usable_for_training": usable(data).label.value_counts().to_dict(),
+        "sessions": len(sessions), "failed_before_the_checks": not_built(folder, sessions), "accepted": len(accepted), "windows": len(data), "labels": data.label.value_counts().to_dict(), "usable_for_training": usable(data).label.value_counts().to_dict(),
         "attacks_by_kind": data[data.label == "attack"].attack_kind.value_counts().to_dict(), "by_protocol": data.groupby("group").label.value_counts().unstack(fill_value=0).to_dict("index"),
         "by_port_kind": data.groupby("port_kind").label.value_counts().unstack(fill_value=0).to_dict("index"),
         "windows_that_exist_twice": int(data.duplicated([*KEYS, "received"]).sum()), "repeated": repeated(data), "nearly_the_same_features": [pair for pair in pairs if abs(pair[2]) >= SAME],
         "identical_flows_and_senders": round(float((data.flows == data.senders).mean()), 5), "auc": {name: round(float(whole[name]), 4) for name in (*S1, *S2)},
-        "suspicious": {name: round(float(whole[name]), 4) for name in S1 if either_way(whole[name]) >= SUSPICIOUS_AUC}, "timing": timing(data, accepted),
+        "suspicious": {name: round(float(whole[name]), 4) for name in S1 if either_way(whole[name]) >= SUSPICIOUS_AUC},
+        "suspicious_in_a_part": [f"{row.part}: {row.feature} {max(either_way(row.auc), row.auc_of_ranges):.3f}" for row in tables["auc"].itertuples()
+                                 if row.feature in S1 and row.part.startswith(("protocol", "network")) and max(either_way(row.auc), row.auc_of_ranges) >= SUSPICIOUS_AUC],
+        "auc_of_ranges": tables["auc"][tables["auc"].part == "all"].set_index("feature").auc_of_ranges.round(4).to_dict(), "timing": timing(data, accepted),
         "error_and_cpu": round(float(errors[errors.answers == 1][["cpu", "error"]].assign(error=lambda t: t.error.abs()).rank().corr().iloc[0, 1]), 3), "megabytes": round(float(tables["sessions"].mb.sum()), 1)}
     (output / "summary.json").write_text(json.dumps(summary, indent=1, default=float), encoding="utf-8")
     if len(sys.argv) > 3:
         from datalab import figures
-        figures.draw(data, accepted, tables, errors, Path(sys.argv[3]))
+        figures.draw(data, accepted, tables, Path(sys.argv[3]))
     print(json.dumps(summary, indent=1, default=float))
 
 

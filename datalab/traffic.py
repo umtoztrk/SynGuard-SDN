@@ -232,7 +232,7 @@ class Client:
 
     async def transfer(self, method, size, seconds=None):
         """A large file. Works in a second if there was progress lately."""
-        state = {"last": time.monotonic(), "bytes": 0}
+        state = {"last": float("-inf"), "bytes": 0}
 
         def progress(count):
             state["last"], state["bytes"] = time.monotonic(), state["bytes"] + count
@@ -247,8 +247,10 @@ class Client:
             async with asyncio.timeout(max(0.1, min(seconds or 1e9, self.end - time.monotonic()))):
                 reader, writer = await self.request(size, method=method, progress=progress)
                 writer.close()
-        except (OSError, TimeoutError, asyncio.IncompleteReadError):
-            pass  # The end of the session, or a broken connection. Then the next one starts
+        except TimeoutError:
+            pass  # The end of the session
+        except (OSError, asyncio.IncompleteReadError):
+            self.log.add(time.monotonic())  # A broken connection. Then the next one starts
         finally:
             watcher.cancel()
 

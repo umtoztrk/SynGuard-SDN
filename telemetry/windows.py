@@ -88,7 +88,10 @@ class Windows:
         """Returns the rows of this answer, as dictionaries. The first answer of a switch gives none, because it only shows how much was
         counted since an unknown time."""
         switch, now = measured.switch, measured.received
-        flows = [flow for flow in measured.flows if not flow.is_history]
+        # The detection divides the packets of a new rule by its age. If an answer was late, many of them one after the other would add
+        # up to more than there was. Here all rules of a window have the same time. And no cable carries a frame of less than 60 bytes.
+        flows = [flow._replace(rate=flow.packets / max(measured.interval, 1.0) if flow.is_new else flow.rate, size=max(self.settings.least_frame_bytes, flow.size))
+                 for flow in measured.flows if not flow.is_history]
         begin = self.last.get(switch, now)
         self.last[switch] = now
         since = self.since.setdefault(switch, now)
@@ -165,13 +168,15 @@ class Windows:
         history.add(now, window.rate, settings)
         port, rate, is_tcp = name.port, window.rate, name.group == "tcp"
         syn, own_rst = (measured.flags.get((flag, port), UNKNOWN) for flag in (SYN, RST))
-        finished, rest = measured.flags.get((FINISHED, port), UNKNOWN), measured.unmeasured.get(port, 0.0)
+        # Nobody knows the protocol of the packets without a rule. They are counted as TCP, so the share is never too high.
+        unmeasured = measured.unmeasured.get(port, 0.0)
+        finished, rest = measured.flags.get((FINISHED, port), UNKNOWN), unmeasured
         return {
             "switch": name.switch, "port": port, "target": name.target, "group": name.group, "received": now,
             "rate": rate, "mean_size": window.bytes / rate, "small_share": min(1.0, window.small / rate),
             "flows": float(window.flows), "new_flows": window.new / max(measured.interval, 0.001), "senders": float(len(window.senders)),
             "answered_share": min(settings.most_answered, window.back / rate),
-            "syn_share": 0.0 if not is_tcp or syn == 0 else syn / max(syn, port_tcp[port]),
+            "syn_share": 0.0 if not is_tcp or syn == 0 else syn / max(syn, port_tcp[port] + unmeasured),
             "refused_share": self._refused_share(name, now),
             "acceleration": history.acceleration(), "excess": history.excess, "pulse_share": history.pulse_share(settings),
             "target_share": min(1.0, rate / port_rate[port]), "targets": float(len(port_targets[port])),

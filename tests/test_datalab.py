@@ -38,6 +38,8 @@ class Plans(unittest.TestCase):
         self.assertEqual({job["profile"] for session in PILOT.values() for job in session["jobs"]}, set(plan.PROFILES) | {"crowd", "backup"})
         self.assertTrue(any(session["failures"] for session in PILOT.values()))
         self.assertTrue(any(session["has_nat"] for session in PILOT.values()))
+        for name in [name for name, session in PILOT.items() if any(one["kind"] == "syn-random" for one in session["attacks"])]:
+            self.assertFalse(PILOT[name]["has_nat"], "The router would hide the random senders")
 
     def test_every_plan_can_be_carried_out(self):
         for network in NETWORKS:
@@ -60,6 +62,8 @@ class Plans(unittest.TestCase):
             self.assertNotIn(one.get("neighbour"), one["attackers"])
             if one["tool"] == "hping3":
                 self.assertIn(one["kind"], plan.HPING_CAN)
+            if session["has_nat"] and one["kind"] == "syn-random":
+                self.assertNotIn("router", [net.names[name].kind for name in one["attackers"]])
         for job in session["jobs"]:
             self.assertIn(job["server"], session["servers"])
             self.assertLess(job["start"], seconds)
@@ -147,9 +151,23 @@ class Labels(unittest.TestCase):
         self.assertEqual(self.label(70, [self.attack()], **server | {"group": "tcp"})["label"], "benign")
         self.assertEqual(self.label(70, [self.attack()], **server | {"target": "10.0.0.5"})["label"], "benign")
         self.assertEqual(self.label(90, [self.attack()], **server)["label"], "benign")
-        syn = self.attack(kind="syn", group="tcp")  # Linux repeats its answers
+        syn = self.attack(kind="syn", group="tcp")
+        self.assertEqual(self.label(90, [syn], **server | {"group": "tcp"})["label"], "benign")
+        syn.loses_packets = True  # Then Linux repeats its answers
         self.assertEqual(self.label(120, [syn], **server | {"group": "tcp"})["label"], "answer")
+        self.assertEqual(self.label(120, [syn], [((3, 2), "10.0.0.3", "tcp")], **server | {"group": "tcp"})["label"], "uncertain")
         self.assertEqual(self.label(150, [syn], **server | {"group": "tcp"})["label"], "benign")
+
+    def test_the_system_of_the_attacker_reacts_by_itself(self):
+        self.assertEqual(self.label(70, [self.attack()], group="icmp")["label"], "answer")  # Port unreachable, for answers that nobody wants
+        self.assertEqual(self.label(82, [self.attack(kind="syn", group="tcp")], group="tcp")["label"], "answer")
+        self.assertEqual(self.label(70, [self.attack()], group="tcp")["label"], "benign")
+
+    def test_honest_packets_while_those_of_the_attack_are_not_measured(self):
+        window = {"switch": 4, "port": 1, "target": "10.0.0.2", "group": "udp", "received": 70, "delay": 0.01, "interval": 1.0, "rate": 1000.0}
+        result = labels.label(window, (68.99, 69.0), [self.attack()], {((4, 1), "10.0.0.2", "udp")}, is_complete=False)
+        self.assertEqual(result["label"], "uncertain")
+        self.assertTrue(math.isnan(result["attack_share"]))
 
     def test_somebody_whose_address_is_forged(self):
         attack = self.attack(kind="syn-neighbour", group="tcp", neighbour="h7")
@@ -192,9 +210,16 @@ class Quality(unittest.TestCase):
         return rows
 
     def test_a_computer_that_was_too_busy(self):
-        good, bad = quality.answers(self.rows(100, range(5)), 100, 205, [1]), quality.answers(self.rows(100, range(6)), 100, 206, [1])
+        good, bad = quality.answers(self.rows(100, range(2)), 100, 202, [1]), quality.answers(self.rows(100, range(3)), 100, 203, [1])
         self.assertTrue(good[0]["passed"])
         self.assertFalse(bad[0]["passed"])
+
+    def test_one_bad_switch_is_not_hidden_by_the_others(self):
+        good = [row | {"switch": switch} for switch in range(2, 8) for row in self.rows(300)]
+        slow = [{"switch": 1, "requested": 100.0 + 4 * n, "received": 100.0 + 4 * n, "interval": 4.0} for n in range(1, 76)]
+        self.assertFalse(quality.answers(good + slow, 100, 400, range(1, 8))[0]["passed"])
+        holes = [{"switch": 1, "requested": 0, "received": 100.0 + sum(([1.0] * 22 + [15.0]) [m % 23] for m in range(n + 1)), "interval": ([1.0] * 22 + [15.0])[n % 23]} for n in range(184)]
+        self.assertFalse(quality.answers(holes, 100, 396, [1])[0]["passed"])
 
     def test_a_switch_that_was_not_measured(self):
         self.assertFalse(quality.answers(self.rows(100), 100, 200, [1, 2])[1]["passed"])
@@ -202,14 +227,19 @@ class Quality(unittest.TestCase):
         self.assertFalse(quality.answers([], 100, 200, [1])[0]["passed"])
 
     def attack(self, **change):
-        return {"attack": "a1", "host": "h3", "kind": "syn", "tool": "raw", "planned_rate": 1000, "sent_rate": 990, "sent": 20000, "counted": 19800, "seen": 20100, "loss": 0.0, "is_alone": True} | change
+        return {"attack": "a1", "host": "h3", "kind": "syn", "tool": "raw", "planned_rate": 1000, "sent_rate": 990, "sent": 20000, "counted": 19800, "seen": 20100, "loss": 0.0, "is_alone": True,
+                "unseen_seconds": 0, "seconds": 20, "usual_rate": 10.0, "extra": 19900, "in_windows": 19800} | change
 
     def test_attacks(self):
         self.assertTrue(quality.attack_rates([self.attack()])[0]["passed"])
         self.assertFalse(quality.attack_rates([self.attack(sent_rate=499)])[0]["passed"])
-        for change, is_right in (({}, True), ({"counted": 1000}, False), ({"counted": 40000}, False), ({"counted": 40000, "is_alone": False}, True), ({"seen": 100}, False), ({"counted": 10000, "seen": 10000, "loss": 0.5}, True)):
-            self.assertEqual(quality.is_accepted(quality.labels_and_counters([self.attack(**change)], [])), is_right, change)
-        self.assertFalse(quality.is_accepted(quality.labels_and_counters([], [{"label": "attack", "is_in_time": False}])))
+        for change, is_right in (({}, True), ({"counted": 1000}, False), ({"counted": 40000}, False), ({"counted": 40000, "is_alone": False}, True), ({"counted": 40000, "is_alone": False, "extra": 100}, False), ({"unseen_seconds": 2}, False), ({"seconds": 0}, False), ({"seen": 100}, False), ({"counted": 10000, "seen": 10000, "loss": 0.5}, True)):
+            self.assertEqual(quality.is_accepted(quality.labels_and_counters([self.attack(**change)])), is_right, change)
+
+    def test_a_client_that_has_never_asked_is_noticed(self):
+        jobs = [{"id": "c1", "profile": "web", "start": 1}, {"id": "c2", "profile": "dns", "start": 1}, {"id": "c3", "profile": "dns", "start": 400}]
+        rows = [{"job": "c1", "asked": 5}, {"job": "c2", "asked": 0}]
+        self.assertEqual(quality.everybody_worked(jobs, rows, 300)[0]["value"], 1)
 
     def test_one_busy_client_does_not_hide_the_others(self):
         def client(job, asked, answered, expected=1.0):
@@ -308,10 +338,26 @@ class Tables(unittest.TestCase):
             self.assertEqual(len(build.differences(windows, folder / "features.csv.gz")[1]), 1)
             self.assertTrue(build.differences(windows[:-1], folder / "features.csv.gz")[1])
 
-    def test_the_planned_rate_is_the_mean(self):
+    def test_a_feature_that_is_not_only_higher_or_lower(self):
+        from datalab import analyse
+        attacks_, honest = [54.0] * 50 + [1442.0] * 50, [float(n) for n in range(100, 1300)]
+        self.assertLess(analyse.either_way(analyse.auc(attacks_, honest)), 0.6)
+        self.assertGreater(analyse.binned_auc(attacks_, honest), 0.99)
+        self.assertAlmostEqual(analyse.auc([1, 2, 3], [1, 2, 3]), 0.5)
+
+    def test_the_planned_rate_is_the_mean_and_what_the_card_says(self):
         from datalab import build
         self.assertAlmostEqual(build.planned_rate({"kind": "pulse", "rate": 1000, "on": 1, "off": 4, "seconds": 10}), 200)
         self.assertAlmostEqual(build.planned_rate({"kind": "pulse", "rate": 1000, "on": 1, "off": 4, "seconds": 10.5}), 2500 / 10.5)
+        # What the network card says: 100 packets per second for 10 s, among 50 honest ones
+        attack = mock.Mock(record=labels.Record([(20 + n / 10, 0.1, 10) for n in range(100)]))
+        links = [{"at": n / 5, "tx_packets": 10 * n + 20 * min(50, max(0, n - 100))} for n in range(200)]
+        seen = build.seen_at_the_card(attack, links)
+        self.assertEqual(seen["unseen_seconds"], 0)
+        self.assertAlmostEqual(seen["usual_rate"], 50, delta=3)
+        self.assertAlmostEqual(seen["extra"], 1000, delta=30)
+        stalled = [{"at": n / 5, "tx_packets": 20 * min(20, max(0, n - 100))} for n in range(200)]  # It has stopped after four seconds
+        self.assertGreaterEqual(build.seen_at_the_card(attack, stalled)["unseen_seconds"], 5)
         self.assertAlmostEqual(build.planned_rate({"kind": "ramp", "rate": 1000, "from_rate": 10, "seconds": 10}), 990 / math.log(100))
 
 

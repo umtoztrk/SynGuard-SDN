@@ -157,7 +157,7 @@ def attacks_of(folder, run, net):
             else:
                 steps = [(record["from"], max(0.001, record["until"] - record["from"]), record["sent"])] if record["sent"] else []
             if steps:
-                result.append(labels.Attack(one, host, net, labels.Record(steps), router))
+                result.append(labels.Attack(one, host, net, labels.Record(steps), router, plan["conditions"]["loss"]))
             else:
                 result.append((one, host))
     return result
@@ -179,9 +179,25 @@ def between(rows, begin, end, name):
     return inside[-1] - inside[0] if inside else 0
 
 
+def seen_at_the_card(attack, links):
+    """What the network card of the attacker says about the attack: seconds in which less than half of the recorded packets have left it, the
+    seconds compared, the usual rate shortly before and after, and how many packets there were above that."""
+    record, unseen, seconds = attack.record, 0, 0
+    for second in range(math.ceil(record.first), math.floor(record.last)):
+        said = record.between(second, second + 1)
+        if said >= 5:
+            seconds += 1
+            unseen += between(links, second - 0.25, second + 1.4, "tx_packets") < 0.5 * said
+    around = [between(links, start, start + 3.5, "tx_packets") / 3.5 for start in (record.first - 4, record.last + 0.5)]
+    usual = sum(around) / 2
+    return {"unseen_seconds": unseen, "seconds": seconds, "usual_rate": round(usual, 1),
+            "extra": round(between(links, record.first, record.last, "tx_packets") - usual * (record.last - record.first))}
+
+
 def labels_table(run, attacks, windows, answers, links):
     plan, begin, rows = run["plan"], run["begin"], []
     loss = plan["conditions"]["loss"] / 100
+    earliest = min((attack.record.first for attack in attacks if isinstance(attack, labels.Attack)), default=0)
     for attack in attacks:
         one, host = (next(one for one in plan["attacks"] if one["id"] == attack.name), attack.host) if isinstance(attack, labels.Attack) else attack
         row = {"attack": one["id"], "kind": one["kind"], "tool": one["tool"], "group": one["group"], "host": host, "target_host": one["target"], "target_port": one["port"],
@@ -190,7 +206,7 @@ def labels_table(run, attacks, windows, answers, links):
             first, last = attack.record.first, attack.record.last
             mine = [w for w in windows if attack.is_at(w) and w["attack"] == attack.name]
             if attack.is_syn:  # The counter for connection attempts also sees what has no rule of its own
-                quiet = [a["syn"].get(attack.here[1], 0) for a in answers if a["switch"] == attack.here[0] and a["received"] < first]
+                quiet = [a["syn"].get(attack.here[1], 0) for a in answers if a["switch"] == attack.here[0] and begin < a["received"] < earliest]
                 usual = sum(quiet) / len(quiet) if quiet else 0
                 counted = sum((a["syn"].get(attack.here[1], 0) - usual) * a["interval"] for a in answers
                               if a["switch"] == attack.here[0] and a["interval"] and first < a["received"] < last + 2)
@@ -201,10 +217,11 @@ def labels_table(run, attacks, windows, answers, links):
                     "start": round(first - begin, 3), "end": round(last - begin, 3), "sent": attack.record.sent, "sent_rate": round(attack.record.sent / one["seconds"], 1),  # Over the planned time, so a late start or a pause counts as well
                    
                     "counted": round(counted / len(at_entry)), "seen": between([r for r in links if r["computer"] == host], first - 0.3, last + 0.3, "tx_packets"),
+                    **seen_at_the_card(attack, [r for r in links if r["computer"] == host]), "in_windows": round(sum(w["rate"] * w["interval"] for w in mine) / len(at_entry)),
                     "windows": sum(w["label"] == labels.ATTACK for w in mine),
                     "is_alone": attack.is_syn or not any(w["why"] == "together with honest traffic" for w in mine)}
         else:
-            row |= {"switch": "", "port": "", "target": "", "sources": "", "start": "", "end": "", "sent": 0, "sent_rate": 0, "counted": 0, "seen": 0, "windows": 0, "is_alone": True}
+            row |= {"switch": "", "port": "", "target": "", "sources": "", "start": "", "end": "", "sent": 0, "sent_rate": 0, "counted": 0, "seen": 0, "windows": 0, "is_alone": True, "unseen_seconds": 0, "seconds": 0, "usual_rate": 0, "extra": 0, "in_windows": 0}
         rows.append(row)
     return rows
 
@@ -241,8 +258,7 @@ def label_all(windows, answers, attacks, run, net):
     delay = plan["conditions"]["delay"] / 1000
     for window in windows:
         window |= {"session": plan["session"], "offset": window["received"] - begin}
-        window |= labels.label(window, before[(window["switch"], window["received"])], real, honest, delay)
-        window["is_in_time"] = any(attack.name == window["attack"] and attack.record.first <= window["received"] and window["received"] - window["interval"] <= attack.record.last + 1.2 for attack in real)
+        window |= labels.label(window, before[(window["switch"], window["received"])], real, honest, delay, is_complete=window["unmeasured_share"] == 0)
 
 
 def windows_table(windows):
@@ -282,7 +298,7 @@ def build(folder):
     write(windows_table(windows), folder / "windows.parquet")
     attack_rows = labels_table(run, attacks, windows, answers, links)
     write_csv(folder / "labels.csv", attack_rows, ["attack", "kind", "tool", "group", "host", "switch", "port", "target_host", "target", "target_port", "sources", "size", "planned_start", "planned_seconds",
-              "planned_rate", "peak_rate", "start", "end", "sent", "sent_rate", "seen", "counted", "windows", "is_alone"])
+              "planned_rate", "peak_rate", "start", "end", "sent", "sent_rate", "seen", "extra", "usual_rate", "unseen_seconds", "counted", "in_windows", "windows", "is_alone"])
     write_csv(folder / "clients.csv", clients, ["job", "host", "profile", "server", "second", "asked", "answered", "bytes", "median_ms", "p95_ms", "expected"])
     write(pyarrow.csv.read_csv(folder / "links.csv"), folder / "links.parquet")
     write_csv(folder / "decisions.csv", decisions, ["at", "id", "kind", "reason", "src_mac", "src_ip", "dst_ip", "packets_per_second", "probability", "block", "switches"])
@@ -295,7 +311,8 @@ def build(folder):
     checks += quality.answers(answers, run["begin"], end, net.switches)
     checks += [quality.check("live and recorded features are the same", len(different), 0, not different, f"{compared} values compared. {different[:3] if different else ''}"),
                quality.check("nothing was lost on the way to the recording", lost + worker["lost_frames"] + worker["errors"], 0, not (lost or worker["lost_frames"] or worker["errors"] or worker["stopped"]), worker["stopped"])]
-    checks += quality.attack_rates(attack_rows) + quality.honest_answers(clients, is_quiet(run, attacks)) + quality.labels_and_counters(attack_rows, windows)
+    checks += quality.attack_rates(attack_rows) + quality.honest_answers(clients, is_quiet(run, attacks)) + quality.labels_and_counters(attack_rows)
+    checks += quality.everybody_worked(plan["jobs"], clients, end - run["begin"])
     checks += quality.values(windows, schema.FEATURES, {"completed_share"})
     accepted = quality.is_accepted(checks)
     load = read_csv(folder / "load.csv")

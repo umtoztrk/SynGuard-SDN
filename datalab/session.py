@@ -278,6 +278,7 @@ class Session:
                 output = process.communicate(timeout=5)[0] or b""
             except (subprocess.TimeoutExpired, ValueError):
                 process.kill()
+                problems.append(f"{host}: {' '.join(map(str, command))[:120]} did not end")
                 continue
             if process.returncode not in (0, 124, -15) and "hping3" not in command and command[0] != "ping":
                 problems.append(f"{host}: {' '.join(map(str, command))[:120]} ended with {process.returncode}: {output[-400:].decode(errors='replace')}")

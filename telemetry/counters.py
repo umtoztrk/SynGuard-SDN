@@ -39,11 +39,12 @@ class Flow(NamedTuple):
     """What one conversation has done since the last answer."""
     key: tuple
     port: int
-    rate: float              # Packets per second
+    rate: float              # Packets per second, as the detection calculates it
     size: float              # Average bytes per packet
     is_new: bool             # Its rule did not exist in the last answer
     is_history: bool         # The rate is the average of an unknown time
     is_wide: bool
+    packets: int = 0
 
 
 class Measured(NamedTuple):
@@ -104,7 +105,7 @@ class Meter:
                 delta = compare((key, port), counter)
                 if delta:
                     packets, size, seconds = delta
-                    flows.append(Flow(key, port, packets / seconds, size / packets, is_new, is_history, kind == WIDE))
+                    flows.append(Flow(key, port, packets / seconds, size / packets, is_new, is_history, kind == WIDE, packets))
             elif kind in FLAGS or kind == UNMEASURED:
                 delta = compare((kind, port, key), counter)
                 if is_history:

@@ -101,7 +101,7 @@ class Features(unittest.TestCase):
         row = one(self.rows[3], target=S)
         fast, slow = 1 - math.exp(-1 / 3), 1 - math.exp(-1 / 30)
         expected = {
-            "switch": 1, "port": 1, "group": "tcp", "rate": 1000, "mean_size": (900 * 54 + 100 * 1000) / 1000, "small_share": 0.9, "flows": 2, "new_flows": 2,
+            "switch": 1, "port": 1, "group": "tcp", "rate": 1000, "mean_size": (900 * 60 + 100 * 1000) / 1000, "small_share": 0.9, "flows": 2, "new_flows": 2,
             "senders": 2, "answered_share": 0.45, "syn_share": 0.25, "refused_share": 0.3, "acceleration": fast / slow, "excess": 1000, "pulse_share": 0.1,
             "target_share": 1000 / 1500, "targets": 2, "sender_entropy": -(0.9 * math.log2(0.9) + 0.1 * math.log2(0.1)), "completed_share": 0.2, "unmeasured_share": 0,
             "port_kind": "host", "interval": 1, "delay": 0.01, "history": 1, "is_warm": False, "back_rate": 450, "port_tcp_rate": 1000, "syn_rate": 250, "own_rst_rate": 0}
@@ -170,6 +170,25 @@ class Missing(unittest.TestCase):
         self.assertEqual((row["interval"], round(row["rate"], 6), round(row["new_flows"], 6)), (3, 100, round(1 / 3, 6)))
         self.assertAlmostEqual(row["pulse_share"], 0.3)
         self.assertAlmostEqual(row["excess"], 300)
+
+    def test_a_late_answer_does_not_make_new_conversations_faster(self):
+        """A sender that takes another address in every second, always with 1000 packets per second."""
+        for seconds in (1, 2, 4):
+            source = Source(1)
+            source.answer(rates={})
+            first = source._sample({}, 1)
+            source.now += seconds
+            rows = [Counter(FLOW, 1, (card(A), card(S), f"10.0.7.{n}", S, UDP), 1000, 60000, n + 0.5) for n in range(seconds)]
+            row = calculate([first, Sample(1, 1, source.now, source.now, rows)])[1][0]
+            self.assertAlmostEqual(row["rate"], 1000)
+            self.assertAlmostEqual(row["excess"], 1000 * seconds)
+
+    def test_packets_without_a_rule_of_their_own(self):
+        source = Source(1)
+        source.answer(rates={})
+        row = self.last([source.answer(rates={}), source.answer(rates=self.rates(rate=200, syn=1000) | {("unmeasured", 1, None): (1000, 60)})])
+        self.assertAlmostEqual(row["syn_share"], 1000 / 1200)
+        self.assertAlmostEqual(row["unmeasured_share"], 1000 / 1200)
 
     def test_new_counters_never_look_like_a_flood(self):
         source = Source(1)
@@ -250,7 +269,7 @@ class OverTime(unittest.TestCase):
 
 class Schema(unittest.TestCase):
     # A new definition needs a new version. Then put its fingerprint here.
-    KNOWN = {"1.0.0": "141883313c5bb5ae"}
+    KNOWN = {"1.1.0": "3e17ae2d430d6fcc"}
 
     def test_a_definition_does_not_change_without_a_new_version(self):
         self.assertEqual(schema.fingerprint(), self.KNOWN[schema.FEATURE_VERSION])

@@ -4,11 +4,13 @@ The limits were written down before the first session was recorded, see document
 import math
 
 LIMITS = {
-    "late_answers": 0.05,           # Share of the answers that came more than 1.5 s after the last one
+    "late_answers": 0.05,           # Share of the seconds in which a switch was not measured in time, for the worst switch
     "attack_rate": 0.5,             # Of the planned rate, at least
     "honest_answers": 0.99,         # Of what an intact network would deliver, outside of attacks and failures
     "packets_low": 0.8, "packets_high": 1.25,  # Packets of an attack that the switch has counted, compared with those that were sent
-    "missing_seconds": 0.01,        # Of the session, for each switch
+    "unseen_seconds": 0.05,         # Of an attack: the network card of the attacker has sent less than half of what its record says
+    "extra_packets": 0.5,           # Of an attack that is mixed with honest traffic: so many more packets than right before and after it
+    "missing_seconds": 0.01,        # At the start and the end of the session, for each switch
 }
 LATE_SECONDS = 1.5
 RECOVERY_SECONDS = 10               # After a failure or an attack, clients need some time. TCP waits longer after each loss
@@ -22,10 +24,10 @@ def check(name, value, limit, is_passed, detail="", is_required=True):
 def answers(rows, begin, end, switches):
     """rows: switch, requested, received and interval of each answer."""
     inside = [row for row in rows if row["interval"] is not None and begin <= row["received"] <= end]
-    late = sum(row["interval"] > LATE_SECONDS for row in inside)
-    share = late / len(inside) if inside else 1.0
-    result = [check("time between two answers", round(share, 4), LIMITS["late_answers"], share <= LIMITS["late_answers"],
-                    f"{late} of {len(inside)} came more than {LATE_SECONDS} s after the last one")]
+    late = {switch: round(sum(row["interval"] for row in inside if row["switch"] == switch and row["interval"] > LATE_SECONDS) / (end - begin), 4) for switch in switches}
+    share = max(late.values()) if inside else 1.0
+    result = [check("time between two answers", share, LIMITS["late_answers"], share <= LIMITS["late_answers"],
+                    f"share of the seconds in intervals of more than {LATE_SECONDS} s, per switch: {late}")]
     missing = {}
     for switch in switches:
         seconds = {int(row["received"] - begin) for row in inside if row["switch"] == switch}
@@ -65,7 +67,7 @@ def honest_answers(clients, quiet):
                   f"{names[worst]} ({worst})" if worst else "", is_required=False)]
 
 
-def labels_and_counters(attacks, windows):
+def labels_and_counters(attacks):
     """What the switches have counted has to fit to what the attackers say, or a label is wrong."""
     result = []
     for row in attacks:
@@ -76,9 +78,24 @@ def labels_and_counters(attacks, windows):
                             LIMITS["packets_low"] <= counted <= most, f"{row['sent']} sent, {round(row['counted'])} counted at the entry" + ("" if row["is_alone"] else ", with honest packets")))
         result.append(check(f"{name}: packets sent and seen at its network card", round(seen, 3), [LIMITS["packets_low"], None], seen >= LIMITS["packets_low"],
                             f"{round(row['seen'])} left the computer in this time, with its honest traffic"))
-    outside = sum(row["label"] == "attack" and not row["is_in_time"] for row in windows)
-    result.append(check("attack windows outside of the time of an attack", outside, 0, outside == 0))
+        unseen = row["unseen_seconds"] / row["seconds"] if row["seconds"] else 1.0
+        result.append(check(f"{name}: every second of the attack was seen at its network card", round(unseen, 3), LIMITS["unseen_seconds"], unseen <= LIMITS["unseen_seconds"],
+                            f"{row['unseen_seconds']} of {row['seconds']} seconds have less than half of the packets of the record"))
+        if not row["is_alone"]:  # Honest packets could hide that the attack has not worked
+            extra = row["extra"] / passed_on if passed_on else 0
+            is_clear = row["sent_rate"] > 0.3 * row["usual_rate"]
+            result.append(check(f"{name}: packets that were not there before and after", round(extra, 3), LIMITS["extra_packets"], extra >= LIMITS["extra_packets"],
+                                f"usual are {row['usual_rate']:.0f} packets/s" + ("" if is_clear else ", so the attack is too small to be seen"), is_required=is_clear))
+        covered = row["in_windows"] / passed_on if passed_on else 0
+        result.append(check(f"{name}: share of its packets in windows", round(covered, 3), None, True, "the rest has no rule of its own", is_required=False))
     return result
+
+
+def everybody_worked(jobs, clients, seconds):
+    """A client that has never asked would be missing in every mean."""
+    asked = {row["job"] for row in clients if row["asked"]}
+    idle = [f"{job['id']} ({job['profile']})" for job in jobs if job["id"] not in asked and job["start"] < seconds]
+    return [check("planned clients that have done nothing", len(idle), 0, not idle, ", ".join(idle))]
 
 
 def values(windows, features, allowed_nan):

@@ -7,17 +7,20 @@ in the same second does not change the label.
 
 benign     nobody has attacked this target from this port, and the packets are no answer to an attack
 attack     packets of an attack were certainly counted here
-answer     caused by an attack, but not one: what the attacked computer answers, or what somebody refuses whose address was forged
-uncertain  the start or the end of an attack, or packets of an attack that may also have been counted in the answer before or after"""
+answer     caused by an attack, but not one: what the attacked computer answers, what somebody refuses whose address was forged, and what
+           the system of the attacker sends by itself
+uncertain  the start or the end of an attack, packets of an attack that may also have been counted in the answer before or after, honest
+           packets while the switch counts those of the attack elsewhere, or repeated answers among honest packets"""
 from bisect import bisect_right
 from itertools import accumulate
+import math
 
 BENIGN, ATTACK, ANSWER, UNCERTAIN = "benign", "attack", "answer", "uncertain"
 # A packet that was sent now is in the counters of a switch after this time at the latest: Open vSwitch collects them every 0.5 s, and
 # the queue of a link holds a tenth of a second. The delay of the link comes on top.
 COUNTED_AFTER = 0.6
 ANSWERS_LAST = 3                # Seconds after the attack
-SYN_ANSWERS_LAST = 65           # Linux repeats its answer to a connection attempt for about a minute
+SYN_ANSWERS_LAST = 65           # Linux repeats its answer to a connection attempt for about a minute, if the refusal of it gets lost
 GROUP_OF = {**dict.fromkeys(("web", "download", "upload", "segments", "cache", "crowd", "backup"), "tcp"),
             **dict.fromkeys(("dns", "resolver", "voice", "stream", "syslog"), "udp"), "ping": "icmp"}
 
@@ -55,10 +58,11 @@ class Record:
 
 class Attack:
     """One attacker of one attack. Several attackers of the same attack have the same name."""
-    def __init__(self, plan, host, net, record, router_address=None):
+    def __init__(self, plan, host, net, record, router_address=None, loss=0.0):
         place, target = net.names[host], net.names[plan["target"]]
         self.name, self.kind, self.group, self.host = plan["id"], plan["kind"], plan["group"], host
         self.here, self.there, self.target = (place.switch, place.port), (target.switch, target.port), target.ip
+        self.loses_packets = loss > 0
         self.record, self.is_syn = record, plan["group"] == "tcp" and plan["kind"] not in ("ack", "rst", "hidden")
         self.sources = {place.ip}
         self.forged_at = None  # Where the owner of a forged address is
@@ -71,7 +75,7 @@ class Attack:
 
     @property
     def answers_until(self):
-        return self.record.last + (SYN_ANSWERS_LAST if self.is_syn else ANSWERS_LAST)
+        return self.record.last + (SYN_ANSWERS_LAST if self.is_syn and self.loses_packets else ANSWERS_LAST)
 
     def is_at(self, window):
         return self.here == (window["switch"], window["port"]) and self.target == window["target"] and self.group == window["group"]
@@ -80,6 +84,8 @@ class Attack:
         here, group = (window["switch"], window["port"]), window["group"]
         if here == self.there and window["target"] in self.sources:
             return group == self.group or group == "icmp" and self.group == "udp"  # "Nobody listens at this port"
+        if here == self.here and window["target"] == self.target:  # "Nobody has asked for this", from the system of the attacker
+            return group == "tcp" == self.group or group == "icmp" and self.group == "udp"
         return here == self.forged_at and window["target"] == self.target and group == self.group
 
 
@@ -94,9 +100,10 @@ def honest_pairs(plan, net, router_address=None):
     return pairs
 
 
-def label(window, before, attacks, honest, delay=0.0):
+def label(window, before, attacks, honest, delay=0.0, is_complete=True):
     """window: a row with switch, port, target, group, received and delay. before: when the last answer of this switch was requested and
-    received. delay: seconds that a packet needs from the attacker to the switch. Returns the columns of schema.LABEL_COLUMNS."""
+    received. delay: seconds that a packet needs from the attacker to the switch. is_complete: False if the switch has forwarded packets of
+    this port without counting them for a conversation, so they are in no window. Returns the columns of schema.LABEL_COLUMNS."""
     after = COUNTED_AFTER + delay
     received, requested = window["received"], window["received"] - window["delay"]
     possible, certain = (before[0] - after, received), (before[1], requested - after)
@@ -115,10 +122,14 @@ def label(window, before, attacks, honest, delay=0.0):
             return result(UNCERTAIN, attack, share, "start or end of the attack")
         if not is_mixed:
             return result(ATTACK, attack, share, "only the attacker sends here")
+        if not is_complete:
+            return result(UNCERTAIN, attack, math.nan, "honest traffic, and packets of the attack that have no rule of their own")
         if any(one.record.between(*certain) > 0 for one in active):
             return result(ATTACK, attack, share, "together with honest traffic")
         return result(UNCERTAIN, attack, share, "a pulse at the edge of the window, together with honest traffic")
     for attack in attacks:
         if attack.is_answered_by(window) and attack.record.first <= received and possible[0] <= attack.answers_until:
+            if is_mixed and possible[0] > attack.record.last + ANSWERS_LAST:
+                return result(UNCERTAIN, attack, 0.0, "repeated answers may be among honest packets")
             return result(ANSWER, attack, 0.0, "together with honest traffic" if is_mixed else "only answers")
     return result(BENIGN, why="" if is_mixed else "no job of the plan: the first contact, or the end of a connection")
