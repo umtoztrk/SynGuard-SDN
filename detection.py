@@ -102,6 +102,27 @@ class Seen:
 
 class Detection(DescribedPorts, UnknownPorts):
     """The part of the controller that measures. It uses the attributes of DDoSDetectionController."""
+    # Compares one rule with its last counters. Returns the present ones, and packets, bytes and seconds since then, or None if
+    # there is nothing new.
+    @staticmethod
+    def _since_last(before, stat, has_reconnected, passed):
+        # The age of the rule, measured by the switch together with the counters. Our own clock
+        # would be wrong when replies have to wait in the queue during an attack.
+        now = stat.byte_count, stat.packet_count, stat.duration_sec + stat.duration_nsec / 1e9
+        curr_bytes, curr_pkts, curr_time = now  # Kept for quiet flows too: otherwise the first second of an attack is averaged over the silence before
+        prev_bytes, prev_pkts, prev_time = before
+        # After a reconnect the switch may have new rules with new counters. It is the same
+        # rule only if its age has grown by the time that has really passed.
+        is_new = has_reconnected and abs(curr_time - prev_time - passed) > 1
+        if curr_pkts < prev_pkts or curr_bytes < prev_bytes or is_new:
+            prev_bytes, prev_pkts, prev_time = 0, 0, 0  # The rule is new, its counters restarted
+        if prev_time == 0 or curr_time < prev_time:
+            # First measurement, or the rule was installed again: that restarts the age but not
+            # the counters. Count a rule younger than 1 second as a full second.
+            prev_time = min(0, curr_time - 1)
+        delta = curr_pkts - prev_pkts, curr_bytes - prev_bytes, curr_time - prev_time
+        return now, delta if delta[0] > 0 and delta[2] > 0.01 else None
+
     # Compares the counters with those of the last answer. Returns the flows that have sent packets since.
     def _measure(self, datapath, stats, received):
         dpid = datapath.id
@@ -116,36 +137,9 @@ class Detection(DescribedPorts, UnknownPorts):
         flows, active, counts = [], set(), Counter()
         flags, exact, complete, ipv6 = defaultdict(dict), defaultdict(dict), set(), []
 
-        # Returns packets, bytes and seconds since the last measurement, or None if there is nothing new
         def since_last(name, stat):
-            curr_bytes = stat.byte_count    # CURRENT Total Bytes
-            curr_pkts = stat.packet_count   # CURRENT Total Packets
-            # Age of the rule, measured by the switch together with the counters. Our own clock
-            # would be wrong when replies have to wait in the queue during an attack.
-            curr_time = stat.duration_sec + stat.duration_nsec / 1e9
-
-            # Save current values to memory so they become "old values" in the next second. Quiet
-            # flows too: otherwise the first second of an attack is averaged over the silence before.
-            current[name] = (curr_bytes, curr_pkts, curr_time)
-
-            # Retrieve the data of this flow from ONE SECOND AGO.
-            prev_bytes, prev_pkts, prev_time = previous.get(name, (0, 0, 0))
-            # After a reconnect the switch may have new rules with new counters. It is the same
-            # rule only if its age has grown by the time that has really passed.
-            is_new = old_connection is not datapath and abs(curr_time - prev_time - (received - old_received)) > 1
-            if curr_pkts < prev_pkts or curr_bytes < prev_bytes or is_new:
-                prev_bytes, prev_pkts, prev_time = 0, 0, 0  # The rule is new, its counters restarted
-            if prev_time == 0 or curr_time < prev_time:
-                # First measurement, or the rule was installed again: that restarts the age but not
-                # the counters. Count a rule younger than 1 second as a full second.
-                prev_time = min(0, curr_time - 1)
-
-            # DELTA CALCULATION: How much traffic occurred in the last 1 second?
-            delta_bytes = curr_bytes - prev_bytes
-            delta_pkts = curr_pkts - prev_pkts
-            delta_time = curr_time - prev_time
-            # If no new packets or time is too short, skip calculation to save system resources.
-            return (delta_pkts, delta_bytes, delta_time) if delta_pkts > 0 and delta_time > 0.01 else None
+            current[name], delta = self._since_last(previous.get(name, (0, 0, 0)), stat, old_connection is not datapath, received - old_received)
+            return delta
 
         # In the first answer since the start of the controller, an old rule may have counted a flood of yesterday
         def is_history(stat):
@@ -196,24 +190,36 @@ class Detection(DescribedPorts, UnknownPorts):
             # Create flow ID (From A to B on this switch)
             name = f"{dpid}:{src_mac}-{dst_mac}:{src_ip}-{dst_ip}/{protocol}@{port}"
             flows.append(Flow(key, name, delta[0] / delta[2], delta[1] / delta[0], port, is_history=is_history(stat)))
-            # The conversation goes on, although no packet reaches the controller
-            self._hear(dpid, port, src_mac, received, may_learn=is_first)
-            address = self.known_addresses.get(dpid, {}).get(src_mac, {}).get(src_ip)
-            if address:
-                address[1] = max(address[1], received)
-            pair = (frozenset((src_ip, dst_ip)), protocol)
-            with self.openers_lock:
-                note = self.openers.pop(pair, None)
-                if note:
-                    note[1] = max(note[1], received)
-                    self.openers[pair] = note  # At the end, because the first ones are forgotten first
+            self._goes_on(dpid, port, key, received, is_first)
 
         # Only flows that still exist are kept, so forged addresses cannot fill the memory
         self.flow_stats[dpid] = current
         self.active[dpid] = active
         self.rule_counts[dpid] = counts
         self.measured[dpid] = (datapath, received)
-        for port, rates in [(port, rates) for port, rates in flags.items() if port in complete]:
+        self._note_flags(dpid, flows, {port: rates for port, rates in flags.items() if port in complete}, exact, received)
+        for port, rate, size in ipv6:
+            if rate > MAX_NORMAL_PKTS_PER_S and size < SMALL_PACKET_BYTES:
+                self._limit_ipv6(datapath, port, rate)
+        return flows
+
+    # A conversation goes on, although no packet reaches the controller
+    def _goes_on(self, dpid, port, key, received, is_first):
+        src_mac, _, src_ip, dst_ip, protocol = key
+        self._hear(dpid, port, src_mac, received, may_learn=is_first)
+        address = self.known_addresses.get(dpid, {}).get(src_mac, {}).get(src_ip)
+        if address:
+            address[1] = max(address[1], received)
+        pair = (frozenset((src_ip, dst_ip)), protocol)
+        with self.openers_lock:
+            note = self.openers.pop(pair, None)
+            if note:
+                note[1] = max(note[1], received)
+                self.openers[pair] = note  # At the end, because the first ones are forgotten first
+
+    # The connection attempts and refusals of whole ports, and of single conversations
+    def _note_flags(self, dpid, flows, flags, exact, received):
+        for port, rates in flags.items():
             syn = rates.get("syn", 0)
             self.flags[(dpid, port)] = (syn, rates.get("rst", 0), received)
             self.clock = received
@@ -225,10 +231,6 @@ class Detection(DescribedPorts, UnknownPorts):
                 totals[(dpid, flow.port, *flow.key[2:4])] += flow.rate
         for name, rates in exact.items():
             self.exact_flags[name] = (rates.get("syn", 0), rates.get("rst", 0), received, totals[name])
-        for port, rate, size in ipv6:
-            if rate > MAX_NORMAL_PKTS_PER_S and size < SMALL_PACKET_BYTES:
-                self._limit_ipv6(datapath, port, rate)
-        return flows
 
     # IPv6 is not examined, but its floods must not have a free way. The confirmations of a download are small as
     # well, so only the fixed limit counts here.
@@ -268,8 +270,7 @@ class Detection(DescribedPorts, UnknownPorts):
             self._judge_unknown(datapath, seen, rated[len(described) + len(groups):], received)
         self._chart(datapath, [(flow, decision) for flow, decision in rated if not flow.is_wide and not flow.members])
 
-    # The connection attempts, refusals and small packets per second of a port, or None if nobody has counted them
-    # Returns None for a port that has no counters for all of its packets, or if they are too old
+    # The connection attempts and refusals per second of a port, or None if nobody has counted all of its packets, or too long ago
     def _flags(self, here, seconds=None):
         note, seconds = self.flags.get(here), seconds or self.window
         return note[:2] if note and self.clock - note[2] <= seconds else None

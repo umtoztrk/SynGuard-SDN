@@ -23,7 +23,7 @@ from detection import Detection
 from event_store import EventStore
 import fast_openflow
 from limits import (
-    BLOCK_SECONDS, BUSY_SECONDS, CARD_SECONDS, ENTRY_SECONDS, EVALUATING, EVENTS_PER_REPORT, FORGET_SWITCH_SECONDS, IDLE_SECONDS,
+    BLOCK_SECONDS, BUSY_SECONDS, CARD_SECONDS, ENTRY_SECONDS, ERROR_PAUSE_SECONDS, EVALUATING, EVENTS_PER_REPORT, FORGET_SWITCH_SECONDS, IDLE_SECONDS,
     IPV6_PACKETS_PER_SECOND, IPV6_SETTINGS, LOAD_SECONDS, MAX_ARP_PER_SECOND, MAX_BROADCASTS_PER_SECOND, MAX_CARD_BLOCKS,
     MAX_KNOWN_HOSTS, MAX_MEASUREMENTS, MAX_NEW_HOSTS_PER_PORT, MAX_PACKETS_PER_SECOND_AND_PORT, MAX_PACKETS_WHILE_BUSY,
     MAX_PACKETS_WITHOUT_RULE, MAX_SOURCES_PER_HOST, MAX_WAITING_PACKETS, MOVE_SECONDS, NEXT_CARD_SECONDS,
@@ -114,14 +114,22 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
               ": nobody has told the controller where the switch ports lead, so changing and copied addresses are only partly detected"))
         print(f"[IPv6] {'forwarded' if self.monitor_only else self.ipv6}, not examined")
         print(f"[Mitigation] {'monitor only, nothing is blocked' if self.monitor_only else 'attacks are blocked'}")
+        # Notes that end by themselves, see _forget_old_notes. Longer than they count, because the evaluation can be late.
+        # when: the place of the time in each note. It is the last value, or the first one if the time is when it began.
+        self.expiring = []
+
+        def keep(seconds, when=-1):
+            notes = {}
+            self.expiring.append((notes, seconds, when))
+            return notes
         self.datapaths = {}  # Stores active switches (datapaths) connected to the network.
         self.flow_stats = {}  # Per switch: previous counter values (packets/bytes/age) of each flow.
         self.measured = {}  # Per switch: the connection and the time of these values.
         self.connected = {}  # Per switch: when it connected.
         self.mac_to_port = {}  # Maps MAC addresses to their respective switch ports.
         self.home_ports = {}  # The same, but the port where each one was seen first.
-        self.moved = {}  # Per switch and MAC address: when it was seen on another port than the first one.
-        self.sources = {}  # Per switch, port and MAC address: when counting started and the IP addresses used since.
+        self.moved = keep(SOURCE_WINDOW_SECONDS, when=0)  # Per switch and MAC address: when it was seen on another port than the first one.
+        self.sources = keep(SOURCE_WINDOW_SECONDS, when=0)  # Per switch, port and MAC address: when counting started and the IP addresses used since.
         self.known_addresses = {}  # Per switch and MAC address: the IP addresses and since when they are in use.
         # Per pair of IP addresses and protocol: which network card sent the first packet, and when a packet reached us last.
         self.openers = {}
@@ -139,15 +147,15 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.active = {}  # Per switch: the conversations that have a rule.
         self.rule_counts = {}  # Per switch: how many rules it has for the packets of each port.
         # Per switch, port, and whether they start conversations: since when counted, and the packets.
-        self.without_rule = {}
+        self.without_rule = keep(SOURCE_WINDOW_SECONDS, when=0)
         # Per sender and receiver of packets that reached us: when they entered the network last, at which switch and
         # port first, how many we have passed on at each switch where they entered, and how many of those each
         # switch has shown us since.
-        self.entries = {}
+        self.entries = keep(ENTRY_SECONDS, when=0)
         self.arrivals = {}  # Per switch and flow: when its rule was installed, and at which port its packets arrive.
         self.caught = {}  # Per switch, port and MAC address: until when it may not use new IP addresses.
-        self.installed = {}  # Per switch and flow: when its rule was installed and the packets handled since.
-        self.new_hosts = {}  # Per switch and port: when counting started and the new hosts seen since.
+        self.installed = keep(WAITING_SECONDS, when=0)  # Per switch and flow: when its rule was installed and the packets handled since.
+        self.new_hosts = keep(SOURCE_WINDOW_SECONDS, when=0)  # Per switch and port: when counting started and the new hosts seen since.
         self.blocked_hosts = {}  # Per switch, port and MAC address: until when new addresses are ignored.
         self.limited_ports = set()  # Switch and port, if the rate of its packets to the controller is limited.
         self.next_cleanup = 0
@@ -158,29 +166,29 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.homes = {}  # Per MAC address: the switch and port where it is connected.
         self.while_busy = {}  # Per port, while the controller cannot keep up: start of this second, packets, full seconds before.
         self.claims = {}  # Per port and MAC address: since when it is used there, although it belongs to another port.
-        self.floods = {}  # Per rule of _slow_names: when floods were found and from which network card, and the last time.
-        self.flags = {}  # Per switch and port: when measured, and its TCP connection attempts and refusals per second.
-        self.opened = {}  # Per switch and port: the most connection attempts per second lately, and when.
+        self.floods = keep(2 * BLOCK_SECONDS)  # Per rule of _slow_names: when floods were found and from which network card, and the last time.
+        self.flags = keep(3 * STATS_TIMEOUT_SECONDS)  # Per switch and port: when measured, and its TCP connection attempts and refusals per second.
+        self.opened = keep(3 * STATS_TIMEOUT_SECONDS)  # Per switch and port: the most connection attempts per second lately, and when.
         self.loads = {}  # Per switch: when measured, and per target the small packets per second of each sender there.
-        self.suspects = {}  # Per flow: how many small answers it seems to cause at another switch, its rate there, and when.
+        self.suspects = keep(3 * STATS_TIMEOUT_SECONDS)  # Per flow: how many small answers it seems to cause at another switch, its rate there, and when.
         self.xid_lock = threading.Lock()  # For the numbers of messages, which three threads take
         # Per switch, port and pair of IP addresses: its connection attempts and refusals, when, and all of its packets.
         self.exact_flags = {}
-        self.exact_since = {}  # For the same: when the switch got counters for it.
-        self.ended_limits = {}  # Per switch and what was limited: when the limit has ended.
-        self.often = {}  # Per port and target: who was new there with packets that nobody answers, and when.
+        self.exact_since = keep(BLOCK_SECONDS)  # For the same: when the switch got counters for it.
+        self.ended_limits = keep(BLOCK_SECONDS)  # Per switch and what was limited: when the limit has ended.
+        self.often = keep(OFTEN_SECONDS)  # Per port and target: who was new there with packets that nobody answers, and when.
         self.intervals = {}  # Per switch: seconds between its last two measurements.
         self.window = LOAD_SECONDS  # Measurements belong together within this time.
-        self.was_forged = {}  # Per flow: when somebody has used the address of its receiver the last time.
-        self.was_caused = {}  # Per flow: when its sender got something for it the last time.
-        self.usual = {}  # Per switch, target and sender: how much it sends when there is no flood, and when that was.
-        self.released = {}  # Per switch and what was blocked: when the block was removed, because the sender is a victim.
-        self.attackers = {}  # Per flow that has certainly started a flood: how fast it was, and when.
-        self.patience = {}  # Per network card and pair of IP addresses: when it got time because it may be a victim.
+        self.was_forged = keep(3 * STATS_TIMEOUT_SECONDS)  # Per flow: when somebody has used the address of its receiver the last time.
+        self.was_caused = keep(3 * STATS_TIMEOUT_SECONDS)  # Per flow: when its sender got something for it the last time.
+        self.usual = keep(5 * BLOCK_SECONDS)  # Per switch, target and sender: how much it sends when there is no flood, and when that was.
+        self.released = keep(BLOCK_SECONDS)  # Per switch and what was blocked: when the block was removed, because the sender is a victim.
+        self.attackers = keep(3 * STATS_TIMEOUT_SECONDS)  # Per flow that has certainly started a flood: how fast it was, and when.
+        self.patience = keep(2 * BLOCK_SECONDS)  # Per network card and pair of IP addresses: when it got time because it may be a victim.
         self.owners = (None, {})  # The network card that has used an IP address first, and when this was calculated.
         self.clock = time.monotonic()  # When the counters that are judged now have arrived.
-        self.shared = {}  # Per flow: how many packets other network cards send with the same IP address, and when.
-        self.noticed = {}  # What seems to be wrong with a flow: when it was noticed first and last.
+        self.shared = keep(3 * STATS_TIMEOUT_SECONDS)  # Per flow: how many packets other network cards send with the same IP address, and when.
+        self.noticed = keep(3 * STATS_TIMEOUT_SECONDS)  # What seems to be wrong with a flow: when it was noticed first and last.
 
         # Not every switch can do everything
         self.prepared = set()  # Switches that have got rid of the rules of an older version.
@@ -234,6 +242,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
                 work()
             except Exception as e:  # One bad answer must not end the detection
                 say(f"[!] Error in {work.__name__}: {type(e).__name__}: {e}")
+                hub.sleep(ERROR_PAUSE_SECONDS)
 
     # ==========================================
     # 1. INITIAL SWITCH CONNECTION (TABLE-MISS)
@@ -470,23 +479,8 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             if self._uses_forged_addresses(datapath, in_port, src, address, enters_here):
                 return None
 
-        # Learning Phase: Record the port for this MAC address in the dictionary.
-        hosts = self.mac_to_port.setdefault(dpid, {})
-        previous = hosts.pop(src, in_port)  # Put the host at the end, so that the first one is the quietest
-        hosts[src] = in_port
-        homes = self.home_ports.setdefault(dpid, {})
-        homes[src] = homes.pop(src, in_port)
-        is_home = homes[src] == in_port
-        for known in (hosts, homes):
-            if len(known) > MAX_KNOWN_HOSTS:
-                del known[next(iter(known))]
+        is_home = self._learn_port(datapath, in_port, src)
         now = time.monotonic()
-        if previous != in_port:
-            if is_home:  # Somebody else has used its address meanwhile
-                self._forget_rules_to(datapath, src, previous)
-            else:
-                self.moved[(dpid, src)] = (now, in_port)
-
         waiting = self._waiting_packets((dpid, *flow)) if needs_rule else 0
         if waiting > MAX_WAITING_PACKETS:
             return None
@@ -511,6 +505,25 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         if enters_here and flow in self.entries:
             self.entries[flow][2][dpid] += 1
         return out_port
+
+    # Learning Phase: Record the port for this MAC address in the dictionary. Returns True if it was seen there first.
+    def _learn_port(self, datapath, in_port, src):
+        dpid = datapath.id
+        hosts = self.mac_to_port.setdefault(dpid, {})
+        previous = hosts.pop(src, in_port)  # Put the host at the end, so that the first one is the quietest
+        hosts[src] = in_port
+        homes = self.home_ports.setdefault(dpid, {})
+        homes[src] = homes.pop(src, in_port)
+        is_home = homes[src] == in_port
+        for known in (hosts, homes):
+            if len(known) > MAX_KNOWN_HOSTS:
+                del known[next(iter(known))]
+        if previous != in_port:
+            if is_home:  # Somebody else has used its address meanwhile
+                self._forget_rules_to(datapath, src, previous)
+            else:
+                self.moved[(dpid, src)] = (time.monotonic(), in_port)
+        return is_home
 
     # Installs the rule on the other switches of the way as well. Otherwise each of them would have to ask in turn, and a
     # stream that starts at full speed would lose its first second. A switch is on the way if it knows both hosts
@@ -736,11 +749,9 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
                 notes.pop(dpid, None)
             self.uncounted.discard(dpid)
             self.prepared.discard(dpid)
-        for notes, seconds in ((self.installed, WAITING_SECONDS), (self.sources, SOURCE_WINDOW_SECONDS), (self.entries, ENTRY_SECONDS),
-                               (self.moved, SOURCE_WINDOW_SECONDS),
-                               (self.new_hosts, SOURCE_WINDOW_SECONDS), (self.without_rule, SOURCE_WINDOW_SECONDS)):
-            for key in [key for key, (since, *_) in notes.items() if now - since > seconds]:
-                del notes[key]
+        for notes, seconds, when in self.expiring:
+            for key in [key for key, note in list(notes.items()) if now - note[when] > seconds]:
+                notes.pop(key, None)
         for key in [key for key, (since, _) in self.arrivals.items()
                     if now - since > IDLE_SECONDS and key[1:] not in self.active.get(key[0], ())]:
             del self.arrivals[key]
@@ -753,13 +764,6 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
                 cards.pop(mac, None)
                 if self.homes.get(mac) == here:
                     self.homes.pop(mac, None)
-        # Longer than they count, because the evaluation can be late
-        for notes, seconds in ((self.floods, 2 * BLOCK_SECONDS), (self.patience, 2 * BLOCK_SECONDS), (self.exact_since, BLOCK_SECONDS),
-                               (self.usual, 5 * BLOCK_SECONDS), (self.released, BLOCK_SECONDS), (self.often, OFTEN_SECONDS), (self.was_caused, 3 * STATS_TIMEOUT_SECONDS), (self.was_forged, 3 * STATS_TIMEOUT_SECONDS),
-                               (self.ended_limits, BLOCK_SECONDS), *((notes, 3 * STATS_TIMEOUT_SECONDS) for notes in (
-                self.flags, self.noticed, self.suspects, self.shared, self.opened, self.attackers))):
-            for key in [key for key, note in list(notes.items()) if now - note[-1] > seconds]:
-                notes.pop(key, None)
         for key in [key for key, note in list(self.exact_flags.items()) if now - note[2] > 3 * STATS_TIMEOUT_SECONDS]:
             self.exact_flags.pop(key, None)
         for notes in (self.blocked_hosts, self.caught):
