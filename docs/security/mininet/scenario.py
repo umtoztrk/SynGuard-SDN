@@ -9,6 +9,7 @@ evade   attackers change, copy and split their addresses, or hide behind a downl
 turn    attackers try to have the server blocked instead of themselves, or to lose a limit (S2-01, S2-02)
 pairs   two attackers work together, to hide a flood or to have a user blocked (C1, C2)
 users   nobody attacks: a fast transfer, video, DNS and IPv6 (SG-M2). Then floods from behind the same address
+recover what a user notices when the controller, a switch or a cable fails, with an attack that is blocked meanwhile
 monitor counts what arrives in a flood. Compare it with the same scenario and "plain", without a controller
 blocks  what a block does: installed, dropping, deleted by hand, and expired
 
@@ -480,6 +481,43 @@ def users():
     print(f"      the download: {result('download')}\n      other questions: {result('questions')}", flush=True)
 
 
+def recover():
+    start_streams()
+
+    def watch(what, change):
+        """h1 asks the server 200 times per second for 12 s. After 3 s something fails."""
+        background("h1", f"python3 /tmp/streams.py ask 12 200 {SERVER} 5300 64", "honest")
+        time.sleep(3)
+        change()
+        time.sleep(10)
+        print(f"== {what}\n      h1: {result('honest')}", flush=True)
+
+    def controller(seconds):
+        subprocess.run("pkill -9 -f '^python sdn_controller.py'", shell=True, check=False)
+        time.sleep(seconds)
+        subprocess.Popen("cd /lab && python sdn_controller.py >> /tmp/controller.log 2>&1", shell=True)
+
+    def reconnect(switch):  # Without removing its controller, because Open vSwitch would then delete all rules
+        subprocess.run(["ovs-vsctl", "set-controller", switch, "tcp:127.0.0.1:6654"], check=False)
+        time.sleep(3)
+        subprocess.run(["ovs-vsctl", "set-controller", switch, "tcp:127.0.0.1:6653"], check=False)
+
+    def cable(host, switch):
+        net.configLinkStatus(host, switch, "down")
+        time.sleep(1)
+        net.configLinkStatus(host, switch, "up")
+    watch("nothing fails", lambda: None)
+    background("h4", "python3 /tmp/raw.py h4-eth0 syn 30000 110", "attack")
+    time.sleep(3)
+    watch("h4 attacks and is blocked", lambda: None)
+    watch("the controller is ended with kill -9 and starts again after 3 s", lambda: controller(3))
+    report()
+    watch("the switch of h1 loses its controller for 3 s", lambda: reconnect("s3"))
+    watch("the cable of h5 is pulled for a second", lambda: cable("h5", "s6"))
+    watch("the cable of h1 itself is pulled for a second", lambda: cable("h1", "s3"))
+    report()
+
+
 def monitor():
     start_streams()
     print("== for 10 s: 30,000 SYN packets/s, 5,000 of them each with another IP address, a copied address, and IPv6", flush=True)
@@ -529,7 +567,7 @@ try:
     print("h2 is the web server. ok = host reaches it, -- = it does not.\n\n== normal traffic", flush=True)
     time.sleep(8)
     report()
-    {"basic": basic, "forged": forged, "misuse": misuse, "hide": hide, "control": control, "evade": evade, "turn": turn, "pairs": pairs, "users": users,
+    {"basic": basic, "forged": forged, "misuse": misuse, "hide": hide, "control": control, "evade": evade, "turn": turn, "pairs": pairs, "users": users, "recover": recover,
      "monitor": monitor, "blocks": blocks}[sys.argv[1]]()
 finally:
     for host in net.hosts:
