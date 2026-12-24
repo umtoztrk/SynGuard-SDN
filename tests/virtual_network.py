@@ -154,7 +154,7 @@ class Switch:
         self.network.later.append(lambda: getattr(self.network.controller, handler)(SimpleNamespace(msg=message)))
 
     def refuse(self, message, kind, code):
-        self.answer("_error_handler", message, type=kind, code=code)
+        self.answer("_error_handler", message, type=kind, code=code, data=bytes(message.buf[:64]))  # With the refused message
 
     def change(self, message):
         rule = Rule(message)
@@ -172,7 +172,7 @@ class Switch:
             return self.refuse(message, ofp.OFPET_BAD_MATCH, ofp.OFPBMC_BAD_FIELD)
         meter = self.meter_of(rule)
         if meter is not None and meter not in self.meters:
-            return self.refuse(message, ofp.OFPET_BAD_INSTRUCTION, 0)
+            return self.refuse(message, ofp.OFPET_METER_MOD_FAILED, ofp.OFPMMFC_INVALID_METER)  # The answer of Open vSwitch
         old = self.find_same(rule)
         if old:
             if not message.flags & ofp.OFPFF_RESET_COUNTS:

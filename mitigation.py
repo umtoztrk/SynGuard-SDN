@@ -288,7 +288,13 @@ class Mitigation:
         say(f"[!] Switch {dpid} reports error type {msg.type}, code {msg.code}"
             + (f": the block of {event.src_ip or event.src_mac} is NOT installed" if event else ""))
         if msg.type == ofproto_v1_3.OFPET_METER_MOD_FAILED:
-            self.without.add((dpid, "meters"))
+            # The same error has two meanings, and the refused message tells which: the switch refuses a meter, or a rule names
+            # one that the switch has lost
+            if refused is None and msg.data[1:2] == bytes([ofproto_v1_3.OFPT_FLOW_MOD]):
+                if self._can(dpid, "meters"):
+                    self.limited_ports = {key for key in self.limited_ports if key[0] != dpid}  # Sent again with the next packets
+            else:
+                self.without.add((dpid, "meters"))
         if refused and refused.meter:
             self.without.add((dpid, "meters"))
             for key in refused.free:  # They have ended with the first attempt

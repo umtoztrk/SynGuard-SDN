@@ -276,6 +276,39 @@ class PacketsToTheController(ControllerTest):
                 datapath=again, xid=9, type=ofproto_v1_3.OFPET_METER_MOD_FAILED, code=ofproto_v1_3.OFPMMFC_METER_EXISTS)))
         say.assert_not_called()
 
+    def test_packets_of_an_ended_connection_are_ignored(self):
+        """A busy controller still reads packets of the last connection after the switch has connected again. The limits of the
+        port were then sent to the old connection, and the new one never got them."""
+        old, new = self.switch, FakeSwitch(1)
+        self.arp_in(old, src=SERVER)
+        self.connect(new)
+        self.arp_in(new, src=SERVER)
+        self.controller.limited_ports.clear()
+        sent = len(old.sent)
+        self.packet_in(old, src=4)
+        self.assertEqual(old.sent[sent:], [], "Nobody listens there")
+        self.packet_in(new, src=4)
+        self.assertEqual(self.limits(new)[0], [4])
+        self.assertEqual([rule.match["eth_src"] for rule in new.rules(FORWARD_PRIORITY)], [MAC[4]])
+
+    def test_a_lost_meter_does_not_mean_that_the_switch_supports_none(self):
+        def refuse(message):
+            self.controller._error_handler(SimpleNamespace(msg=SimpleNamespace(
+                datapath=self.switch, xid=9, type=ofproto_v1_3.OFPET_METER_MOD_FAILED, code=ofproto_v1_3.OFPMMFC_INVALID_METER,
+                data=bytes([ofproto_v1_3.OFP_VERSION, message, 0, 8, 0, 0, 0, 9]))))
+        self.packet_in(self.switch, src=4)
+        self.controller.limited_ports.add((2, 4))
+        refuse(ofproto_v1_3.OFPT_FLOW_MOD)  # A rule names a meter that is not there any more
+        self.assertTrue(self.controller._can(1, "meters"))
+        self.packet_in(self.switch, src=4)
+        self.assertEqual(self.limits(self.switch)[0], [4, 4], "sent again")
+        self.assertIn((2, 4), self.controller.limited_ports, "another switch")
+        refuse(ofproto_v1_3.OFPT_METER_MOD)  # The switch refuses the meter itself
+        self.assertFalse(self.controller._can(1, "meters"))
+        refuse(ofproto_v1_3.OFPT_FLOW_MOD)
+        self.packet_in(self.switch, src=4)
+        self.assertEqual(self.limits(self.switch)[0], [4, 4], "it would refuse them again and again")
+
     def test_a_switch_without_meters_keeps_the_rules_without_a_limit(self):
         self.controller.switch_features_handler(SimpleNamespace(msg=SimpleNamespace(datapath=self.switch)))
         self.packet_in(self.switch, src=4)

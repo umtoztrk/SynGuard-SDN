@@ -99,7 +99,7 @@ MAX_BROADCASTS_PER_SECOND = 300
 MAX_PACKETS_WHILE_BUSY = 50
 BUSY_SECONDS = 3  # Reported only after this time, because the start of a fast stream can look the same for a moment
 # How long a thread of Python may keep others waiting, in seconds. With the usual 0.005, sending a rule often waits for
-# the evaluation. In the lab the controller then handled about 250 new conversations per second instead of 400.
+# the evaluation. At the end of stage 2 the controller then handled about 250 new conversations per second instead of 400.
 THREAD_SWITCH_SECONDS = 0.0005
 
 # Only the port where a packet enters the network counts it. Between two switches, an attacker could use up the

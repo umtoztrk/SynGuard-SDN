@@ -394,6 +394,8 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         msg = ev.msg
         datapath = msg.datapath
         ofproto = datapath.ofproto
+        if self.datapaths.get(datapath.id) is not datapath:
+            return  # Read late, from a connection that has ended. What we learn from it must not count for the present one
         in_port = msg.match['in_port']  # Find which port the packet entered the switch from.
         self._count_packet_in()
         if self._is_shed(datapath.id, in_port, msg.data):
