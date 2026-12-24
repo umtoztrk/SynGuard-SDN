@@ -5,6 +5,7 @@ import os
 import struct
 import sys
 import threading
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -759,6 +760,18 @@ class WatchingSwitches(ControllerTest):
             stop.set()
             thread.join()
         self.assertEqual(errors, [])
+
+    def test_rules_sent_since_the_question_count_for_the_limit(self):
+        """The answer of the switch does not know them yet. The faster the controller, the more were forgotten."""
+        flow = ("a", "b", "10.0.0.1", "10.0.0.2", 6)
+        old, new = (*flow[:2], "10.0.0.8", *flow[3:]), (*flow[:2], "10.0.0.9", *flow[3:])
+        self.connect(FakeSwitch(1))
+        self.assertTrue(self.controller._has_room(1, 3, old))
+        asked = time.monotonic() + 1  # Long after the first rule, which has ended meanwhile
+        with mock.patch("time.monotonic", return_value=asked + 0.1):
+            self.assertTrue(self.controller._has_room(1, 3, new))
+        self.controller._measure(self.controller.datapaths[1], [], asked + 0.2, asked)
+        self.assertEqual((self.controller.active[1], dict(self.controller.rule_counts[1])), ({new}, {3: 1}))
 
     def test_meters_have_small_numbers_that_never_overlap(self):
         """Open vSwitch announces that it accepts numbers up to 200,000."""

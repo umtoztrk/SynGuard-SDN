@@ -49,6 +49,9 @@ OLD_RULE_SECONDS = 3
 # After an unexpected error, a thread waits for this long. Otherwise one that comes back at once would keep everybody busy.
 ERROR_PAUSE_SECONDS = 0.5
 
+# A rule and the question for the counters can leave in another order than they were noted
+RULE_MARGIN_SECONDS = 0.2
+
 # Rules of finished connections are removed after this time. Otherwise every forged address
 # would leave one behind forever and slow down all later measurements.
 IDLE_SECONDS = 30

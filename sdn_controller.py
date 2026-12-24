@@ -146,6 +146,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.block_numbers = itertools.count(random.getrandbits(31))
         self.active = {}  # Per switch: the conversations that have a rule.
         self.rule_counts = {}  # Per switch: how many rules it has for the packets of each port.
+        self.young_rules = {}  # Per switch: conversations whose rule may be missing in the next answer, when it was sent, and the port.
         # Per switch, port, and whether they start conversations: since when counted, and the packets.
         self.without_rule = keep(SOURCE_WINDOW_SECONDS, when=0)
         # Per sender and receiver of packets that reached us: when they entered the network last, at which switch and
@@ -339,8 +340,8 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             for notes in (self.installed, self.sources, self.new_hosts, self.blocked_hosts, self.without_rule, self.exact_since, self.exact_flags):
                 for key in [key for key in list(notes) if key[0] == datapath.id]:  # The evaluation can add to them meanwhile
                     notes.pop(key, None)
-            self.rule_counts.pop(datapath.id, None)
-            self.active.pop(datapath.id, None)
+            for notes in (self.rule_counts, self.active, self.young_rules):
+                notes.pop(datapath.id, None)
             for port in list(getattr(datapath, "ports", ())):  # OS-Ken has asked for them already
                 self._prepare_port(datapath, port)
         # If the switch is disconnected (dead) from the network, remove it from the dictionary.
@@ -570,6 +571,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
                 event.states[dpid] = "none"  # Nothing is dropped
                 self._report(event)
             return False
+        self.young_rules.setdefault(dpid, {})[flow] = (time.monotonic(), port)  # First, see _count_rules
         counts[port] += 1
         self.active.setdefault(dpid, set()).add(flow)
         return True
@@ -745,7 +747,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         for dpid in [dpid for dpid, since in list(self.connected.items())
                      if dpid not in self.datapaths and now - since > FORGET_SWITCH_SECONDS]:
             for notes in (self.connected, self.measured, self.flow_stats, self.mac_to_port, self.home_ports, self.known_addresses,
-                          self.active, self.rule_counts, self.loads):
+                          self.active, self.rule_counts, self.young_rules, self.loads):
                 notes.pop(dpid, None)
             self.uncounted.discard(dpid)
             self.prepared.discard(dpid)
@@ -988,7 +990,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             return  # The switch has reconnected since
         try:
             self._check_blocks(datapath, stats, requested, received)
-            self._judge(datapath, self._measure(datapath, stats, received), received)
+            self._judge(datapath, self._measure(datapath, stats, received, requested), received)
         finally:
             with self.stats_lock:
                 if self.datapaths.get(datapath.id) is datapath:

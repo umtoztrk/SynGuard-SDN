@@ -12,7 +12,8 @@ from described import DescribedPorts
 from guessing import UnknownPorts
 from limits import (
     AI_PAUSE_SECONDS, AI_URL, ANSWERED_SHARE, BLOCK_SECONDS, CHARTED_FLOWS, FLOWS_PER_REQUEST, LOAD_SECONDS, MAX_EXACT_COUNTERS, MAX_LOAD_SECONDS,
-    MAX_REPORTED_RATE, MIN_BYTES_PER_CONFIRMATION, MIN_RATE_FOR_COUNTERS, MIN_UNCLEAR_FLAGS, NOT_COUNTED, OLD_RULE_SECONDS, say)
+    MAX_REPORTED_RATE, MIN_BYTES_PER_CONFIRMATION, MIN_RATE_FOR_COUNTERS, MIN_UNCLEAR_FLAGS, NOT_COUNTED, OLD_RULE_SECONDS,
+    RULE_MARGIN_SECONDS, say)
 import switch_rules
 from switch_rules import COUNT_COOKIE, FORWARD_PRIORITY, IPV4, IPV6, SLOW_PRIORITY, WIDE_PRIORITY
 
@@ -124,7 +125,8 @@ class Detection(DescribedPorts, UnknownPorts):
         return now, delta if delta[0] > 0 and delta[2] > 0.01 else None
 
     # Compares the counters with those of the last answer. Returns the flows that have sent packets since.
-    def _measure(self, datapath, stats, received):
+    # requested: when the switch was asked. Rules that were sent later are missing in the answer.
+    def _measure(self, datapath, stats, received, requested=float("inf")):
         dpid = datapath.id
         previous = self.flow_stats.get(dpid, {})
         old_connection, old_received = self.measured.get(dpid, (datapath, received))
@@ -194,14 +196,25 @@ class Detection(DescribedPorts, UnknownPorts):
 
         # Only flows that still exist are kept, so forged addresses cannot fill the memory
         self.flow_stats[dpid] = current
-        self.active[dpid] = active
-        self.rule_counts[dpid] = counts
+        self._count_rules(dpid, active, counts, requested)
         self.measured[dpid] = (datapath, received)
         self._note_flags(dpid, flows, {port: rates for port, rates in flags.items() if port in complete}, exact, received)
         for port, rate, size in ipv6:
             if rate > MAX_NORMAL_PKTS_PER_S and size < SMALL_PACKET_BYTES:
                 self._limit_ipv6(datapath, port, rate)
         return flows
+
+    # The rules of a switch. With a thousand new conversations per second, those that were sent since the question count as
+    # well, or the table would get more rules than allowed.
+    def _count_rules(self, dpid, active, counts, requested):
+        self.active[dpid], self.rule_counts[dpid] = active, counts  # From now on, _has_room adds new ones here
+        young = self.young_rules.get(dpid, {})
+        for flow, (sent, port) in list(young.items()):
+            if sent < requested - RULE_MARGIN_SECONDS:
+                young.pop(flow, None)
+            elif flow not in active:
+                active.add(flow)
+                counts[port] += 1
 
     # A conversation goes on, although no packet reaches the controller
     def _goes_on(self, dpid, port, key, received, is_first):
