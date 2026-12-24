@@ -2163,6 +2163,23 @@ class MonitorMode(NetworkTest):
         for switch, port, most in ((4, 2, 500), (2, 2, 3300), (3, 3, 3300)):
             self.assertLess(self.network.switches[switch].packet_ins[port], most, f"switch {switch}")
 
+    def test_a_busy_controller_asks_for_less_copies(self):
+        """What it ignores because it is busy is not counted for the other limits, so it would never ask for a pause."""
+        for mitigation, expected in (("monitor", True), ("block", False)):
+            self.start(MITIGATION=mitigation)
+            number = itertools.count()
+
+            def flood(_):
+                for _ in range(30):
+                    n = next(number)
+                    self.h[4].send(2, flags=SYN, src_ip=f"10.50.{n // 250}.{n % 250 + 1}")
+            with mock.patch.object(self.network.controller, "events", SimpleNamespace(qsize=lambda: 128, maxsize=128)):
+                self.run_for(4, flood)
+            pauses = [rule for rule in self.network.switches[2].all_rules() if rule.message.priority == switch_rules.LIMIT_PRIORITY and rule.message.cookie == switch_rules.WATCH_COOKIE]
+            self.assertEqual(bool(pauses), expected, mitigation)
+            if expected:  # Everything arrives nevertheless
+                self.assertEqual(self.network.arrived(2, src=mac(4), flags=SYN), next(number))
+
     def test_no_rule_of_the_security_can_drop_or_limit(self):
         self.start(MITIGATION="monitor")
         self.run_for(5, *self.everything())

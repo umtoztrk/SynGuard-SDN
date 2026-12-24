@@ -452,6 +452,9 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         if now - started > 1:  # seconds: how many in a row had too many packets
             started, count, seconds = now, 0, seconds + 1 if count > MAX_PACKETS_WHILE_BUSY and now - started <= 2 else 0
         self.while_busy[(dpid, port)] = (started, count + 1, seconds)
+        if count == MAX_PACKETS_WHILE_BUSY and self._forwards_by_itself(dpid) and dpid in self.datapaths:
+            # In monitor mode nothing else would stop the copies: what is ignored here is not counted for any other limit
+            self._stop_copies(self.datapaths[dpid], port)
         if count == MAX_PACKETS_WHILE_BUSY and seconds >= BUSY_SECONDS - 1 and self.policy.port(dpid, port).kind != "switch":
             self._report(self._event("overload", (dpid, port), {dpid: "monitor" if self.monitor_only else "limited"}, reason=
                          f"The controller cannot keep up with the new conversations from switch {dpid}, port {port}"))
