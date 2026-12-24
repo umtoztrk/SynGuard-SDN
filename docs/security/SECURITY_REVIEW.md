@@ -615,6 +615,26 @@ and the backend stopped and the AI service killed once in about 85 seconds. One 
 The scenarios of stage 2 have the same results as before, see [stage2.5/](stage2.5/): only attackers are blocked, all seven incidents of an outage arrive once,
 with a full disk 703 of 703, and in monitor mode 343,331 packets of a flood arrive, compared with 343,357 without a controller.
 
+## Stage 3B: telemetry
+
+- **New, fixed: in monitor mode a flood kept the controller busy for minutes.** A switch sent a copy of every packet without a rule. A flood
+  sent them faster than the controller could read, so the rule that ends the copies came late, and more copies followed. With a new flood
+  every four seconds, the code before stage 3B used a whole processor, and went on for more than a minute after the last one (75 s of processor
+  time in that minute). In a recording, a switch was not measured for 69 seconds. Now the switch limits the copies to 500 per second with the
+  meter that OpenFlow has for the controller. Forwarded packets do not pass this meter: in the lab 100 % of them arrived. In the same test the
+  controller used 0 s in the minute after the floods. Without monitor mode nothing has changed, meters had limited these packets already.
+  Two earlier attempts of mine were not good enough. The second one stopped the copies of a link for ten seconds, which hid the answers to
+  streams that had just started, so the first recording of the pilot was discarded.
+- **New, open: memory of Open vSwitch under dense floods in monitor mode.** It grew from 18 to about 850 MB in four minutes with 51 floods, and
+  did not get smaller within two minutes after them. The code before stage 3B shows the same (705 MB in two minutes), and the limit for
+  copies does not change it, so the copies are not the reason. The reason has not been found. Sessions of the data set have at most four attacks.
+- **Recordings are sensitive.** They hold all addresses of the network. They are off by default, readable only for the owner, and not encrypted.
+- The telemetry cannot delay a decision: it gets copies, and drops them if it is too slow. A test compares all decisions, rules and arrived
+  packets with and without it.
+- `datalab/attacks.py` sends floods. It works only in a container without a network that `session.py` has checked, and only to addresses of the lab.
+- Checked again: SG-H1 to SG-N5 and Y-2 to Y-7 are unchanged. Y-1 (60 minutes with the last fix) stays open until the end of 3B. A run of 15
+  minutes with 203 attacks showed stable memory (74 MB), and every lost answer belongs to a connection that the test itself had cut.
+
 ## False positives and accepted results
 
 | Tool | Result | Assessment |
