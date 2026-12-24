@@ -15,7 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from datalab import attacks, labels, plan, quality, traffic
+from datalab import attacks, labels, manifest, plan, quality, traffic
 from datalab.networks import NETWORKS, RESERVED
 from network_policy import policy_from
 from telemetry import schema
@@ -243,6 +243,13 @@ class Quality(unittest.TestCase):
         rows = [{"job": "c1", "asked": 5}, {"job": "c2", "asked": 0}]
         self.assertEqual(quality.everybody_worked(jobs, rows, 300)[0]["value"], 1)
 
+    def test_packets_that_nobody_has_measured(self):
+        """In the first recording of the pilot, a stream that started fast had no answers for ten seconds, and all checks passed."""
+        rows = [{"switch": switch, "received": float(n), "offset": float(n), "unmeasured_share": 0.0, "unmeasured_elsewhere": 0.0} for n in range(300) for switch in (1, 2)]
+        blind = [row | {"unmeasured_elsewhere": 5000.0} if row["switch"] == 1 and 3 <= row["offset"] < 13 else row for row in rows]
+        for windows, quiet, is_right in ((rows, lambda _: True, True), (blind, lambda _: True, False), (blind, lambda offset: offset > 20, True)):
+            self.assertEqual(quality.is_accepted(quality.unmeasured(windows, quiet)), is_right)
+
     def test_one_busy_client_does_not_hide_the_others(self):
         def client(job, asked, answered, expected=1.0):
             return {"job": job, "host": "h1", "profile": "dns", "second": 5, "asked": asked, "answered": answered, "expected": expected}
@@ -291,6 +298,22 @@ class Packets(unittest.TestCase):
             with mock.patch.object(attacks, "MARK", Path(folder)), mock.patch.object(sys, "argv", ["attacks.py", "0", attack, ""]):
                 attacks.main()
             run.assert_called_once()
+
+
+class Integrity(unittest.TestCase):
+    def test_every_change_of_a_data_set_is_noticed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            session = Path(folder) / "tree-calm-1"
+            session.mkdir()
+            for name in ("session.json", "labels.csv", "session.log"):
+                (session / name).write_text(name, encoding="utf-8")
+            lines = [f"{value}  {name}" for name, value in manifest.manifest(folder).items()]
+            self.assertEqual([line.split()[1] for line in lines], ["tree-calm-1/labels.csv", "tree-calm-1/session.json"])
+            self.assertEqual(manifest.differences(folder, lines), [])
+            (session / "labels.csv").write_text("labels.csV", encoding="utf-8")
+            (session / "session.json").unlink()
+            (session / "windows.parquet").write_bytes(b"new")
+            self.assertEqual(manifest.differences(folder, lines), ["changed: tree-calm-1/labels.csv", "missing: tree-calm-1/session.json", "new: tree-calm-1/windows.parquet"])
 
 
 class Clients(unittest.TestCase):

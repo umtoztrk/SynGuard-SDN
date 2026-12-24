@@ -9,7 +9,6 @@ features   calculate the features while the controller runs, and write them to a
 
 TELEMETRY_FOLDER is where the files go. Recordings contain the addresses of the network, so keep them as safe as the incidents."""
 from collections import deque
-import os
 from pathlib import Path
 import subprocess
 import sys

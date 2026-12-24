@@ -11,6 +11,7 @@ LIMITS = {
     "unseen_seconds": 0.05,         # Of an attack: the network card of the attacker has sent less than half of what its record says
     "extra_packets": 0.5,           # Of an attack that is mixed with honest traffic: so many more packets than right before and after it
     "missing_seconds": 0.01,        # At the start and the end of the session, for each switch
+    "unmeasured_answers": 0.01,     # Of the answers of the switches while nobody attacks: packets were forwarded without a rule of their own
 }
 LATE_SECONDS = 1.5
 RECOVERY_SECONDS = 10               # After a failure or an attack, clients need some time. TCP waits longer after each loss
@@ -36,6 +37,21 @@ def answers(rows, begin, end, switches):
     worst = max(missing.values())
     result.append(check("every switch was measured all the time", worst, LIMITS["missing_seconds"], worst <= LIMITS["missing_seconds"], f"missing share per switch: {missing}"))
     return result
+
+
+def unmeasured(windows, quiet):
+    """Packets without a rule of their own are in no window, and answers can be among them. That is normal in a flood from random addresses.
+    At any other time it means that the controller has stopped to look at new conversations, and answered_share is wrong."""
+    answers_, gaps = set(), set()
+    for row in windows:
+        if quiet(row["offset"]):
+            name = row["switch"], row["received"]
+            answers_.add(name)
+            if row["unmeasured_share"] > 0 or row["unmeasured_elsewhere"] > 0:
+                gaps.add(name)
+    share = len(gaps) / len(answers_) if answers_ else 0.0
+    return [check("everything was measured while nobody attacked", round(share, 4), LIMITS["unmeasured_answers"], share <= LIMITS["unmeasured_answers"],
+                  f"{len(gaps)} of {len(answers_)} answers of the switches had packets without a rule of their own")]
 
 
 def attack_rates(attacks):

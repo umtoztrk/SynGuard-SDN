@@ -62,7 +62,7 @@ COUNTERS = "packet and byte counters of the conversation rules (OFPFlowStats)"
 
 FEATURES = (
     Feature("rate", "R = sum of r_i, for a new rule its packets / interval", "packets/s", COUNTERS, NOW, ALWAYS, NEVER, 0, math.inf, "one pass over the rules, no message",
-            "Open vSwitch updates its counters up to 0.5 s late, so single seconds can be too high or too low. The mean over several seconds is right.", True),
+            "Open vSwitch collects its counters every 0.5 s, so they are up to half a second old. A steady stream is measured within 2 %, but a part of a burst can appear in the next window.", True),
     Feature("mean_size", "sum of r_i * max(60, s_i) / R", "bytes per packet", COUNTERS, NOW, ALWAYS, NEVER, 60, 65535, "same pass",
             "On the wire, with the Ethernet header. Only comparable if the network cards do not merge packets (GRO, TSO)."),
     Feature("small_share", "sum of r_i with s_i < 128 / R", "share", COUNTERS, NOW, ALWAYS, NEVER, 0, 1, "same pass",
@@ -153,8 +153,8 @@ def model_input(row, names=S1):
 
 
 def fingerprint():
-    """Changes with every definition and setting."""
-    content = [asdict(SETTINGS), [asdict(feature) for feature in FEATURES]]
+    """Changes with every definition and setting, but not with the remarks about them."""
+    content = [asdict(SETTINGS), [{name: value for name, value in asdict(feature).items() if name not in ("cost", "limits")} for feature in FEATURES]]
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()[:16]
 
 

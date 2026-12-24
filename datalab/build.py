@@ -246,7 +246,7 @@ def clients_table(folder, run):
     return rows
 
 
-def label_all(windows, answers, attacks, run, net):
+def label_all(windows, answers, attacks, run, net, seconds):
     plan, begin = run["plan"], run["begin"]
     real = [attack for attack in attacks if isinstance(attack, labels.Attack)]
     honest = labels.honest_pairs(plan, net, OUTSIDE if plan["has_nat"] else None)
@@ -259,6 +259,8 @@ def label_all(windows, answers, attacks, run, net):
     for window in windows:
         window |= {"session": plan["session"], "offset": window["received"] - begin}
         window |= labels.label(window, before[(window["switch"], window["received"])], real, honest, delay, is_complete=window["unmeasured_share"] == 0)
+        if window["offset"] < window["interval"] or window["offset"] > seconds:  # The lab is being prepared, or everybody is stopping
+            window |= {"label": labels.UNCERTAIN, "why": "not completely inside of the session"}
 
 
 def windows_table(windows):
@@ -294,7 +296,7 @@ def build(folder):
     windows, answers = features(folder / "counters.parquet", start)
     compared, different = differences(windows, folder / "features.csv.gz")
     attacks, links, clients = attacks_of(folder, run, net), read_csv(folder / "links.csv"), clients_table(folder, run)
-    label_all(windows, answers, attacks, run, net)
+    label_all(windows, answers, attacks, run, net, end - run["begin"])
     write(windows_table(windows), folder / "windows.parquet")
     attack_rows = labels_table(run, attacks, windows, answers, links)
     write_csv(folder / "labels.csv", attack_rows, ["attack", "kind", "tool", "group", "host", "switch", "port", "target_host", "target", "target_port", "sources", "size", "planned_start", "planned_seconds",
@@ -311,6 +313,9 @@ def build(folder):
     checks += quality.answers(answers, run["begin"], end, net.switches)
     checks += [quality.check("live and recorded features are the same", len(different), 0, not different, f"{compared} values compared. {different[:3] if different else ''}"),
                quality.check("nothing was lost on the way to the recording", lost + worker["lost_frames"] + worker["errors"], 0, not (lost or worker["lost_frames"] or worker["errors"] or worker["stopped"]), worker["stopped"])]
+    spans = [(attack.record.first - run["begin"], attack.record.last - run["begin"]) for attack in attacks if isinstance(attack, labels.Attack)]
+    # A pause of the copies lasts ten seconds, so it can go on after the flood that has caused it
+    checks += quality.unmeasured(windows, lambda offset: offset > 0 and not any(start <= offset <= end + 12 for start, end in spans))
     checks += quality.attack_rates(attack_rows) + quality.honest_answers(clients, is_quiet(run, attacks)) + quality.labels_and_counters(attack_rows)
     checks += quality.everybody_worked(plan["jobs"], clients, end - run["begin"])
     checks += quality.values(windows, schema.FEATURES, {"completed_share"})

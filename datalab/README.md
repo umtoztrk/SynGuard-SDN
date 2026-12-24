@@ -29,6 +29,7 @@ real programs, TCP and the scheduler of the computer take part. The sessions go 
 | `labels.py` | Windows → benign, attack, answer or uncertain. Knows neither the features nor the decisions of the controller |
 | `quality.py` | The checks that decide whether a session belongs to the data set |
 | `build.py` | Recording → tables. Its first lines describe every file of a session |
+| `manifest.py` | One SHA-256 per file, to prove later that nothing has changed |
 | `analyse.py`, `figures.py` | Describe the recorded sessions. Nothing is trained |
 
 ## Calculate new features without recording again

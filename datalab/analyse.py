@@ -18,6 +18,7 @@ LABELS = ("benign", "attack", "answer", "uncertain")
 SUSPICIOUS_AUC = 0.99            # From the plan: a single feature that is better needs an explanation
 SAME = 0.95                      # Features with a higher rank correlation tell nearly the same
 KEYS = ["session", "switch", "port", "target", "group"]
+LAGS = [round(0.05 * n, 2) for n in range(13)]   # Seconds that a counter can be late
 
 
 def load(folder, only_accepted=True):
@@ -164,29 +165,61 @@ def fingerprints(data):
     return pd.DataFrame(rows)
 
 
+def counted_and_sent(about):
+    """For each computer that is alone at its port: the packets that the switch has counted since its last answer, and those that have left the
+    network card in the same time, for every lag in LAGS."""
+    net, folder, begin = NETWORKS[about["plan"]["network"]], about["folder"], about["clock_at_start"]
+    links, windows = pd.read_parquet(folder / "links.parquet"), pd.read_parquet(folder / "windows.parquet", columns=["switch", "port", "received", "interval", "rate", "unmeasured_share"])
+    for host in net.hosts:
+        if host.kind != "host":
+            continue
+        card, mine = links[links.computer == host.name], windows[(windows.switch == host.switch) & (windows.port == host.port)]
+        mine = mine.assign(packets=mine.rate * mine.interval / (1 - mine.unmeasured_share)).groupby("received").agg(packets=("packets", "sum"), interval=("interval", "first")).reset_index()
+        if len(mine) < 30:
+            continue
+        for lag in LAGS:
+            mine[lag] = np.interp(mine.received - lag, card["at"], card.tx_packets) - np.interp(mine.received - mine.interval - lag, card["at"], card.tx_packets)
+        yield mine.assign(host=host.name, switch=host.switch, part=((mine.received - begin) // 30).astype(int))
+
+
 def accuracy(sessions):
-    """Compares the packets that the switches have counted with those that have left the network card of each computer, which is alone at
-    its port. Returns the relative error for answers of one second, and for several of them together."""
-    rows = []
+    """Compares the packets that the switches have counted with those that have left the network cards. Open vSwitch collects its counters
+    every half second, so they are late by a time that is different for each switch and drifts slowly. Without looking for it, a comparison
+    shows its own error. Returns the relative errors for one answer and for several together, and the lags that were found."""
+    rows, lags = [], []
     for name, about in sessions.items():
-        net, folder = NETWORKS[about["plan"]["network"]], about["folder"]
-        links, windows = pd.read_parquet(folder / "links.parquet"), pd.read_parquet(folder / "windows.parquet", columns=["switch", "port", "received", "interval", "rate", "unmeasured_share"])
-        load = pd.read_csv(folder / "load.csv")
+        load = pd.read_csv(about["folder"] / "load.csv")
         busy = np.diff(load.cpu_busy) / np.diff(load["at"]) / load.cpu_count[0]
-        for host in net.hosts:
-            if host.kind != "host":
-                continue
-            card, mine = links[links.computer == host.name], windows[(windows.switch == host.switch) & (windows.port == host.port)]
-            mine = mine.assign(packets=mine.rate * mine.interval / (1 - mine.unmeasured_share)).groupby("received").agg(packets=("packets", "sum"), interval=("interval", "first")).reset_index()
-            if len(mine) < 30:
-                continue
-            # Without the time that the counters need, every start would look like an error
-            sent = np.interp(mine.received - 0.25, card["at"], card.tx_packets) - np.interp(mine.received - mine.interval - 0.25, card["at"], card.tx_packets)
+        hosts = list(counted_and_sent(about))
+        found = {}
+        for place, group in pd.concat(hosts).groupby(["switch", "part"]):
+            group = group[group[LAGS[len(LAGS) // 2]] > 50]
+            if len(group) >= 8:
+                found[place] = LAGS[np.argmin([(group.packets - group[lag]).abs().sum() for lag in LAGS])]
+        lags += [{"session": name, "switch": switch, "part": part, "lag": lag} for (switch, part), lag in found.items()]
+        for mine in hosts:
+            lag = [found.get(place, np.nan) for place in zip(mine.switch, mine.part)]
+            sent = np.array([row[value] if value == value else np.nan for row, value in zip(mine[LAGS].to_dict("records"), lag)])
             for count in (1, 3, 5, 10):
                 a, b = (pd.Series(values).rolling(count).sum()[count - 1::count] for values in (mine.packets, sent))
                 error = ((a - b) / b)[b > 50 * count]
-                rows += [{"session": name, "host": host.name, "answers": count, "error": value, "rate": rate / count, "cpu": np.interp(at, load["at"][1:], busy)}
+                rows += [{"session": name, "host": mine.host.iloc[0], "answers": count, "error": value, "rate": rate / count, "cpu": np.interp(at, load["at"][1:], busy)}
                          for value, rate, at in zip(error, b[b > 50 * count], mine.received.iloc[error.index])]
+    return pd.DataFrame(rows), pd.DataFrame(lags)
+
+
+def steady(sessions):
+    """Attacks with a constant rate are the best test: here the record of the attacker says how many packets there were in each second."""
+    rows = []
+    for name, about in sessions.items():
+        windows, attacks = pd.read_parquet(about["folder"] / "windows.parquet"), pd.read_csv(about["folder"] / "labels.csv")
+        for one in attacks[(attacks.sent > 0) & ~attacks.kind.isin(["pulse", "ramp", "hidden", "syn-random"])].itertuples():
+            mine = windows[(windows.label == "attack") & (windows.attack == one.attack) & (windows.switch == one.switch) & (windows.port == one.port) & (windows.why == "only the attacker sends here")]
+            alone = len(attacks[(attacks.attack == one.attack) & (attacks.switch == one.switch) & (attacks.port == one.port)]) == 1
+            if len(mine) >= 10 and alone:
+                error = mine.rate / mine.rate.median() - 1
+                rows.append({"session": name, "attack": one.attack, "kind": one.kind, "tool": one.tool, "windows": len(mine), "rate": round(mine.rate.median()),
+                             "p5": round(error.quantile(0.05), 4), "p95": round(error.quantile(0.95), 4), "largest": round(error.abs().max(), 4)})
     return pd.DataFrame(rows)
 
 
@@ -235,7 +268,7 @@ def found_by_the_rules(sessions):
         for attack, part in attacks[attacks.sent > 0].groupby("attack"):
             start, end = part.start.min(), part.end.max()
             during = real[(real["at"] - begin >= start) & (real["at"] - begin <= end + 3)]
-            during = during[[is_about(report, part) for report in during.itertuples()]]
+            during = during[np.array([is_about(report, part) for report in during.itertuples()], dtype=bool)]
             used |= set(during.id)
             rows.append({"session": name, "attack": attack, "kind": part.kind.iloc[0], "packets_per_second": round(part.sent.sum() / (end - start)), "reports": during.id.nunique(),
                          "seconds_until_the_first": round(during["at"].min() - begin - start, 1) if len(during) else None, "kinds_of_reports": " ".join(sorted(during.kind.unique()))})
@@ -258,8 +291,9 @@ def main():
     data = everything[everything.session.isin(accepted)]
     tables = {"sessions": overview(everything, sessions), "features": describe(data), "auc": separations(data), "correlation": relations(data).round(4).reset_index(names="feature"), "shift": shifts(data),
               "fingerprints": fingerprints(data), "service": service(accepted), "rules": found_by_the_rules(accepted)}
-    errors = accuracy(accepted)
+    errors, tables["lags"] = accuracy(accepted)
     tables["accuracy"] = errors.groupby("answers").error.describe(percentiles=[0.05, 0.25, 0.5, 0.75, 0.95]).reset_index()
+    tables["steady"] = steady(accepted)
     tables["checks"] = pd.DataFrame([{"session": name, **{key: str(value) if isinstance(value, list) else value for key, value in one.items()}} for name, about in sessions.items() for one in about["quality"]["checks"]])
     for name, table in tables.items():
         table.to_csv(output / f"{name}.csv", index=False, lineterminator="\n")
@@ -275,7 +309,7 @@ def main():
         "suspicious_in_a_part": [f"{row.part}: {row.feature} {max(either_way(row.auc), row.auc_of_ranges):.3f}" for row in tables["auc"].itertuples()
                                  if row.feature in S1 and row.part.startswith(("protocol", "network")) and max(either_way(row.auc), row.auc_of_ranges) >= SUSPICIOUS_AUC],
         "auc_of_ranges": tables["auc"][tables["auc"].part == "all"].set_index("feature").auc_of_ranges.round(4).to_dict(), "timing": timing(data, accepted),
-        "error_and_cpu": round(float(errors[errors.answers == 1][["cpu", "error"]].assign(error=lambda t: t.error.abs()).rank().corr().iloc[0, 1]), 3), "megabytes": round(float(tables["sessions"].mb.sum()), 1)}
+        "error_and_cpu": round(float(errors[errors.answers == 1][["cpu", "error"]].assign(error=lambda t: t.error.abs()).rank().corr().iloc[0, 1]), 3), "lag_of_the_counters": tables["lags"].lag.quantile([0.05, 0.25, 0.5, 0.75, 0.95]).round(2).to_dict(), "megabytes": round(float(tables["sessions"].mb.sum()), 1)}
     (output / "summary.json").write_text(json.dumps(summary, indent=1, default=float), encoding="utf-8")
     if len(sys.argv) > 3:
         from datalab import figures

@@ -18,7 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from virtual_network import ACK, POLICY, RST, SYN, TCP, UDP, Network, as_message, constant, ofp, rule_as_bytes
+from virtual_network import POLICY, RST, SYN, TCP, UDP, Network, as_message, constant, ofp, rule_as_bytes
 
 from network_policy import load_policy, policy_from
 import switch_rules
@@ -269,7 +269,7 @@ class OverTime(unittest.TestCase):
 
 class Schema(unittest.TestCase):
     # A new definition needs a new version. Then put its fingerprint here.
-    KNOWN = {"1.1.0": "3e17ae2d430d6fcc"}
+    KNOWN = {"1.1.0": "1c6c5a57054199a4"}
 
     def test_a_definition_does_not_change_without_a_new_version(self):
         self.assertEqual(schema.fingerprint(), self.KNOWN[schema.FEATURE_VERSION])

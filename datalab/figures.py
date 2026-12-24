@@ -6,7 +6,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from telemetry.schema import LOG, S1, S2
+from telemetry.schema import S1, S2
 
 BLUE, ORANGE, AQUA, GRAY, INK, MUTED, GRID = "#257de0", "#f47230", "#00b894", "#9c9c9c", "#191919", "#666666", "#e6e6e6"
 COLORS = {"benign": BLUE, "attack": ORANGE, "answer": AQUA, "uncertain": GRAY}
@@ -50,9 +50,9 @@ def labels(tables, save):
     for name in ("attack", "answer", "uncertain"):
         right.barh(places, table[name], left=begin, height=0.55, color=COLORS[name], edgecolor="white", linewidth=1, label=TURKISH[name])
         begin += table[name].to_numpy()
-    for place, attack, whole in zip(places, table.attack, begin):
-        right.annotate(f"saldırı {number(attack)}" if attack else "saldırısız oturum", (whole, place), xytext=(4, 0), textcoords="offset points", va="center", fontsize=9)
-    right.set_xlim(0, begin.max() * 1.28)
+    for place, attack, whole, kinds in zip(places, table.attack, begin, table.attacks):
+        right.annotate(f"saldırı {number(attack)}" if attack else "saldırı var, kesin penceresi yok" if kinds else "saldırısız oturum", (whole, place), xytext=(4, 0), textcoords="offset points", va="center", fontsize=9)
+    right.set_xlim(0, begin.max() * 1.32)
     right.set_title("Saldırıyla ilgili pencere sayısı")
     right.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.07), ncols=3)
     save(figure, "etiketler.png")
@@ -69,7 +69,7 @@ def distributions(data, save):
             axis.plot([low, high], [place, place], color=COLORS[label], linewidth=2, solid_capstyle="round")
             axis.plot([a, b], [place, place], color=COLORS[label], linewidth=7, solid_capstyle="butt", alpha=0.45)
             axis.plot(middle, place, "o", color=COLORS[label], markersize=8, markeredgecolor="white", markeredgewidth=1.5)
-        if name in LOG:
+        if name in ("rate", "excess"):
             axis.set_xscale("symlog", linthresh=1)
         axis.set_title(NAMES[name], fontsize=10)
         axis.tick_params(axis="x", labelsize=8)
@@ -114,7 +114,7 @@ def separation(tables, save):
         axis.plot(value, place, "o", color=BLUE, markersize=9, markeredgecolor="white", markeredgewidth=1.5)
         axis.annotate(number(value, 3), (value, place), xytext=(0, 8), textcoords="offset points", ha="center", fontsize=8.5)
     axis.axvline(0.99, color=ORANGE, linewidth=1.5)
-    axis.annotate("inceleme sınırı 0,99", (0.99, len(names) - 0.55), xytext=(-5, 0), textcoords="offset points", ha="right", va="top", fontsize=9, color=MUTED, bbox=PLAIN)
+    axis.annotate("inceleme sınırı 0,99", (0.99, 0), xytext=(-5, 0), textcoords="offset points", ha="right", va="center", fontsize=9, color=MUTED, bbox=PLAIN)
     axis.set_xlim(0.35, 1.02)
     axis.set_xlabel("Tek başına ROC-AUC. Gri çizgi: dört ağdaki en düşük ve en yüksek değer. *: aday özellik")
     save(figure, "tek_ozellik_auc.png")
@@ -158,6 +158,8 @@ def example(data, sessions, save, name):
     for axis in axes:
         for row in attacks[attacks.sent > 0].groupby("attack").first().itertuples():
             axis.axvspan(row.start, row.end, color=ORANGE, alpha=0.08, linewidth=0)
+    for one in about["plan"]["failures"]:
+        axes[2].annotate(f"{one['host']} kablosu çekildi", (one["start"] + one["seconds"] + 3, 45), fontsize=8.5, color=MUTED)
     for row in attacks[attacks.sent > 0].groupby("attack").first().itertuples():
         axes[2].annotate(row.kind, ((row.start + row.end) / 2, 6), ha="center", fontsize=8.5, color=MUTED)
     save(figure, "ornek_oturum.png")

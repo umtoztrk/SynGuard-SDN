@@ -9,7 +9,7 @@ benign     nobody has attacked this target from this port, and the packets are n
 attack     packets of an attack were certainly counted here
 answer     caused by an attack, but not one: what the attacked computer answers, what somebody refuses whose address was forged, and what
            the system of the attacker sends by itself
-uncertain  the start or the end of an attack, packets of an attack that may also have been counted in the answer before or after, honest
+uncertain  the start or the end of an attack or of the session, packets of an attack that may also have been counted in the answer before or after, honest
            packets while the switch counts those of the attack elsewhere, or repeated answers among honest packets"""
 from bisect import bisect_right
 from itertools import accumulate
