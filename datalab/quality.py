@@ -1,0 +1,102 @@
+"""Checks one session. A session that fails a required check does not become a part of the data set, but it is counted and reported.
+
+The limits were written down before the first session was recorded, see document 08 of stage 3A. They are not changed to let a session pass."""
+import math
+
+LIMITS = {
+    "late_answers": 0.05,           # Share of the answers that came more than 1.5 s after the last one
+    "attack_rate": 0.5,             # Of the planned rate, at least
+    "honest_answers": 0.99,         # Of what an intact network would deliver, outside of attacks and failures
+    "packets_low": 0.8, "packets_high": 1.25,  # Packets of an attack that the switch has counted, compared with those that were sent
+    "missing_seconds": 0.01,        # Of the session, for each switch
+}
+LATE_SECONDS = 1.5
+RECOVERY_SECONDS = 10               # After a failure or an attack, clients need some time. TCP waits longer after each loss
+EARLIER_SECONDS = 10                # A request that was made shortly before a cable was pulled out has no answer either
+
+
+def check(name, value, limit, is_passed, detail="", is_required=True):
+    return {"check": name, "value": value, "limit": limit, "passed": bool(is_passed), "required": is_required, "detail": detail}
+
+
+def answers(rows, begin, end, switches):
+    """rows: switch, requested, received and interval of each answer."""
+    inside = [row for row in rows if row["interval"] is not None and begin <= row["received"] <= end]
+    late = sum(row["interval"] > LATE_SECONDS for row in inside)
+    share = late / len(inside) if inside else 1.0
+    result = [check("time between two answers", round(share, 4), LIMITS["late_answers"], share <= LIMITS["late_answers"],
+                    f"{late} of {len(inside)} came more than {LATE_SECONDS} s after the last one")]
+    missing = {}
+    for switch in switches:
+        seconds = {int(row["received"] - begin) for row in inside if row["switch"] == switch}
+        covered = sum(row["interval"] for row in inside if row["switch"] == switch)
+        missing[switch] = round(max(0.0, 1 - covered / (end - begin)), 4) if seconds else 1.0
+    worst = max(missing.values())
+    result.append(check("every switch was measured all the time", worst, LIMITS["missing_seconds"], worst <= LIMITS["missing_seconds"], f"missing share per switch: {missing}"))
+    return result
+
+
+def attack_rates(attacks):
+    """attacks: rows of labels.csv."""
+    result = []
+    for row in attacks:
+        share = row["sent_rate"] / row["planned_rate"] if row["planned_rate"] else 0
+        result.append(check(f"{row['attack']} from {row['host']} has reached its rate", round(share, 3), LIMITS["attack_rate"], share >= LIMITS["attack_rate"],
+                            f"{row['kind']} with {row['tool']}: {row['sent_rate']:.0f} of {row['planned_rate']:.0f} packets/s"))
+    return result
+
+
+def honest_answers(clients, quiet):
+    """clients: rows of clients.csv. quiet: tells for a second whether nothing disturbs it. Every client counts the same, because one
+    that asks a thousand times per second would hide all others."""
+    totals = {}
+    for row in clients:
+        if quiet(row["second"], row["host"]):
+            asked, answered, expected = totals.get(row["job"], (0, 0, 0))
+            totals[row["job"]] = asked + row["asked"], answered + row["answered"], expected + row["asked"] * row["expected"]
+    names = {row["job"]: f"{row['profile']} of {row['host']}" for row in clients}
+    shares = {job: answered / expected for job, (_, answered, expected) in totals.items() if expected}
+    asked, answered, _ = (sum(values) for values in zip(*totals.values())) if totals else (0, 0, 0)
+    everybody = sum(shares.values()) / len(shares) if shares else 0.0
+    worst = min(shares, key=shares.get, default=None)
+    return [check("honest clients are answered while nothing disturbs them", round(everybody, 5), LIMITS["honest_answers"], everybody >= LIMITS["honest_answers"],
+                  f"mean of {len(shares)} clients, compared with what an intact network would deliver. Together: {answered} of {asked}"),
+            check("the worst honest client", round(shares[worst], 5) if worst else None, LIMITS["honest_answers"], worst is not None and shares[worst] >= LIMITS["honest_answers"],
+                  f"{names[worst]} ({worst})" if worst else "", is_required=False)]
+
+
+def labels_and_counters(attacks, windows):
+    """What the switches have counted has to fit to what the attackers say, or a label is wrong."""
+    result = []
+    for row in attacks:
+        name, passed_on = f"{row['attack']} from {row['host']}", row["sent"] * (1 - row["loss"])
+        counted, seen = (value / passed_on if passed_on else 0 for value in (row["counted"], row["seen"]))
+        most = LIMITS["packets_high"] if row["is_alone"] else math.inf
+        result.append(check(f"{name}: packets sent and counted by the switch", round(counted, 3), [LIMITS["packets_low"], None if most == math.inf else most],
+                            LIMITS["packets_low"] <= counted <= most, f"{row['sent']} sent, {round(row['counted'])} counted at the entry" + ("" if row["is_alone"] else ", with honest packets")))
+        result.append(check(f"{name}: packets sent and seen at its network card", round(seen, 3), [LIMITS["packets_low"], None], seen >= LIMITS["packets_low"],
+                            f"{round(row['seen'])} left the computer in this time, with its honest traffic"))
+    outside = sum(row["label"] == "attack" and not row["is_in_time"] for row in windows)
+    result.append(check("attack windows outside of the time of an attack", outside, 0, outside == 0))
+    return result
+
+
+def values(windows, features, allowed_nan):
+    """Values that cannot be right."""
+    wrong, empty = [], {}
+    for feature in features:
+        for row in windows:
+            value = row[feature.name]
+            if math.isnan(value):
+                empty[feature.name] = empty.get(feature.name, 0) + 1
+            elif not feature.minimum <= value <= feature.maximum or math.isinf(value):
+                wrong.append((feature.name, value))
+    surprising = {name: count for name, count in empty.items() if name not in allowed_nan}
+    keys = [(row["switch"], row["port"], row["target"], row["group"], row["received"]) for row in windows]
+    return [check("values outside of their range", len(wrong), 0, not wrong, str(wrong[:5]) if wrong else ""),
+            check("missing values that should be there", sum(surprising.values()), 0, not surprising, f"missing: {empty}"),
+            check("windows that exist twice", len(keys) - len(set(keys)), 0, len(keys) == len(set(keys)))]
+
+
+def is_accepted(checks):
+    return all(one["passed"] for one in checks if one["required"])

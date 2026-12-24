@@ -1,0 +1,255 @@
+"""Describes the recorded sessions: numbers, distributions, relations between the features, and signs of leakage or of a biased lab.
+Nothing is trained here. A feature is only compared with the labels one at a time (ROC-AUC, which needs no model and no threshold).
+
+    python -m datalab.analyse <folder with the sessions> <folder for the results> [<folder for the figures>]
+"""
+from collections import Counter
+import json
+from pathlib import Path
+import sys
+
+import numpy as np
+import pandas as pd
+
+from datalab.networks import NETWORKS
+from telemetry.schema import FEATURES, S1, S2
+
+LABELS = ("benign", "attack", "answer", "uncertain")
+SUSPICIOUS_AUC = 0.99            # From the plan: a single feature that is better needs an explanation
+SAME = 0.95                      # Features with a higher rank correlation tell nearly the same
+KEYS = ["session", "switch", "port", "target", "group"]
+
+
+def load(folder, only_accepted=True):
+    """Returns the windows of all sessions, and the content of session.json and quality_report.json of each."""
+    windows, sessions = [], {}
+    for path in sorted(Path(folder).glob("*/quality_report.json")):
+        report, about = json.loads(path.read_text(encoding="utf-8")), json.loads((path.parent / "session.json").read_text(encoding="utf-8"))
+        sessions[report["session"]] = about | {"quality": report, "folder": path.parent}
+        if report["accepted"] or not only_accepted:
+            windows.append(pd.read_parquet(path.parent / "windows.parquet").assign(network=about["plan"]["network"], mix=about["plan"]["mix"]))
+    data = pd.concat(windows, ignore_index=True)
+    for name in ("session", "target", "group", "label", "attack", "attack_kind", "why", "port_kind"):
+        data[name] = data[name].astype(str)
+    return data, sessions
+
+
+def auc(positive, negative):
+    """The probability that a random attack has a higher value than a random honest window. Ties count half."""
+    positive, negative = np.asarray(positive), np.asarray(negative)
+    positive, negative = positive[~np.isnan(positive)], negative[~np.isnan(negative)]
+    if not len(positive) or not len(negative):
+        return np.nan
+    ranks = pd.Series(np.concatenate([positive, negative])).rank().to_numpy()
+    return (ranks[:len(positive)].sum() - len(positive) * (len(positive) + 1) / 2) / len(positive) / len(negative)
+
+
+def either_way(value):
+    """A feature that is always lower in an attack separates as well as one that is always higher."""
+    return max(value, 1 - value)
+
+
+def distance(a, b):
+    """Kolmogorov-Smirnov: the largest difference between two distributions, from 0 to 1."""
+    a, b = np.sort(a[~np.isnan(a)]), np.sort(b[~np.isnan(b)])
+    if not len(a) or not len(b):
+        return np.nan
+    both = np.concatenate([a, b])
+    return np.abs(np.searchsorted(a, both, "right") / len(a) - np.searchsorted(b, both, "right") / len(b)).max()
+
+
+def overview(data, sessions):
+    rows = []
+    for name, about in sessions.items():
+        mine, plan, folder = data[data.session == name], about["plan"], about["folder"]
+        size = sum(path.stat().st_size for path in folder.iterdir() if path.is_file())
+        counters = pd.read_parquet(folder / "counters.parquet", columns=["answer"])
+        failed = [one["check"] for one in about["quality"]["checks"] if one["required"] and not one["passed"]]
+        rows.append({"session": name, "accepted": about["quality"]["accepted"], "bandwidth": plan["conditions"]["bandwidth"], "delay": plan["conditions"]["delay"], "loss": plan["conditions"]["loss"],
+                     "nat": plan["has_nat"], "windows": len(mine), **{label: int((mine.label == label).sum()) for label in LABELS}, "units": mine.groupby(KEYS[1:]).ngroups,
+                     "answers_of_switches": counters.answer.nunique(), "counters": len(counters), "mb": round(size / 2 ** 20, 2), "honest_jobs": len(plan["jobs"]),
+                     "attacks": " ".join(one["kind"] for one in plan["attacks"]), "cpu_median": about["processor_share"].get("median"), "cpu_most": about["processor_share"].get("most"),
+                     "parallel": about["sessions_at_the_same_time"], "failed": "; ".join(failed)})
+    return pd.DataFrame(rows)
+
+
+def describe(data):
+    """One row per feature and label."""
+    rows = []
+    for feature in FEATURES:
+        for label in ("benign", "attack", "answer"):
+            values = data.loc[data.label == label, feature.name]
+            known = values.dropna()
+            common = Counter(known.round(9)).most_common(1)
+            rows.append({"feature": feature.name, "group": feature.group, "label": label, "windows": len(values), "missing": int(values.isna().sum()), "infinite": int(np.isinf(known).sum()),
+                         "different": known.nunique(), "minimum": known.min(), "p5": known.quantile(0.05), "median": known.median(), "p95": known.quantile(0.95), "maximum": known.max(),
+                         "most_common": common[0][0] if common else np.nan, "share_of_most_common": round(common[0][1] / len(known), 4) if common else np.nan})
+    return pd.DataFrame(rows)
+
+
+def usable(data):
+    """What a model could be trained with: honest windows and attacks, with enough history."""
+    return data[data.is_warm & data.label.isin(["benign", "attack"])]
+
+
+def separations(data):
+    """ROC-AUC of every single feature, for everything, and for parts of the data."""
+    rows, data = [], usable(data)
+    benign = data[data.label == "benign"]
+
+    def add(part, attacks, honest, name):
+        rows.append({"part": part, "feature": name, "auc": auc(attacks[name], honest[name]), "attacks": len(attacks), "honest": len(honest)})
+    for feature in FEATURES:
+        attacks = data[data.label == "attack"]
+        add("all", attacks, benign, feature.name)
+        for group, part in data.groupby("group"):
+            if (part.label == "attack").any():
+                add(f"protocol {group}", part[part.label == "attack"], part[part.label == "benign"], feature.name)
+        for network, part in data.groupby("network"):
+            add(f"network {network}", part[part.label == "attack"], part[part.label == "benign"], feature.name)
+        for kind, part in attacks.groupby("attack_kind"):
+            add(f"kind {kind}", part, benign, feature.name)
+    return pd.DataFrame(rows)
+
+
+def relations(data):
+    """Rank correlation of every pair of features (Spearman)."""
+    return usable(data)[[*S1, *S2]].rank().corr()
+
+
+def repeated(data):
+    """Rows with the same twelve values. In the old data set, 93 % of the attacks of the test were also in the training."""
+    data = usable(data)
+    values = data[list(S1)].round(9).astype(str).agg("|".join, axis=1)
+    result = {}
+    for label, part in data.groupby("label"):
+        mine = values[part.index]
+        elsewhere = pd.DataFrame({"values": mine, "session": part.session}).groupby("values").session.nunique()
+        result[label] = {"windows": len(part), "with_the_same_values_as_another": int(mine.duplicated(keep=False).sum()), "with_the_same_values_in_another_session": int(mine.isin(elsewhere[elsewhere > 1].index).sum())}
+    both = pd.DataFrame({"values": values, "label": data.label}).groupby("values").label.nunique()
+    result["values_with_both_labels"] = int((both > 1).sum())
+    return result
+
+
+def shifts(data):
+    """How different the honest traffic of a session is from that of all others."""
+    honest = usable(data)
+    honest = honest[honest.label == "benign"]
+    return pd.DataFrame([{"session": name, **{feature: distance(part[feature].to_numpy(), honest.loc[honest.session != name, feature].to_numpy()) for feature in S1}} for name, part in honest.groupby("session")])
+
+
+def fingerprints(data):
+    """Can the tools of the lab be recognised? Exact sizes that only occur in attacks would be learned by heart."""
+    data, rows = usable(data), []
+    for name in ("mean_size", "rate", "small_share", "answered_share"):
+        honest, attacks = set(data.loc[data.label == "benign", name].round(3)), data[data.label == "attack"]
+        known = attacks[name].round(3).isin(honest)
+        rows.append({"feature": name, "attack_windows": len(attacks), "with_a_value_that_honest_windows_have_too": round(known.mean(), 4), "different_values_in_attacks": attacks[name].round(3).nunique()})
+    return pd.DataFrame(rows)
+
+
+def accuracy(sessions):
+    """Compares the packets that the switches have counted with those that have left the network card of each computer, which is alone at
+    its port. Returns the relative error for answers of one second, and for several of them together."""
+    rows = []
+    for name, about in sessions.items():
+        net, folder = NETWORKS[about["plan"]["network"]], about["folder"]
+        links, windows = pd.read_parquet(folder / "links.parquet"), pd.read_parquet(folder / "windows.parquet", columns=["switch", "port", "received", "interval", "rate", "unmeasured_share"])
+        load = pd.read_csv(folder / "load.csv")
+        busy = np.diff(load.cpu_busy) / np.diff(load["at"]) / load.cpu_count[0]
+        for host in net.hosts:
+            if host.kind != "host":
+                continue
+            card, mine = links[links.computer == host.name], windows[(windows.switch == host.switch) & (windows.port == host.port)]
+            mine = mine.assign(packets=mine.rate * mine.interval / (1 - mine.unmeasured_share)).groupby("received").agg(packets=("packets", "sum"), interval=("interval", "first")).reset_index()
+            if len(mine) < 30:
+                continue
+            # Without the time that the counters need, every start would look like an error
+            sent = np.interp(mine.received - 0.25, card["at"], card.tx_packets) - np.interp(mine.received - mine.interval - 0.25, card["at"], card.tx_packets)
+            for count in (1, 3, 5, 10):
+                a, b = (pd.Series(values).rolling(count).sum()[count - 1::count] for values in (mine.packets, sent))
+                error = ((a - b) / b)[b > 50 * count]
+                rows += [{"session": name, "host": host.name, "answers": count, "error": value, "rate": rate / count, "cpu": np.interp(at, load["at"][1:], busy)}
+                         for value, rate, at in zip(error, b[b > 50 * count], mine.received.iloc[error.index])]
+    return pd.DataFrame(rows)
+
+
+def timing(data, sessions):
+    """The time between two answers, the delay of the answers, and whether a busy computer changes them."""
+    seconds = data.groupby(["session", "switch", "received"]).agg(interval=("interval", "first"), delay=("delay", "first")).reset_index()
+    parts = []
+    for name, part in seconds.groupby("session"):
+        load = pd.read_csv(sessions[name]["folder"] / "load.csv")
+        busy = np.diff(load.cpu_busy) / np.diff(load["at"]) / load.cpu_count[0]
+        parts.append(part.assign(cpu=np.interp(part.received, load["at"][1:], busy)))
+    seconds = pd.concat(parts)
+    ranks = seconds[["cpu", "interval", "delay"]].assign(deviation=(seconds.interval - 1).abs()).rank().corr()
+    return {"answers": len(seconds), "interval": seconds.interval.quantile([0.001, 0.01, 0.5, 0.99, 0.999]).round(4).to_dict() | {"most": round(seconds.interval.max(), 4)},
+            "delay_ms": (seconds.delay * 1000).quantile([0.5, 0.95, 0.99, 0.999]).round(2).to_dict() | {"most": round(seconds.delay.max() * 1000, 2)},
+            "rank_correlation_with_cpu": {"deviation of the interval": round(ranks.loc["cpu", "deviation"], 3), "delay": round(ranks.loc["cpu", "delay"], 3)}}
+
+
+def service(sessions):
+    """What honest clients got while nothing happened, and during attacks. In monitor mode nobody is protected."""
+    rows = []
+    for name, about in sessions.items():
+        clients, attacks = pd.read_csv(about["folder"] / "clients.csv"), pd.read_csv(about["folder"] / "labels.csv")
+        spans = [(row.start, row.end, row.kind) for row in attacks.itertuples() if row.sent]
+        clients["during"] = [next((kind for start, end, kind in spans if start <= second <= end), "") for second in clients.second]
+        for during, part in clients.groupby("during"):
+            shares = part.groupby("job").agg(answered=("answered", "sum"), wanted=("asked", "sum"), expected=("expected", "first"))
+            shares = shares.answered / (shares.wanted * shares.expected)
+            rows.append({"session": name, "during": during or "no attack", "clients": len(shares), "mean": round(shares.mean(), 4), "worst": round(shares.min(), 4)})
+    return pd.DataFrame(rows)
+
+
+def found_by_the_rules(sessions):
+    """Which attacks the present rules and the present model have reported in monitor mode. Only to know where a model could help."""
+    rows = []
+    for name, about in sessions.items():
+        begin, folder = about["clock_at_start"], about["folder"]
+        attacks, decisions = pd.read_csv(folder / "labels.csv"), pd.read_csv(folder / "decisions.csv")
+        for attack, part in attacks[attacks.sent > 0].groupby("attack"):
+            start, end = part.start.min(), part.end.max()
+            during = decisions[(decisions["at"] - begin >= start) & (decisions["at"] - begin <= end + 3) & ~decisions.kind.isin(["reply", "echo"])]
+            rows.append({"session": name, "attack": attack, "kind": part.kind.iloc[0], "packets_per_second": round(part.sent.sum() / (end - start)), "reports": during.id.nunique(),
+                         "seconds_until_the_first": round(during["at"].min() - begin - start, 1) if len(during) else None, "kinds_of_reports": " ".join(sorted(during.kind.unique()))})
+        spans = [(row.start - 1, row.end + 65) for row in attacks.itertuples() if row.sent]
+        outside = decisions[[not any(start <= at - begin <= end for start, end in spans) and at > begin for at in decisions["at"]]]
+        rows.append({"session": name, "attack": "outside of attacks", "kind": "", "packets_per_second": None, "reports": outside.id.nunique(), "seconds_until_the_first": None,
+                     "kinds_of_reports": " ".join(sorted(outside.kind.unique()))})
+    return pd.DataFrame(rows)
+
+
+def main():
+    folder, output = sys.argv[1], Path(sys.argv[2])
+    output.mkdir(parents=True, exist_ok=True)
+    everything, sessions = load(folder, only_accepted=False)
+    accepted = {name: about for name, about in sessions.items() if about["quality"]["accepted"]}
+    data = everything[everything.session.isin(accepted)]
+    tables = {"sessions": overview(everything, sessions), "features": describe(data), "auc": separations(data), "correlation": relations(data).round(4).reset_index(names="feature"), "shift": shifts(data),
+              "fingerprints": fingerprints(data), "service": service(accepted), "rules": found_by_the_rules(accepted)}
+    errors = accuracy(accepted)
+    tables["accuracy"] = errors.groupby("answers").error.describe(percentiles=[0.05, 0.25, 0.5, 0.75, 0.95]).reset_index()
+    tables["checks"] = pd.DataFrame([{"session": name, **{key: str(value) if isinstance(value, list) else value for key, value in one.items()}} for name, about in sessions.items() for one in about["quality"]["checks"]])
+    for name, table in tables.items():
+        table.to_csv(output / f"{name}.csv", index=False, lineterminator="\n")
+    pairs = [(a, b, round(tables["correlation"].set_index("feature").loc[a, b], 3)) for n, a in enumerate(S1) for b in S1[n + 1:]]
+    whole = tables["auc"][tables["auc"].part == "all"].set_index("feature").auc
+    summary = {
+        "sessions": len(sessions), "accepted": len(accepted), "windows": len(data), "labels": data.label.value_counts().to_dict(), "usable_for_training": usable(data).label.value_counts().to_dict(),
+        "attacks_by_kind": data[data.label == "attack"].attack_kind.value_counts().to_dict(), "by_protocol": data.groupby("group").label.value_counts().unstack(fill_value=0).to_dict("index"),
+        "by_port_kind": data.groupby("port_kind").label.value_counts().unstack(fill_value=0).to_dict("index"),
+        "windows_that_exist_twice": int(data.duplicated([*KEYS, "received"]).sum()), "repeated": repeated(data), "nearly_the_same_features": [pair for pair in pairs if abs(pair[2]) >= SAME],
+        "identical_flows_and_senders": round(float((data.flows == data.senders).mean()), 5), "auc": {name: round(float(whole[name]), 4) for name in (*S1, *S2)},
+        "suspicious": {name: round(float(whole[name]), 4) for name in S1 if either_way(whole[name]) >= SUSPICIOUS_AUC}, "timing": timing(data, accepted),
+        "error_and_cpu": round(float(errors[errors.answers == 1][["cpu", "error"]].assign(error=lambda t: t.error.abs()).rank().corr().iloc[0, 1]), 3), "megabytes": round(float(tables["sessions"].mb.sum()), 1)}
+    (output / "summary.json").write_text(json.dumps(summary, indent=1, default=float), encoding="utf-8")
+    if len(sys.argv) > 3:
+        from datalab import figures
+        figures.draw(data, accepted, tables, errors, Path(sys.argv[3]))
+    print(json.dumps(summary, indent=1, default=float))
+
+
+if __name__ == "__main__":
+    main()

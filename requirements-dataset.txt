@@ -1,0 +1,5 @@
+# Only for creating and analysing the data set (datalab/). The controller and the services do not need it.
+numpy
+pandas
+pyarrow==27.0.0
+matplotlib==3.11.2

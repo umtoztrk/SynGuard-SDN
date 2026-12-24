@@ -24,10 +24,10 @@ jobs:
         python-version: '3.12'
         
     - name: Install Backend Dependencies
-      run: pip install -r requirements.txt -c constraints.txt
+      run: pip install -r requirements.txt -r requirements-dataset.txt -c constraints.txt
         
     - name: Check Syntax (Dry Run)
-      run: python -m py_compile *.py
+      run: python -m py_compile *.py telemetry/*.py datalab/*.py
 
     - name: Test the Controller and the AI Service
       run: python -m unittest discover -s tests
