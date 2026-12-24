@@ -1,4 +1,5 @@
 """The data set: plans that can be repeated, labels that come only from what the attackers have done, and checks that notice mistakes."""
+import asyncio
 import io
 import json
 import math
@@ -8,6 +9,7 @@ import random
 import struct
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -301,6 +303,24 @@ class Clients(unittest.TestCase):
             log.write(Path(folder) / "c.csv")
             lines = (Path(folder) / "c.csv").read_text(encoding="ascii").splitlines()
         self.assertEqual(lines[1:], ["0,1,1,10,500.00,500.00", "1,2,1,20,100.00,100.00"])
+
+    def test_a_transfer_is_noted_even_if_it_takes_a_moment_only(self):
+        async def lab(handler, method=b"GET", size=100000):
+            server = await asyncio.start_server(handler, "127.0.0.1", 0)
+            client = traffic.Client(time.monotonic(), time.monotonic() + 30, {"settings": {}, "address": "127.0.0.1", "start": 0, "seconds": None, "seed": "1"})
+            with mock.patch.object(traffic, "WEB", server.sockets[0].getsockname()[1]):
+                await client.transfer(method, size)
+            server.close()
+            return [sum(row[n] for row in client.log.seconds.values()) for n in range(3)]
+
+        async def nothing(reader, writer):
+            await asyncio.sleep(1.2)
+            writer.close()
+        for method in (b"GET", b"POST"):
+            self.assertEqual(asyncio.run(lab(traffic.serve_web, method)), [1, 1, 100000])
+        asked, answered, size = asyncio.run(lab(nothing))
+        self.assertGreaterEqual(asked, 1)
+        self.assertEqual((answered, size), (0, 0))
 
     def test_every_profile_of_a_plan_exists(self):
         for name in (*plan.PROFILES, "crowd", "backup"):
