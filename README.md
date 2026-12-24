@@ -40,25 +40,31 @@ flowchart TB
 
 ## 📊 Model Performance
 
-The project evaluation reports the following XGBoost results. These are dataset-specific results, not a guarantee of performance on unseen networks.
+Until December 2026, this place showed an accuracy of 99.6 % and a ROC-AUC of 1.000. That table and its chart are withdrawn: 795 of the 935 records that they were measured on had been used for the training. The numbers below come from [the analysis of stage 3A](docs/research/stage-3a/01_MEVCUT_MODEL_ANALIZI.md) (in Turkish), which can be repeated with [its scripts](docs/research/stage-3a/analysis/README.md).
 
-| Metric | Reported value |
-| --- | ---: |
-| Accuracy | 99.6% |
-| Precision | 99.2% |
-| Recall | 100% |
-| F1-score | 99.6% |
-| ROC-AUC | 1.000 |
+### What is proven
 
-![XGBoost model evaluation: classification metrics, confusion matrix, feature importance, ROC and precision-recall curves](https://github.com/user-attachments/assets/b50c8e15-0525-4d49-91b7-5d893ef51f52)
+These statements follow from the model file, the data set and the code. They do not depend on a choice of test records.
 
-**What this means for the running system:** with the values that the controller measures, the model decides exactly like one rule: an attack has packets below 128 bytes on average and more than about 16,529 packets per second. The two agreed for all of 400,000 random combinations. The table above was measured with other inputs, so it does not describe the detection in the network.
+* **What it was trained with:** 4,986 of the 6,233 usable records, exactly the 80 % that the notebook selects. All 3,220 nodes of the saved trees fit to these records, and to none of the other splits that were tried.
+* **What it does in the running system:** with the values that the controller measures, the model decides like one rule: an attack has packets below 128 bytes on average and more than about 16,529 packets per second. All 195 cases that the trees can tell apart were checked. The controller could do the same without a model.
+* **Where the attacks come from:** all of them are from one sender to one target in one recording of six minutes. Of the 711 attack records that were kept apart, 92.8 % have the same four values as a record of the training.
 
-### Evaluation context
+### Measured again
 
-The evaluation script uses `TCP-SYNC DATASET.csv`, removes infinite and missing values, and selects four flow features: `Flow Pkts/s`, `Flow Byts/s`, `Pkt Size Avg`, and `Flow IAT Mean`. Labels containing `DDOS` are mapped to the attack class. It reserves 15% of rows with `random_state=42` and evaluates a previously saved model.
+| Records | Number | Accuracy | Precision | Recall | F1-score |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Kept apart from the training | 1,247 | 99.44 % | 99.03 % | 100 % | 99.51 % |
+| Of these, only those with values that the training did not contain | 569 | 99.12 % | 91.07 % | 100 % | 95.33 % |
+| Withdrawn: 85 % of them were used for the training | 935 | 99.57 % | 99.24 % | 100 % | 99.62 % |
 
-A split made when evaluating a saved model does not by itself establish an independent test set. The model's training rows must be excluded from evaluation, and related flows from the same capture or traffic-generation session should be kept in the same split. The training/evaluation overlap and session independence have not been established here. For reproducible benchmarking, record the dataset source and version, class counts, training split, model artifact, and evaluation script together.
+All three rows are about the same recording. They use the values of the data set, which mean something else than the values of the same name that the controller measures. **So none of them says how many attacks are recognised in a real network, or how many honest users are blocked.** If the answers in the recording had come 0.1 ms later, the model would have recognised 26 % of the same attacks instead of 100 %.
+
+### What is not known yet
+
+How well another attack, another network or another tool is recognised has not been measured with independent data. Stage 3 of the [roadmap](ROADMAP.md) creates a data set for this, from the values that the controller really measures. Sessions are kept together, so that no part of a recording can be in the training and in the test. Until a model does better than simple rules there, the present one stays as a reference only. The protection of the network does not depend on it. [Known limits](#known-limits) shows what the rules do and what they cannot do.
+
+## 🧱 Protection of the Network
 
 ### Network policy
 
@@ -119,6 +125,16 @@ If your servers have IPv6 addresses, an attacker can use IPv6 to get around the 
 ### Monitor mode
 
 Try the detection in a new network without letting it interrupt anyone: start the controller with `MITIGATION=monitor`. Every switch then forwards all packets itself, like a switch without a controller, and only sends copies of the first ones. No rule drops or limits anything, and if the controller stops, the network goes on. In the lab, a flood of 342,992 packets arrived as completely as with switches that have no controller at all. The dashboard marks every incident as "Monitor only, not blocked".
+
+### Recording a data set
+
+The controller can record what the switches count, and calculate features from it. This is off by default, changes no decision, and works in a program of its own. If that program is too slow or stops, copies are dropped and the detection goes on.
+
+```bash
+TELEMETRY=record,features TELEMETRY_FOLDER=/data/telemetry python3 sdn_controller.py
+```
+
+`counters` as a third part asks the switches for the counters of their ports and for accepted and finished TCP connections. Recordings contain the addresses of the network, so keep them as safe as the incidents. [datalab/README.md](datalab/README.md) shows how whole sessions with labels are recorded in a closed lab.
 
 ### When something fails
 
@@ -281,6 +297,8 @@ SYNGUARD/
 ├── fast_openflow.py            # Faster replacements for three parts of OS-Ken
 ├── network_policy.py           # Reads the network policy
 ├── policies/                   # Policy of the network of start.sh, and an example with a router
+├── telemetry/                  # Features and recordings, off by default. The same code for the live system and for a data set
+├── datalab/                    # Records and checks sessions of the data set in a closed lab
 ├── inference_api.py            # Web API shared by both AI engines
 ├── control_channel.py          # Controller key and fixed limits
 ├── start.sh                    # Automated Launch sequence (SDN & Mininet)
@@ -293,6 +311,7 @@ SYNGUARD/
 ├── requirements.txt            # Python dependencies for AI and SDN
 ├── constraints.txt             # Exact package versions of the AI image
 ├── requirements-lstm.txt       # Python dependencies for the LSTM alternative
+├── requirements-dataset.txt    # Python dependencies for datalab/ only
 ├── tests/                      # Tests for the controller and the AI service
 ├── .env.example                # Template for the required settings
 ├── .gitignore                  # Git ignore rules (protects DB & cache)
