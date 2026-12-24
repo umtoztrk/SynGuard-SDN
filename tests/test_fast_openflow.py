@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -103,6 +104,17 @@ class Counters(unittest.TestCase):
             self.assertEqual(matches.get(data), {"in_port": used.index(data)})
             self.assertIs(matches.get(used[0]), matches.get(used[0]))  # What is still needed stays
         self.assertLessEqual(len(matches.new) + len(matches.old), 200)
+
+    def test_rules_that_are_gone_are_forgotten_after_a_while(self):
+        matches, used = fast_openflow.Matches(), [written(parser.OFPMatch(in_port=n)) for n in range(1000)]
+        with mock.patch.object(fast_openflow.time, "monotonic") as clock:
+            clock.return_value = matches.since
+            first = [matches.get(data) for data in used][0]
+            for minute in range(1, 4):
+                clock.return_value += fast_openflow.GENERATION_SECONDS + 1
+                self.assertIs(matches.get(used[0]), first)  # Still in use
+                matches.get(written(parser.OFPMatch(in_port=5000 + minute)))
+        self.assertLessEqual(len(matches.new) + len(matches.old), 4)
 
 
 class Connections(unittest.TestCase):

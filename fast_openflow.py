@@ -8,6 +8,7 @@
 import contextlib
 import struct
 import threading
+import time
 
 import os_ken.base.app_manager  # First, because the next module needs it and imports it in a circle
 from os_ken.controller import controller
@@ -15,6 +16,7 @@ from os_ken.ofproto import ofproto_v1_3 as ofp, ofproto_v1_3_parser as parser
 
 HEAD = struct.Struct(ofp.OFP_FLOW_STATS_0_PACK_STR)
 MAX_REMEMBERED = 50000  # Matches of each of two generations
+GENERATION_SECONDS = 60  # A rule that still exists is read every second, so what nobody has needed for this long is gone
 
 
 def read_mac(data):
@@ -64,15 +66,16 @@ class Matches:
     """Remembers what has been read. What nobody has needed for a whole generation is forgotten."""
     def __init__(self, limit=MAX_REMEMBERED):
         self.limit, self.lock = limit, threading.Lock()  # Each switch has a thread of its own
-        self.new, self.old = {}, {}
+        self.new, self.old, self.since = {}, {}, time.monotonic()
 
     def get(self, data):
         match = self.new.get(data)
         if match is None:
             match = self.old.get(data) or read_match(data)
             with self.lock:
-                if len(self.new) >= self.limit:
-                    self.old, self.new = self.new, {}
+                now = time.monotonic()
+                if len(self.new) >= self.limit or now - self.since > GENERATION_SECONDS:
+                    self.old, self.new, self.since = self.new, {}, now
                 self.new[data] = match
         return match
 
