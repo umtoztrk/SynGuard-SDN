@@ -625,15 +625,23 @@ with a full disk 703 of 703, and in monitor mode 343,331 packets of a flood arri
   controller used 0 s in the minute after the floods. Without monitor mode nothing has changed, meters had limited these packets already.
   Two earlier attempts of mine were not good enough. The second one stopped the copies of a link for ten seconds, which hid the answers to
   streams that had just started, so the first recording of the pilot was discarded.
-- **New, open: memory of Open vSwitch under dense floods in monitor mode.** It grew from 18 to about 850 MB in four minutes with 51 floods, and
-  did not get smaller within two minutes after them. The code before stage 3B shows the same (705 MB in two minutes), and the limit for
-  copies does not change it, so the copies are not the reason. The reason has not been found. Sessions of the data set have at most four attacks.
+- **Open, cause found: a flood with a new random MAC address in every packet fills the memory of Open vSwitch, in both modes.** The rules look at
+  the sending network card, so the switch keeps one flow in the kernel for each address: 110,000 to 205,000 after five seconds, about its own limit
+  of 200,000. The flows disappear, but the allocator of the C library keeps the memory of its many pools, and every flood adds
+  some. In 15 minutes with 202 attacks it grew from 18 to 2,791 MB in block mode, and with 201 attacks to 1,679 MB in monitor mode. The code before
+  stage 3B shows the same, and the telemetry does not change it (902 MB with it, 933 MB without, after 70 seconds). An attacker needs only one host.
+  Two settings of Open vSwitch limit it without any change of the defense, see [06](../research/stage-3b/06_PERFORMANS_KARSILASTIRMASI.md):
+  `MALLOC_ARENA_MAX=1` for its process and `other_config:flow-limit=20000`. With both it stays at 74 MB in four minutes of floods. They are not set anywhere yet, that is a decision of the owner.
 - **Recordings are sensitive.** They hold all addresses of the network. They are off by default, readable only for the owner, and not encrypted.
 - The telemetry cannot delay a decision: it gets copies, and drops them if it is too slow. A test compares all decisions, rules and arrived
   packets with and without it.
 - `datalab/attacks.py` sends floods. It works only in a container without a network that `session.py` has checked, and only to addresses of the lab.
-- Checked again: SG-H1 to SG-N5 and Y-2 to Y-7 are unchanged. Y-1 (60 minutes with the last fix) stays open until the end of 3B. A run of 15
-  minutes with 203 attacks showed stable memory (74 MB), and every lost answer belongs to a connection that the test itself had cut.
+- SG-H1 to SG-N5 and Y-2 to Y-7 are unchanged. **Y-1 remains open** pending the 60-minute run at the end of 3B. The
+  [15-minute runs](../research/stage-3b/06_PERFORMANS_KARSILASTIRMASI.md) do not establish endurance. Controller RSS ended at 76 MB
+  in block mode and 152 MB in monitor mode. Of 90,000 requests per run, h1 missed 712 replies in block mode and 5,844 in monitor mode.
+  All 712 block-mode losses coincided with switch reconnects. In monitor mode, 211 losses fell outside the time windows for reconnects
+  and identity copying. All ten seconds in which they happened are 2 to 6 seconds after the start of such a flood of random addresses, and these
+  times are only 10 % of the run. Monitor mode forwards floods, so this is the expected cause, but timing alone does not prove it. The logs do not identify the exact build.
 
 ## False positives and accepted results
 

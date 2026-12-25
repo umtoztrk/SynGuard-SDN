@@ -10,7 +10,7 @@ set -euo pipefail
 export MSYS_NO_PATHCONV=1
 [ $# -gt 0 ] || { sed -n 2,10p "$0"; exit 1; }
 path() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else echo "$1"; fi; }
-ROOT="$(path "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)")"; OUTPUT="${OUTPUT:-$ROOT/datasets/pilot}"; mkdir -p "$OUTPUT"
+ROOT="$(path "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)")"; mkdir -p "${OUTPUT:=$ROOT/datasets/pilot}"; OUTPUT="$(path "$(cd "$OUTPUT" && pwd)")"
 SRC="$(path "$(mktemp -d)")"; trap 'rm -rf "${SRC:?}"' EXIT
 COMMIT="$(git -C "$ROOT" rev-parse HEAD)"; IS_CHANGED="$(git -C "$ROOT" status --porcelain -- '*.py' datalab telemetry | head -c 1)"; export COMMIT IS_CHANGED="${IS_CHANGED:+yes}"
 mkdir "$SRC/image" "$SRC/lab"

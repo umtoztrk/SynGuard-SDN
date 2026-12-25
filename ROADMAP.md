@@ -12,7 +12,7 @@ Until stage 2, other models reviewed every stage. Since stage 2.5 this is no lon
 | 2 | Reliability and correct blocking | Done, accepted by the owner on 24 December 2026 |
 | 2.5 | Reliability, performance and a solid architecture | Done on 24 December 2026, [report](docs/reports/ASAMA_2_5_RAPORU.md) waits for the owner |
 | 3A | AI research and training strategy | Done, accepted by the owner on 24 December 2026, [summary](docs/research/stage-3a/00_YONETICI_OZETI.md) |
-| 3B | Telemetry and data set | 3B-1 and 3B-2 done on 25 December 2026, [summary](docs/research/stage-3b/00_YONETICI_OZETI.md) waits for the owner. 3B-3 (240 sessions) not started |
+| 3B | Telemetry and data set | 3B-1 done. 3B-2 [pilot review](docs/research/stage-3b/00_YONETICI_OZETI.md) in progress. G1 open. 3B-3 (240 sessions) not started |
 | 3C | Training of new models | Planned |
 | 3D | Comparison of the models and integration | Planned |
 | 4 | Operator features and dashboard | Planned |
@@ -160,9 +160,10 @@ What stage 3A has found, in Turkish in [docs/research/stage-3a](docs/research/st
 The detailed proposal is in [11_UYGULAMA_YOL_HARITASI.md](docs/research/stage-3a/11_UYGULAMA_YOL_HARITASI.md). The owner has chosen strategy D.
 
 - **3B-1, done:** features and recordings in `telemetry/`, off by default, and the lab in `datalab/`. No decision of the detection has changed.
-- **3B-2, done:** a pilot of 12 sessions. All passed the checks. It has also shown what the plan has to change before more is recorded:
-  floods from random addresses are not in any window, honest clients never send packets below 65 bytes, honest ICMP is too rare, two of the
-  twelve features are the same, and no attack fills a link ([08](docs/research/stage-3b/08_240_OTURUM_PLANI.md)).
+- **3B-2, in progress:** all 12 recordings passed the original checks. A later review found that floods from random addresses
+  are in no window in monitor mode, so the 41 attack windows of session 111 and four weak ones of session 106 are uncertain now. G1 remains
+  open: the owner has to decide how such floods are measured, and whether two settings against the growing memory of Open vSwitch become
+  part of the setup ([pilot results](docs/research/stage-3b/04_PILOT_SONUCLARI.md)).
 - **3B-3, only with the approval of the owner:** these corrections, four sessions to verify them, then 240 sessions and the endurance test of
   60 minutes (Y-1 of stage 2.5).
 
