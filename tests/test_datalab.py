@@ -419,6 +419,16 @@ class Tables(unittest.TestCase):
             self.assertEqual(rows[0]["label"], expected)
             self.assertEqual(math.isnan(rows[0]["attack_share"]), expected == labels.UNCERTAIN)
 
+    def test_what_the_attackers_have_sent_is_kept(self):
+        from datalab import build
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            names = "controller.log", "run.json", "worker.json", "recording.gz", "features.csv.gz", "links.csv", "policy.json", "client-h1.csv", "attack-a1-h3.json"
+            for name in names:
+                (folder / name).write_text(name)
+            build.tidy(folder, is_all_right=True)
+            self.assertEqual(sorted(path.name for path in folder.rglob("*") if path.is_file()), ["attack-a1-h3.json", "controller.log", "run.json", "worker.json"])
+
     def test_the_tables_hold_everything_that_the_features_need(self):
         from datalab import build
         from telemetry import frames, worker

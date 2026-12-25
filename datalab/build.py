@@ -343,12 +343,12 @@ def processor_share(load):
 
 
 def tidy(folder, is_all_right):
-    """Everything of these files is in the tables. The logs stay."""
+    """Everything of the deleted files is in the tables. The logs stay, and what the attackers have sent, to make the labels again."""
     logs = folder / "logs"
     logs.mkdir(exist_ok=True)
-    for name in ("controller.log", "run.json", "worker.json"):
+    for name in ("controller.log", "run.json", "worker.json", *(path.name for path in folder.glob("attack-*.json"))):
         (folder / name).replace(logs / name)
-    for path in (*folder.glob("client-*.csv"), *folder.glob("sink-*.csv"), *folder.glob("attack-*.json"), *folder.glob("ready-*"), *folder.glob("events.db*"),
+    for path in (*folder.glob("client-*.csv"), *folder.glob("sink-*.csv"), *folder.glob("ready-*"), *folder.glob("events.db*"),
                  folder / "links.csv", folder / "policy.json"):
         path.unlink()
     for name in ("recording.gz", "features.csv.gz"):
