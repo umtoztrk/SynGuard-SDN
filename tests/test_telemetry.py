@@ -87,6 +87,45 @@ class SinceLast(unittest.TestCase):
                 self.assertEqual(result and tuple(round(value, 6) for value in result), expected)
 
 
+class NotCounted(unittest.TestCase):
+    """A switch can say of a single counter that it does not support it. Then this counter is unknown, and nothing else changes."""
+    def read(self, kind, port, key, missing, seconds=12, rate=1000):
+        meter, result = counters.Meter(), []
+        for n in range(seconds):
+            packets = NOT_COUNTED if n in missing else rate * n
+            result.append(meter.read(Sample(1, 1, float(n), float(n), [Counter(kind, port, key, packets, NOT_COUNTED if n in missing else 60 * packets, n + 1.0)])))
+        return result
+
+    def test_a_rule_that_comes_back_does_not_bring_its_whole_life(self):
+        conversation = card(A), card(S), None, None, None
+        for missing in ([5], [5, 6], range(6), [0]):
+            with self.subTest(missing=missing):
+                for n, one in enumerate(self.read(counters.WIDE, 1, conversation, missing)[1:], 1):
+                    self.assertTrue(all(abs(flow.rate - 1000) < 1 and flow.packets <= 1000 * (len(missing) + 1) and not flow.is_new for flow in one.flows if not flow.is_history), (n, one.flows))
+                for n, one in enumerate(self.read(UNMEASURED, 1, None, missing)[1:], 1):
+                    self.assertTrue(one.unmeasured.get(1, 0) in (0, 1000), (n, one.unmeasured))
+                for n, one in enumerate(self.read("syn", 1, None, missing)[1:], 1):
+                    self.assertTrue(one.flags.get(("syn", 1), 1000) == 1000, (n, one.flags))
+                    self.assertEqual(("syn", 1) in one.flags, n not in missing and (n - 1 not in missing or 0 not in missing), n)
+
+    def test_without_it_the_answer_does_not_say_how_much_has_no_rule(self):
+        for kind, port, key in ((counters.WIDE, 1, (card(A), card(S), None, None, None)), (UNMEASURED, 1, None), (LIMITED, 1, None), (DEFAULT, None, None)):
+            meter = counters.Meter()
+            for n in range(6):
+                rows = [Counter(kind, port, key, NOT_COUNTED if n == 3 else 10 * n, 0, n + 1.0)] + ([] if kind == DEFAULT else [Counter(DEFAULT, None, None, 5 * n, 0, n + 1.0)])
+                default = meter.read(Sample(1, 1, float(n), float(n), rows)).default
+                self.assertEqual(default is None, n == 3, (kind, n))
+
+    def test_a_new_connection_or_a_new_default_rule(self):
+        """What the switch has counted in between is lost, so a value would be too low."""
+        for change in ("connection", "rule"):
+            meter = counters.Meter()
+            for n in range(6):
+                since = 3 if n >= 3 else 0
+                counter = Counter(DEFAULT, None, None, 100 * (n - (since if change == "rule" else 0)), 0, n + 1.0 - (since if change == "rule" else 0))
+                self.assertEqual(meter.read(Sample(1, 2 if n >= 3 and change == "connection" else 1, float(n), float(n), [counter])).default is None, n == 3, (change, n))
+
+
 class Features(unittest.TestCase):
     """One example that can be calculated by hand."""
     def setUp(self):
@@ -407,7 +446,8 @@ class Untracked(unittest.TestCase):
         self.assertTrue(sample.is_counting)
         self.assertIsNone(meter.read(sample).default)
         rules[0].packet_count = 7
-        self.assertEqual(meter.read(Sample(1, 1, 1.0, 1.0, *openflow.counters(rules))).default, 0)
+        self.assertIsNone(meter.read(Sample(1, 1, 1.0, 1.0, *openflow.counters(rules))).default)  # Nobody knows which of the 7 are new
+        self.assertEqual(meter.read(Sample(1, 1, 2.0, 2.0, *openflow.counters(rules))).default, 0)
 
     def test_the_first_twelve_do_not_depend_on_it(self):
         def rows(has_ports):

@@ -29,9 +29,8 @@ import pyarrow.parquet as pq
 
 from datalab import coverage, labels, quality
 from datalab.networks import NETWORKS
-from limits import NOT_COUNTED
 from telemetry import frames, openflow, schema
-from telemetry.counters import FLAGS, SYN, Counter, Sample
+from telemetry.counters import FLAGS, SYN, Counter, Sample, counts
 from telemetry.worker import Calculator
 
 TABLE_VERSION = "1.2.0"                # Of the files and their columns. The features have a version of their own
@@ -66,7 +65,7 @@ def counters_table(recording):
         elif kind == frames.LOST:
             lost += content["frames"]
         elif kind == frames.PORTS:
-            ports += [{"at": content.received, "switch": content.switch, **port} for port in openflow.ports(content.messages[0])]
+            ports += [{"at": content.received, "switch": content.switch, **port} for message in content.messages for port in openflow.ports(message)]
         elif kind == frames.COUNTERS:
             rules = openflow.rules(content.messages)
             for rule in rules or [None]:
@@ -89,21 +88,18 @@ def counters_table(recording):
 def samples(path):
     """The answers of the switches in counters.parquet, as the features need them. This is all that somebody needs to calculate new ones."""
     names = ["answer", "switch", "connection", "requested", "received", "table", "priority", "kind", "port", "eth_src", "eth_dst", "ipv4_src", "ipv4_dst", "ip_proto", "packets", "bytes", "age"]
-    current, rows, head, is_counting, is_complete = None, [], None, True, True
+    current, rows, head = None, [], None
     used = {openflow.FLOW, openflow.WIDE, openflow.UNMEASURED, openflow.LIMITED, openflow.DEFAULT, *FLAGS}
     for batch in pq.ParquetFile(path).iter_batches(columns=names):
         for number, switch, connection, requested, received, table, priority, kind, port, source_card, target_card, source, target, protocol, packets, size, age in zip(
                 *(batch.column(name).to_pylist() for name in names)):
             if number != current:
                 if head:
-                    yield Sample(*head, rows, is_counting, is_complete)
-                current, rows, head, is_counting, is_complete = number, [], (switch, connection, requested, received), True, True
+                    yield Sample(*head, rows, counts(rows))
+                current, rows, head = number, [], (switch, connection, requested, received)
             if kind == openflow.OTHER:  # Tables before version 1.1.0
                 kind = openflow.kind_of_rest(table, priority, port)
-            if kind in used and NOT_COUNTED in (packets, size):  # As in openflow.counters
-                is_counting = is_counting and kind != openflow.FLOW
-                is_complete = is_complete and kind not in openflow.FORWARDING
-            elif kind in used:
+            if kind in used:
                 key = None
                 if kind in (openflow.FLOW, openflow.WIDE):
                     key = source_card, target_card, source, target, protocol
@@ -111,7 +107,7 @@ def samples(path):
                     key = source, target
                 rows.append(Counter(kind, port, key, packets, size, age))
     if head:
-        yield Sample(*head, rows, is_counting, is_complete)
+        yield Sample(*head, rows, counts(rows))
 
 
 def readings(ports):

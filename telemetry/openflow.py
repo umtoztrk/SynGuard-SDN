@@ -4,9 +4,8 @@ import struct
 from os_ken.ofproto import ofproto_v1_3 as ofp
 
 import fast_openflow
-from limits import NOT_COUNTED
 import switch_rules
-from telemetry.counters import ACCEPTED, DEFAULT, FINISHED, FLOW, LIMITED, RST, SYN, UNMEASURED, WIDE, Counter
+from telemetry.counters import ACCEPTED, DEFAULT, FINISHED, FLOW, LIMITED, RST, SYN, UNMEASURED, WIDE, Counter, counts
 
 MESSAGE = struct.Struct("!BBHI")           # Version, type, length, number of the question
 MULTIPART = struct.Struct("!HH4x")         # Kind of answer, whether there is more
@@ -15,7 +14,6 @@ PORT_FIELDS = ("port", "rx_packets", "tx_packets", "rx_bytes", "tx_bytes", "rx_d
                "rx_frame_errors", "rx_over_errors", "rx_crc_errors", "collisions", "duration_sec", "duration_nsec")
 FLAGS = {switch_rules.SYN: SYN, switch_rules.RST: RST, switch_rules.SYN_ACK: ACCEPTED, switch_rules.FIN: FINISHED}
 OTHER = "other"
-FORWARDING = (FLOW, WIDE, UNMEASURED, LIMITED, DEFAULT)
 
 
 def body(message, kind):
@@ -71,13 +69,10 @@ def kind_of_rest(table, priority, port):
 
 
 def counters(all_rules):
-    """Returns the counters that the features use, whether the switch counts at all, and whether it counts all rules that send packets on."""
-    result, is_counting, is_complete = [], True, True
+    """Returns the counters that the features use, and whether the switch counts at all."""
+    result = []
     for rule in all_rules:
         kind, key = kind_of(rule)
-        if NOT_COUNTED in (rule.packet_count, rule.byte_count):
-            is_counting = is_counting and kind != FLOW
-            is_complete = is_complete and kind not in FORWARDING
-        elif kind != OTHER:
+        if kind != OTHER:
             result.append(Counter(kind, rule.match.get("in_port"), key, rule.packet_count, rule.byte_count, rule.duration_sec + rule.duration_nsec / 1e9))
-    return result, is_counting, is_complete
+    return result, counts(result)

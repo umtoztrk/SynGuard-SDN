@@ -17,7 +17,9 @@ import math
 
 MIXED = "together with honest traffic"
 INCOMPLETE = "mixed traffic with incomplete forwarding counters"
-MOST_MISSING = 0.01  # Of the packets of the attack in a window. attack_share is wrong by no more than this
+# The most packets that no conversation has counted, as a part of those of the attack. It says that the window holds nearly the whole attack,
+# not how exact attack_share is: the counters are up to 0.6 s late, and that alone can change the share of a window by 30 percentage points
+MOST_MISSING = 0.01
 BENIGN, ATTACK, ANSWER, UNCERTAIN = "benign", "attack", "answer", "uncertain"
 # A packet that was sent now is in the counters of a switch after this time at the latest: Open vSwitch collects them every 0.5 s, and
 # the queue of a link holds a tenth of a second. The delay of the link comes on top.

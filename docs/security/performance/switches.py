@@ -6,9 +6,11 @@ switches.py <seconds> <conversations per second, 0: as many as possible> [conver
 
 Every conversation is a SYN packet from another address behind h4 to h2, over five switches with links between them. It is
 done when the switch gets the packet back. Meanwhile h1 looks for h5 with ARP ten times per second, which shows how long
-others have to wait. Start the controller with policies/benchmark.json next to this file. See run.sh.
+others have to wait. STEADY=<number> in the environment: so many honest conversations go on all the time at the switches 6 and 7, each
+to another target (steady_rules.py of docs/research/stage-3b/analysis has to lie beside this file). Start the controller with policies/benchmark.json next to this file. See run.sh.
 """
 import collections
+import os
 import selectors
 import socket
 import statistics
@@ -19,6 +21,9 @@ import time
 SECONDS, RATE = float(sys.argv[1]), float(sys.argv[2])
 WINDOW = int(sys.argv[3]) if len(sys.argv) > 3 else 64
 IDLE_SECONDS = 30
+STEADY = int(os.environ.get("STEADY", 0))
+if STEADY:
+    from steady_rules import Steady
 HELLO, ERROR, ECHO, ECHO_REPLY, FEATURES, FEATURES_REPLY = 0, 1, 2, 3, 5, 6
 PACKET_IN, PACKET_OUT, FLOW_MOD, MULTIPART, MULTIPART_REPLY, BARRIER, BARRIER_REPLY = 10, 13, 14, 18, 19, 20, 21
 FORWARD = 3  # The table with a rule for each conversation
@@ -48,7 +53,8 @@ class Switch:
         self.dpid, self.buffer, self.xid = dpid, bytearray(), 1
         self.rules = collections.OrderedDict()  # Match: the parts of an answer about its counters, and when it was installed
         self.received = collections.Counter()
-        self.most_rules, self.reads = 0, []
+        self.most_rules, self.reads, self.born = 0, [], time.monotonic() - 60
+        self.steady = Steady((1, 2), STEADY // 2, dpid << 16) if STEADY and dpid in (6, 7) else None
         self.socket = socket.create_connection(("127.0.0.1", 6653), 10)
         self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.send(HELLO)
@@ -98,7 +104,7 @@ class Switch:
             elif what == 1:
                 self.show_rules(xid)
             else:
-                self.send(MULTIPART_REPLY, struct.pack("!HH4x", what, 0), xid)
+                self.send(MULTIPART_REPLY, struct.pack("!HH4x", what, 0) + (b"".join(self.steady.port_counters(time.monotonic() - self.born)) if self.steady and what == 4 else b""), xid)
         elif kind == PACKET_OUT:
             _, _, actions = struct.unpack_from("!IIH", body)
             yield body[16 + actions:]
@@ -122,6 +128,12 @@ class Switch:
     def show_rules(self, xid):
         now, parts, size = time.monotonic(), [], 0
         self.reads.append(now)
+        for entry in self.steady.entries(now - self.born) if self.steady else ():
+            if size + len(entry) > 60000:
+                self.send(MULTIPART_REPLY, struct.pack("!HH4x", 1, 1) + b"".join(parts), xid)
+                parts, size = [], 0
+            parts.append(entry)
+            size += len(entry)
         for head, rest, since in self.rules.values():
             age = now - since
             entry = struct.pack("!HBxII", 56 + 8 - 8 + len(rest) - 8 + 0, FORWARD, int(age), int(age % 1 * 1e9))

@@ -154,7 +154,7 @@ LABEL_COLUMNS = (
     Column("label", "string", LABEL, "benign, attack, answer (caused by an attack, not an attack itself) or uncertain"),
     Column("attack", "string", LABEL, "Number of the attack in labels.csv, empty if none"),
     Column("attack_kind", "string", LABEL, "Kind of the attack, empty if none"),
-    Column("attack_share", "float64", LABEL, "Share of the packets of the window that the attacker has sent, from its own record. NaN if unknown"),
+    Column("attack_share", "float64", LABEL, "Estimated share of the packets of the window that the tool of the attacker has sent, from its own record. Not exact for one second, because counters are late. Without the refusals (RST) that the system of the attacker sends, and 1 where no honest client has a job. NaN if unknown"),
     Column("why", "string", LABEL, "Why the row got this label"),
 )
 

@@ -3,7 +3,7 @@ the counters, so a recording gives exactly the same results as the live system."
 from collections import defaultdict
 from typing import NamedTuple
 
-from limits import OLD_RULE_SECONDS
+from limits import NOT_COUNTED, OLD_RULE_SECONDS
 
 # What a counter belongs to. Everything else on a switch is recorded, but not used here.
 FLOW = "flow"                # One conversation: two network cards, two IP addresses and a protocol, in one direction
@@ -15,6 +15,7 @@ UNMEASURED = "unmeasured"    # Packets of a port that the switch forwards withou
 LIMITED = "limited"          # The same outside of monitor mode, where only some of them reach the controller
 DEFAULT = "default"          # Packets of all ports that no other rule wanted, see untracked.py
 FLAGS = (SYN, RST, ACCEPTED, FINISHED)
+FORWARDING = (FLOW, WIDE, UNMEASURED, LIMITED, DEFAULT)  # Every packet that a switch sends on without the controller is in one of these
 
 
 class Counter(NamedTuple):
@@ -22,7 +23,7 @@ class Counter(NamedTuple):
     kind: str
     port: int                # Where the packets arrive
     key: tuple               # Conversation: (source card, target card, source IP, target IP, protocol)
-    packets: int
+    packets: int             # These two are NOT_COUNTED if the switch does not support the counter
     bytes: int
     age: float               # Seconds since the rule was installed, measured by the switch together with the counters
 
@@ -35,7 +36,6 @@ class Sample(NamedTuple):
     received: float
     counters: list
     is_counting: bool = True  # False: the switch does not count packets and bytes
-    is_complete: bool = True  # False: it does not count them for another rule, so nobody knows how many packets have no rule
 
 
 class Flow(NamedTuple):
@@ -60,6 +60,11 @@ class Measured(NamedTuple):
     unmeasured: dict         # Per port: packets per second
     limited: dict = {}       # Per port: packets in the rules UNMEASURED and LIMITED
     default: int = None      # Packets in the rule DEFAULT, or None if it is unknown
+
+
+def counts(counters):
+    """Whether an answer can be used: False if a conversation is not counted."""
+    return not any(counter.kind == FLOW and NOT_COUNTED in (counter.packets, counter.bytes) for counter in counters)
 
 
 def since_last(before, now, has_reconnected, passed):
@@ -98,10 +103,20 @@ class Meter:
         current, flows, unmeasured = {}, [], defaultdict(float)
         flags, complete = defaultdict(float), set()
         limited, default = defaultdict(int), None
+        is_complete = not has_reconnected  # What was counted between two connections is lost
 
         def compare(name, counter):
-            current[name] = now = counter.bytes, counter.packets, counter.age
-            return since_last(previous.get(name, NOTHING), now, has_reconnected, passed)
+            nonlocal is_complete
+            before = previous.get(name, NOTHING)
+            if NOT_COUNTED in (counter.bytes, counter.packets):  # The last known numbers stay, so that nothing is lost and nothing is new
+                current[name], delta = previous.get(name), None
+            else:
+                current[name] = now = counter.bytes, counter.packets, counter.age
+                delta = since_last(before, now, has_reconnected, passed) if before else None  # None: now it starts to be known
+            is_restarted = counter.kind == DEFAULT and before and (counter.packets < before[1] or counter.age < before[2])
+            if current[name] is None or before is None or NOT_COUNTED in (counter.bytes, counter.packets) or is_restarted:
+                is_complete = is_complete and counter.kind not in FORWARDING
+            return delta
 
         for counter in sample.counters:
             kind, port, key, *_, age = counter
@@ -123,6 +138,8 @@ class Meter:
                 delta = compare((kind, port, key), counter)
                 if is_history:
                     continue
+                if NOT_COUNTED in (counter.packets, counter.bytes) or previous.get((kind, port, key), NOTHING) is None:
+                    continue
                 rate = delta[0] / delta[2] if delta else 0
                 if kind == UNMEASURED:
                     unmeasured[port] += rate
@@ -133,4 +150,4 @@ class Meter:
                     complete.add((kind, port))
         self.last[sample.switch] = sample.connection, sample.received, current
         return Measured(sample.switch, sample.received, sample.received - sample.requested, None if is_first else passed, flows,
-                        {name: rate for name, rate in flags.items() if name in complete}, dict(unmeasured), dict(limited), default if sample.is_complete else None)
+                        {name: rate for name, rate in flags.items() if name in complete}, dict(unmeasured), dict(limited), default if is_complete else None)
