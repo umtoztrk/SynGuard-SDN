@@ -11,6 +11,7 @@ import sys
 import numpy as np
 import pandas as pd
 
+from datalab import coverage
 from datalab.networks import NETWORKS
 from telemetry.schema import FEATURES, S1, S2
 
@@ -28,7 +29,9 @@ def load(folder, only_accepted=True):
         report, about = json.loads(path.read_text(encoding="utf-8")), json.loads((path.parent / "session.json").read_text(encoding="utf-8"))
         sessions[report["session"]] = about | {"quality": report, "folder": path.parent}
         if report["accepted"] or not only_accepted:
-            windows.append(pd.read_parquet(path.parent / "windows.parquet").assign(network=about["plan"]["network"], mix=about["plan"]["mix"]))
+            rows = pd.read_parquet(path.parent / "windows.parquet")
+            sessions[report["session"]]["reclassified"] = coverage.audit_recorded(rows, path.parent / "counters.parquet")
+            windows.append(rows.assign(network=about["plan"]["network"], mix=about["plan"]["mix"]))
     data = pd.concat(windows, ignore_index=True)
     for name in ("session", "target", "group", "label", "attack", "attack_kind", "why", "port_kind"):
         data[name] = data[name].astype(str)
@@ -208,11 +211,11 @@ def accuracy(sessions):
     return pd.DataFrame(rows), pd.DataFrame(lags)
 
 
-def steady(sessions):
+def steady(sessions, data):
     """Attacks with a constant rate are the best test: here the record of the attacker says how many packets there were in each second."""
     rows = []
     for name, about in sessions.items():
-        windows, attacks = pd.read_parquet(about["folder"] / "windows.parquet"), pd.read_csv(about["folder"] / "labels.csv")
+        windows, attacks = data[data.session == name], pd.read_csv(about["folder"] / "labels.csv")
         for one in attacks[(attacks.sent > 0) & ~attacks.kind.isin(["pulse", "ramp", "hidden", "syn-random"])].itertuples():
             mine = windows[(windows.label == "attack") & (windows.attack == one.attack) & (windows.switch == one.switch) & (windows.port == one.port) & (windows.why == "only the attacker sends here")]
             alone = len(attacks[(attacks.attack == one.attack) & (attacks.switch == one.switch) & (attacks.port == one.port)]) == 1
@@ -293,13 +296,14 @@ def main():
               "fingerprints": fingerprints(data), "service": service(accepted), "rules": found_by_the_rules(accepted)}
     errors, tables["lags"] = accuracy(accepted)
     tables["accuracy"] = errors.groupby("answers").error.describe(percentiles=[0.05, 0.25, 0.5, 0.75, 0.95]).reset_index()
-    tables["steady"] = steady(accepted)
+    tables["steady"] = steady(accepted, data)
     tables["checks"] = pd.DataFrame([{"session": name, **{key: str(value) if isinstance(value, list) else value for key, value in one.items()}} for name, about in sessions.items() for one in about["quality"]["checks"]])
     for name, table in tables.items():
         table.to_csv(output / f"{name}.csv", index=False, lineterminator="\n")
     pairs = [(a, b, round(tables["correlation"].set_index("feature").loc[a, b], 3)) for n, a in enumerate(S1) for b in S1[n + 1:]]
     whole = tables["auc"][tables["auc"].part == "all"].set_index("feature").auc
     summary = {
+        "reclassified_as_uncertain": {name: s["reclassified"] for name, s in accepted.items() if s["reclassified"]},
         "sessions": len(sessions), "failed_before_the_checks": not_built(folder, sessions), "accepted": len(accepted), "windows": len(data), "labels": data.label.value_counts().to_dict(), "usable_for_training": usable(data).label.value_counts().to_dict(),
         "attacks_by_kind": data[data.label == "attack"].attack_kind.value_counts().to_dict(), "by_protocol": data.groupby("group").label.value_counts().unstack(fill_value=0).to_dict("index"),
         "by_port_kind": data.groupby("port_kind").label.value_counts().unstack(fill_value=0).to_dict("index"),

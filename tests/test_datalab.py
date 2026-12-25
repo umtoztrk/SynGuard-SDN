@@ -167,9 +167,12 @@ class Labels(unittest.TestCase):
 
     def test_honest_packets_while_those_of_the_attack_are_not_measured(self):
         window = {"switch": 4, "port": 1, "target": "10.0.0.2", "group": "udp", "received": 70, "delay": 0.01, "interval": 1.0, "rate": 1000.0}
-        result = labels.label(window, (68.99, 69.0), [self.attack()], {((4, 1), "10.0.0.2", "udp")}, is_complete=False)
+        result = labels.label(window, (68.99, 69.0), [self.attack()], {((4, 1), "10.0.0.2", "udp")}, missing=math.inf)
         self.assertEqual(result["label"], "uncertain")
         self.assertTrue(math.isnan(result["attack_share"]))
+        # 1000 packets of the attack: a few that are missing change nothing, as many as in session 111 change everything
+        for missing, expected in ((0, "attack"), (10, "attack"), (11, "uncertain"), (4500, "uncertain")):
+            self.assertEqual(labels.label(window, (68.99, 69.0), [self.attack()], {((4, 1), "10.0.0.2", "udp")}, missing=missing)["label"], expected)
 
     def test_somebody_whose_address_is_forged(self):
         attack = self.attack(kind="syn-neighbour", group="tcp", neighbour="h7")
@@ -359,6 +362,63 @@ except ImportError:  # Only the tools of the data set need it, see requirements-
 @unittest.skipIf(pyarrow is None, "pyarrow is not installed")
 class Tables(unittest.TestCase):
     """From a recording of the virtual network to the tables."""
+    def test_missing_packets_come_from_the_default_rule_and_the_answer_after(self):
+        import pandas as pd
+        import pyarrow.parquet as pq
+        from datalab import coverage
+        from limits import NOT_COUNTED
+
+        rows = []
+        for answer, packets in enumerate([0, 0, 0, 188, 188, 188, None, 188, 188, 0, NOT_COUNTED, NOT_COUNTED, NOT_COUNTED]):
+            row = dict(answer=answer, switch=3, connection=int(answer >= 8), received=float(answer),
+                       table=3, priority=0, packets=packets, age=float(answer + 1), requested=answer - .01, cookie=1494)
+            rows.append(dict(row, table=2, packets=answer))
+            if packets is not None:
+                rows.append(row)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "counters.parquet"
+            table = pyarrow.Table.from_pylist(rows, schema=pyarrow.schema([
+                (k, pyarrow.uint64() if k == "packets" else pyarrow.float64() if isinstance(v, float)
+                 else pyarrow.int64()) for k, v in rows[0].items()]))
+            pq.write_table(table, path)
+            self.assertEqual(coverage.missing_packets(path), {(3, 1.): 0, (3, 2.): 188, (3, 3.): 188, (3, 4.): 0})
+            windows = pd.DataFrame(dict(switch=3, received=[1., 2., 2., 4.], label=labels.ATTACK,
+                                        why=[labels.MIXED, labels.MIXED, "only the attacker sends here", labels.MIXED],
+                                        attack_share=1., rate=1000., interval=1., unmeasured_share=[0., 0., 0., 0.1]))
+            many = windows.assign(rate=18800., unmeasured_share=0.)  # The same 188 packets are 1 % now
+            self.assertEqual(coverage.audit_recorded(many, path), 0)
+            self.assertEqual(coverage.audit_recorded(windows, path), 2)
+            self.assertEqual(windows.label.tolist(), ["attack", "uncertain", "attack", "uncertain"])
+            self.assertTrue(math.isnan(windows.attack_share[1]))
+            self.assertEqual(coverage.audit_recorded(windows, path), 0)
+
+    def test_switch_coverage_breaks_on_reset_duplicate_or_short_follow_up(self):
+        import pyarrow.parquet as pq
+        from datalab import coverage
+
+        rows = [dict(answer=2*t+s, switch=s, connection=1, received=float(t), requested=t-.01,
+                     table=3, priority=0, packets=0, cookie=1494, age=float(t+1))
+                for t in range(3) for s in (1, 2)]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "counters.parquet"
+            for change in ({"age": .1}, {"cookie": 1488}, {"requested": 1.2}, "duplicate"):
+                changed = rows + [rows[-1]] if change == "duplicate" else rows[:-1] + [rows[-1] | change]
+                pq.write_table(pyarrow.Table.from_pylist(changed), path)
+                self.assertEqual(coverage.missing_packets(path), {(1, 1.): 0})
+
+    def test_build_vetoes_mixed_positive_without_coverage(self):
+        from datalab import build
+        run = {"begin": 0, "plan": {"session": "test", "has_nat": False, "conditions": {"delay": 0},
+                                   "jobs": [{"host": "h3", "server": "h2", "profile": "dns"}]}}
+        answers = [dict(switch=4, requested=t - .01, received=t) for t in (69, 70)]
+        window = dict(switch=4, port=1, target="10.0.0.2", group="udp", received=70, delay=.01,
+                      interval=1., rate=1000., unmeasured_share=0.)
+        for missing, expected in [({}, labels.UNCERTAIN), ({(4, 70): 4500}, labels.UNCERTAIN), ({(4, 70): 0}, labels.ATTACK)]:
+            rows = [window.copy()]
+            build.label_all(rows, answers, [Labels().attack()], run, Labels.NET, 100, missing)
+            self.assertEqual(rows[0]["label"], expected)
+            self.assertEqual(math.isnan(rows[0]["attack_share"]), expected == labels.UNCERTAIN)
+
     def test_the_tables_hold_everything_that_the_features_need(self):
         from datalab import build
         from telemetry import frames, worker

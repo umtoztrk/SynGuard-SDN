@@ -15,6 +15,9 @@ from bisect import bisect_right
 from itertools import accumulate
 import math
 
+MIXED = "together with honest traffic"
+INCOMPLETE = "mixed traffic with incomplete forwarding counters"
+MOST_MISSING = 0.01  # Of the packets of the attack in a window. attack_share is wrong by no more than this
 BENIGN, ATTACK, ANSWER, UNCERTAIN = "benign", "attack", "answer", "uncertain"
 # A packet that was sent now is in the counters of a switch after this time at the latest: Open vSwitch collects them every 0.5 s, and
 # the queue of a link holds a tenth of a second. The delay of the link comes on top.
@@ -100,10 +103,15 @@ def honest_pairs(plan, net, router_address=None):
     return pairs
 
 
-def label(window, before, attacks, honest, delay=0.0, is_complete=True):
+def is_covered(sent, missing):
+    """sent: packets of the attack in a window with honest ones. missing: the most packets that can have passed without being counted."""
+    return missing <= MOST_MISSING * sent
+
+
+def label(window, before, attacks, honest, delay=0.0, missing=0.0):
     """window: a row with switch, port, target, group, received and delay. before: when the last answer of this switch was requested and
-    received. delay: seconds that a packet needs from the attacker to the switch. is_complete: False if the switch has forwarded packets of
-    this port without counting them for a conversation, so they are in no window. Returns the columns of schema.LABEL_COLUMNS."""
+    received. delay: seconds that a packet needs from the attacker to the switch. missing: the most packets of this
+    window that the switch can have forwarded without counting them for a conversation, math.inf if nobody knows. Returns the columns of schema.LABEL_COLUMNS."""
     after = COUNTED_AFTER + delay
     received, requested = window["received"], window["received"] - window["delay"]
     possible, certain = (before[0] - after, received), (before[1], requested - after)
@@ -122,14 +130,14 @@ def label(window, before, attacks, honest, delay=0.0, is_complete=True):
             return result(UNCERTAIN, attack, share, "start or end of the attack")
         if not is_mixed:
             return result(ATTACK, attack, share, "only the attacker sends here")
-        if not is_complete:
-            return result(UNCERTAIN, attack, math.nan, "honest traffic, and packets of the attack that have no rule of their own")
+        if not is_covered(share * counted, missing):
+            return result(UNCERTAIN, attack, math.nan, INCOMPLETE)
         if any(one.record.between(*certain) > 0 for one in active):
-            return result(ATTACK, attack, share, "together with honest traffic")
+            return result(ATTACK, attack, share, MIXED)
         return result(UNCERTAIN, attack, share, "a pulse at the edge of the window, together with honest traffic")
     for attack in attacks:
         if attack.is_answered_by(window) and attack.record.first <= received and possible[0] <= attack.answers_until:
             if is_mixed and possible[0] > attack.record.last + ANSWERS_LAST:
                 return result(UNCERTAIN, attack, 0.0, "repeated answers may be among honest packets")
-            return result(ANSWER, attack, 0.0, "together with honest traffic" if is_mixed else "only answers")
+            return result(ANSWER, attack, 0.0, MIXED if is_mixed else "only answers")
     return result(BENIGN, why="" if is_mixed else "no job of the plan: the first contact, or the end of a connection")

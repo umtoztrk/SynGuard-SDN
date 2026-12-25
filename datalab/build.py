@@ -25,7 +25,7 @@ import pyarrow as pa
 import pyarrow.csv
 import pyarrow.parquet as pq
 
-from datalab import labels, quality
+from datalab import coverage, labels, quality
 from datalab.networks import NETWORKS
 from telemetry import frames, openflow, schema
 from telemetry.counters import FLAGS, SYN, Counter, Sample
@@ -219,7 +219,7 @@ def labels_table(run, attacks, windows, answers, links):
                     "counted": round(counted / len(at_entry)), "seen": between([r for r in links if r["computer"] == host], first - 0.3, last + 0.3, "tx_packets"),
                     **seen_at_the_card(attack, [r for r in links if r["computer"] == host]), "in_windows": round(sum(w["rate"] * w["interval"] for w in mine) / len(at_entry)),
                     "windows": sum(w["label"] == labels.ATTACK for w in mine),
-                    "is_alone": attack.is_syn or not any(w["why"] == "together with honest traffic" for w in mine)}
+                    "is_alone": attack.is_syn or not any(w["why"] in (labels.MIXED, labels.INCOMPLETE) for w in mine)}
         else:
             row |= {"switch": "", "port": "", "target": "", "sources": "", "start": "", "end": "", "sent": 0, "sent_rate": 0, "counted": 0, "seen": 0, "windows": 0, "is_alone": True, "unseen_seconds": 0, "seconds": 0, "usual_rate": 0, "extra": 0, "in_windows": 0}
         rows.append(row)
@@ -246,7 +246,7 @@ def clients_table(folder, run):
     return rows
 
 
-def label_all(windows, answers, attacks, run, net, seconds):
+def label_all(windows, answers, attacks, run, net, seconds, missing):
     plan, begin = run["plan"], run["begin"]
     real = [attack for attack in attacks if isinstance(attack, labels.Attack)]
     honest = labels.honest_pairs(plan, net, OUTSIDE if plan["has_nat"] else None)
@@ -258,7 +258,9 @@ def label_all(windows, answers, attacks, run, net, seconds):
     delay = plan["conditions"]["delay"] / 1000
     for window in windows:
         window |= {"session": plan["session"], "offset": window["received"] - begin}
-        window |= labels.label(window, before[(window["switch"], window["received"])], real, honest, delay, is_complete=window["unmeasured_share"] == 0)
+        key = window["switch"], window["received"]
+        unseen = missing.get(key, math.inf) if window["unmeasured_share"] == 0 else math.inf
+        window |= labels.label(window, before[key], real, honest, delay, missing=unseen)
         if window["offset"] < window["interval"] or window["offset"] > seconds:  # The lab is being prepared, or everybody is stopping
             window |= {"label": labels.UNCERTAIN, "why": "not completely inside of the session"}
 
@@ -296,7 +298,7 @@ def build(folder):
     windows, answers = features(folder / "counters.parquet", start)
     compared, different = differences(windows, folder / "features.csv.gz")
     attacks, links, clients = attacks_of(folder, run, net), read_csv(folder / "links.csv"), clients_table(folder, run)
-    label_all(windows, answers, attacks, run, net, end - run["begin"])
+    label_all(windows, answers, attacks, run, net, end - run["begin"], coverage.missing_packets(folder / "counters.parquet"))
     write(windows_table(windows), folder / "windows.parquet")
     attack_rows = labels_table(run, attacks, windows, answers, links)
     write_csv(folder / "labels.csv", attack_rows, ["attack", "kind", "tool", "group", "host", "switch", "port", "target_host", "target", "target_port", "sources", "size", "planned_start", "planned_seconds",
