@@ -263,6 +263,100 @@ class Settings(unittest.TestCase):
             self.assertFalse(computer.on(True))
         self.assertEqual((computer.restarts, switch_settings.DROP_IN.exists(), switch_settings.status()["at the next start"]), (0, False, "4"))
 
+    def test_rollback_preserves_an_edit_or_replacement_after_install(self):
+        for change in ("edit", "replace", "removed", "same pools"):
+            with self.subTest(change):
+                computer = self.start()
+                path = switch_settings.DROP_IN
+                pools = switch_settings.next_pools
+                modified = switch_settings.TEXT + "Nice=5\n"
+
+                def change_before_check():
+                    if not path.exists():
+                        return pools()
+                    if change == "removed":
+                        path.unlink()
+                    elif change == "replace":
+                        other = path.with_suffix(".new")
+                        other.write_bytes(switch_settings.TEXT.encode())
+                        other.replace(path)  # A different file, even with identical contents
+                    else:
+                        self.write(modified)
+                    return "1" if change == "same pools" else "4"
+
+                with mock.patch("switch_settings.next_pools", change_before_check):
+                    self.assertFalse(computer.on(True))
+                self.assertEqual(computer.restarts, 0)
+                if change == "removed":
+                    self.assertFalse(path.exists())
+                else:
+                    self.assertEqual(path.read_bytes(), (switch_settings.TEXT if change == "replace" else modified).encode())
+
+    def test_no_install_when_the_next_settings_are_unknown(self):
+        computer = self.start()
+        with mock.patch("switch_settings.next_pools", return_value=None):
+            self.assertFalse(computer.on(True))
+        self.assertFalse(switch_settings.DROP_IN.exists())
+        self.assertEqual(computer.commands.count("systemctl daemon-reload"), 1)
+
+    def test_no_restart_with_unknown_settings_on_removal(self):
+        computer = self.start(pools="1")
+        with mock.patch("switch_settings.next_pools", return_value=None):
+            self.assertFalse(computer.off(True))
+        self.assertEqual(computer.restarts, 0)
+
+    def test_off_preserves_a_change_at_the_instant_of_removal(self):
+        computer = self.start()
+        self.assertTrue(computer.on(True))
+        original = os.rename
+
+        def edit_then_rename(old, new):
+            self.write("other settings")
+            original(old, new)
+
+        with mock.patch("switch_settings.os.rename", edit_then_rename):
+            self.assertFalse(computer.off(True))
+        self.assertEqual(switch_settings.DROP_IN.read_bytes(), b"other settings")
+        self.assertEqual(computer.restarts, 1)
+
+    def test_two_simultaneous_edits_are_both_kept(self):
+        computer = self.start()
+        self.assertTrue(computer.on(True))
+        original = os.rename
+
+        def edits(old, new):
+            self.write("first edit")
+            original(old, new)
+            self.write("second edit")
+
+        with mock.patch("switch_settings.os.rename", edits):
+            self.assertFalse(computer.off(True))
+        self.assertEqual(switch_settings.DROP_IN.read_bytes(), b"second edit")
+        backup, = switch_settings.DROP_IN.parent.glob(".synguard-*/synguard.conf")
+        self.assertEqual(backup.read_bytes(), b"first edit")
+        self.assertIn(str(backup), computer.said[-1])
+        self.assertEqual(computer.restarts, 1)
+
+    @unittest.skipIf(os.name == "nt", "links need special rights on Windows")
+    def test_rollback_does_not_follow_a_late_link(self):
+        computer = self.start()
+        path, target = switch_settings.DROP_IN, self.folder / "other.conf"
+        target.write_bytes(switch_settings.TEXT.encode())
+        original = switch_settings.write_file
+
+        def replace_with_link():
+            created = original()
+            path.unlink()
+            path.symlink_to(target)
+            computer.others, computer.wins = "4", True
+            return created
+
+        with mock.patch("switch_settings.write_file", replace_with_link):
+            self.assertFalse(computer.on(True))
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(target.read_bytes(), switch_settings.TEXT.encode())
+        self.assertEqual(computer.restarts, 0)
+
     def test_a_computer_where_systemd_does_not_run(self):
         computer = self.start()
         computer.broken = {"systemctl"}

@@ -94,17 +94,28 @@ def has_service():
         return False
 
 
-def whose_file():
-    """"none", "SynGuard" only for exactly the file that this program writes, "somebody else" for everything else, also for a link to it."""
+def file_state(path, expected=None):
+    """Identify the file, including replacements that happen to have the same text."""
     try:
-        is_file = stat.S_ISREG(DROP_IN.lstat().st_mode)
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_size != len(TEXT.encode()) or
+                (expected is not None and not os.path.samestat(info, expected))):
+            return "somebody else", None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(path, flags), "rb") as file:
+            if os.path.samestat(info, os.fstat(file.fileno())) and file.read(info.st_size + 1) == TEXT.encode():
+                return "SynGuard", info
     except FileNotFoundError:
-        return "none"
-    return "SynGuard" if is_file and DROP_IN.read_bytes() == TEXT.encode() else "somebody else"
+        return "none", None
+    return "somebody else", None
+
+
+def whose_file():
+    return file_state(DROP_IN)[0]
 
 
 def write_file():
-    """Either the whole file is there or nothing. Returns False if there is a file of somebody else meanwhile."""
+    """Return the identity of our file, or None if another file arrived first."""
     if not DROP_IN.parent.exists():
         DROP_IN.parent.mkdir(parents=True)
         DROP_IN.parent.chmod(0o755)
@@ -115,12 +126,51 @@ def write_file():
             file.flush()
             os.fsync(file.fileno())
         os.chmod(name, 0o644)
+        created = os.stat(name)
         os.link(name, DROP_IN)  # Unlike a rename, this never replaces a file
     except FileExistsError:
-        return False
+        return None
     finally:
         os.unlink(name)
-    return True
+    return created
+
+
+def remove_own_file(expected, say):
+    """Move into a private directory first. A check followed by unlink at the public path could delete a replacement."""
+    if file_state(DROP_IN, expected)[0] != "SynGuard":
+        say(f"[!] {DROP_IN} changed meanwhile. Nothing was removed.")
+        return False
+    folder = Path(tempfile.mkdtemp(prefix=".synguard-", dir=DROP_IN.parent))
+    held = folder / DROP_IN.name
+    try:
+        try:
+            os.rename(DROP_IN, held)
+        except FileNotFoundError:
+            say(f"[!] {DROP_IN} disappeared meanwhile.")
+            return False
+        try:
+            if file_state(held, expected)[0] == "SynGuard":
+                held.unlink()
+                if not os.path.lexists(DROP_IN):
+                    return True
+                say(f"[!] Another file appeared at {DROP_IN}. It stays.")
+                return False
+        except OSError:
+            # A file that we cannot verify must be preserved too.
+            pass
+        try:
+            os.link(held, DROP_IN, follow_symlinks=False)  # Never overwrite a newer change
+        except OSError as e:
+            say(f"[!] Could not restore {DROP_IN}: {e}. The other file is preserved at {held}.")
+            return False
+        held.unlink()
+        say(f"[!] {DROP_IN} changed during removal. The changed file was restored.")
+        return False
+    finally:
+        try:
+            folder.rmdir()  # Never recursively remove a directory holding somebody else's file
+        except OSError:
+            pass
 
 
 def status():
@@ -154,26 +204,32 @@ def turn_on(may_restart=False, say=print, wanted=None):
         if running_pools() != "1":
             say(f"[!] Open vSwitch is not a service here. Start it with {POOLS}=1 in its environment.")
         return is_done and running_pools() == "1"
-    owner = whose_file()
-    is_new = False
+    owner, original = file_state(DROP_IN)
+    created = None
     if owner == "none":
         run("systemctl", "daemon-reload")  # Somebody may have written a file that systemd does not know yet
         others = next_pools()
+        if others is None:
+            say(f"[!] The next setting of {POOLS} is unknown. No file was installed.")
+            return False
         if others and others != "1":
             say(f"[!] {POOLS} is already {others} in another file of {SERVICE}. It was not set by this program and stays.")
             return False
         if not others:
-            is_new = write_file()
-            owner = "SynGuard" if is_new else "somebody else"
+            created = write_file()
+            owner = "SynGuard" if created else "somebody else"
     if owner == "somebody else":
         say(f"[!] {DROP_IN} is not what this program writes. It stays as it is, and {POOLS} is not changed.")
         return False
     run("systemctl", "daemon-reload")  # Also if the file was there: the last call may have ended before this
-    if next_pools() != "1":
-        say(f"[!] Another file of {SERVICE} sets {POOLS} to {next_pools()}, and systemd prefers it.")
-        if is_new:
-            DROP_IN.unlink()
+    following = next_pools()
+    if following != "1":
+        say(f"[!] The next setting of {POOLS} for {SERVICE} is {following or 'unknown or unset'}.")
+        if created and remove_own_file(created, say):
             run("systemctl", "daemon-reload")
+        return False
+    if owner == "SynGuard" and file_state(DROP_IN, created or original)[0] != "SynGuard":
+        say(f"[!] {DROP_IN} changed during installation. It stays as it is.")
         return False
     if running_pools() != "1":
         if may_restart:
@@ -196,24 +252,29 @@ def turn_off(may_restart=False, say=print):
             vsctl(*ours_to_remove)
     except (OSError, subprocess.SubprocessError) as e:
         problem = e  # The file does not need the database
-    owner = whose_file()
+    owner, original = file_state(DROP_IN)
     if owner == "somebody else":
         say(f"[!] {DROP_IN} is not what this program has written. It stays as it is.")
         is_done = False
     elif owner == "SynGuard":
-        DROP_IN.unlink()
-        try:
-            DROP_IN.parent.rmdir()
-        except OSError:
-            pass  # There are other files
+        is_done = remove_own_file(original, say)
+        if is_done:
+            try:
+                DROP_IN.parent.rmdir()
+            except OSError:
+                pass  # There are other files
     if has_service() and is_done:
         if owner == "SynGuard" or running_pools() == "1":
             run("systemctl", "daemon-reload")
         # Also without a file: the restart of the last call may have had to wait
-        if running_pools() == "1" and next_pools() != "1":
-            if may_restart and not problem:
+        if running_pools() == "1":
+            following = next_pools()
+            if following is None:
+                say(f"[!] The next setting of {POOLS} is unknown. Open vSwitch was not restarted.")
+                is_done = False
+            elif following != "1" and may_restart and not problem:
                 restart(say)
-            else:
+            elif following != "1":
                 say("[*] The memory pools are as before after the next restart of Open vSwitch.")
     if problem:
         raise problem
