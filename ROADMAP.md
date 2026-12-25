@@ -162,8 +162,8 @@ The detailed proposal is in [11_UYGULAMA_YOL_HARITASI.md](docs/research/stage-3a
 - **3B-1, done:** features and recordings in `telemetry/`, off by default, and the lab in `datalab/`. No decision of the detection has changed.
 - **3B-2, in progress:** all 12 recordings passed the original checks. A later review found that floods from random addresses
   are in no window in monitor mode, so the 41 attack windows of session 111 and four weak ones of session 106 are uncertain now. G1 remains
-  open: the owner has to decide how such floods are measured, and whether two settings against the growing memory of Open vSwitch become
-  part of the setup ([pilot results](docs/research/stage-3b/04_PILOT_SONUCLARI.md)).
+  open until the owner decides. Since then: a thirteenth feature shows such floods at their port (features 1.2.0), and Open vSwitch keeps its
+  memory with one pool (`switch_settings.py`). All criteria are listed in [09](docs/research/stage-3b/09_G1_DEGERLENDIRMESI.md) ([pilot results](docs/research/stage-3b/04_PILOT_SONUCLARI.md)).
 - **3B-3, only with the approval of the owner:** these corrections, four sessions to verify them, then 240 sessions and the endurance test of
   60 minutes (Y-1 of stage 2.5).
 
