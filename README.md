@@ -225,6 +225,19 @@ Open a new terminal on your host machine and run the initialization script. This
 ```bash
 ./start.sh
 ```
+The script also starts Open vSwitch with one pool of memory (`MALLOC_ARENA_MAX=1`) instead of eight per processor. Otherwise a flood from
+random network cards can fill its memory (2.8 GB in 15 minutes, see [the measurements](docs/research/stage-3b/06_PERFORMANS_KARSILASTIRMASI.md)).
+No rule of the defense changes. Open vSwitch has to be restarted for this, so the script only does it if there is no bridge.
+
+```bash
+sudo python3 switch_settings.py status           # What is set, and by whom
+sudo python3 switch_settings.py off --restart    # Undoes it
+SWITCH_SETTINGS=off ./start.sh                   # Starts without it
+```
+
+`switch_settings.py on --flow-limit 50000` also limits the flows in the kernel. This is only for computers with very little memory: during
+such a flood, honest users wait longer for some of their answers.
+
 **5. Generate and Trigger Network Traffic**
 
 Once Mininet is ready, run the traffic scenario generator in a host terminal from the repository directory:
@@ -302,6 +315,7 @@ SYNGUARD/
 ├── inference_api.py            # Web API shared by both AI engines
 ├── control_channel.py          # Controller key and fixed limits
 ├── start.sh                    # Automated Launch sequence (SDN & Mininet)
+├── switch_settings.py          # Keeps the memory of Open vSwitch small, can be undone
 ├── generate_traffic.sh         # Mininet Traffic Generator setup
 ├── attack_traffic.sh           # DDoS attack simulation script
 ├── benign_traffic.sh           # Normal network behavior simulation script

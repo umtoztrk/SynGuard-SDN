@@ -1,12 +1,14 @@
-"""Two settings that keep the memory of Open vSwitch small while somebody floods with random network cards. They change neither a rule nor a
-decision of the defense. The reasons and the measurements: docs/research/stage-3b/06_PERFORMANS_KARSILASTIRMASI.md
+"""Keeps the memory of Open vSwitch small while somebody floods with random network cards. Changes neither a rule nor a decision of
+the defense. The reasons and the measurements: docs/research/stage-3b/06_PERFORMANS_KARSILASTIRMASI.md
 
     sudo python3 switch_settings.py status
-    sudo python3 switch_settings.py on [--restart]
+    sudo python3 switch_settings.py on [--restart] [--flow-limit 50000]
     sudo python3 switch_settings.py off [--restart]
 
-flow-limit         the most flows that Open vSwitch keeps in the kernel (its own default is 200,000). Works at once.
 MALLOC_ARENA_MAX   one pool of memory instead of eight per processor, so freed memory is used again. Works after a restart of Open vSwitch.
+flow-limit         the most flows that Open vSwitch keeps in the kernel (its own default is 200,000). Works at once. Only with --flow-limit,
+                   because it has a price: during such a flood in monitor mode, the slowest 1 % of the answers to an honest client came three
+                   seconds later, and the memory was hardly smaller (178 instead of 183 MB). It is for computers with very little memory.
 
 A restart interrupts everything that uses Open vSwitch on this computer. So it only happens with --restart, and never while there is a bridge.
 A flow-limit that somebody else has set is left alone, by "on" and by "off"."""
@@ -18,9 +20,9 @@ import subprocess
 import sys
 
 # One switch of the policy has up to 10,000 rules (max_rules_per_switch), and a TCP conversation can need three flows in the kernel. Above the
-# limit nothing is lost, but the switch has to look at packets itself: in the lab, 30,000 conversations with a limit of 20,000 took 3.6 times
-# the processor time.
-FLOW_LIMIT = 50000
+# limit nothing is lost, but the switch has to look at packets itself: in the lab, 30,000 honest conversations with a limit of 20,000 took 3.6
+# times the processor time.
+LEAST_FLOW_LIMIT = 30000
 POOLS = "MALLOC_ARENA_MAX"
 OURS = "external_ids:synguard-flow-limit"
 SERVICE = "ovs-vswitchd.service"
@@ -67,12 +69,14 @@ def restart(say):
     return True
 
 
-def turn_on(may_restart=False, say=print):
+def turn_on(may_restart=False, say=print, wanted=None):
     limit, ours = flow_limit()
-    if limit and limit != ours:
+    if wanted is None:
+        pass
+    elif limit and limit != ours:
         say(f"[!] flow-limit is already {limit}. It was not set by this program and stays.")
     else:
-        vsctl("set", "Open_vSwitch", ".", f"other_config:flow-limit={FLOW_LIMIT}", f"{OURS}={FLOW_LIMIT}")
+        vsctl("set", "Open_vSwitch", ".", f"other_config:flow-limit={wanted}", f"{OURS}={wanted}")
     if running_pools() == "1":
         return
     if not has_service():
@@ -110,10 +114,16 @@ def main(arguments=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("what", choices=("status", "on", "off"))
     parser.add_argument("--restart", action="store_true")
+    parser.add_argument("--flow-limit", type=int)
     options = parser.parse_args(arguments)
+    if options.flow_limit is not None and (options.what != "on" or options.flow_limit < LEAST_FLOW_LIMIT):
+        parser.error(f"--flow-limit belongs to \"on\" and must be at least {LEAST_FLOW_LIMIT}: one switch of the policy can need so many flows")
     try:
         if options.what != "status":
-            (turn_on if options.what == "on" else turn_off)(options.restart)
+            if options.what == "on":
+                turn_on(options.restart, wanted=options.flow_limit)
+            else:
+                turn_off(options.restart)
         print("Open vSwitch: " + ", ".join(f"{name}: {value}" for name, value in status().items() if value))
     except (OSError, subprocess.CalledProcessError) as e:
         print(f"[!] The settings of Open vSwitch were not changed completely: {(getattr(e, 'stderr', '') or str(e)).strip()}", file=sys.stderr)

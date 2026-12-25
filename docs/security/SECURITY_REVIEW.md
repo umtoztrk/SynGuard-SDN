@@ -625,13 +625,15 @@ with a full disk 703 of 703, and in monitor mode 343,331 packets of a flood arri
   controller used 0 s in the minute after the floods. Without monitor mode nothing has changed, meters had limited these packets already.
   Two earlier attempts of mine were not good enough. The second one stopped the copies of a link for ten seconds, which hid the answers to
   streams that had just started, so the first recording of the pilot was discarded.
-- **Open, cause found: a flood with a new random MAC address in every packet fills the memory of Open vSwitch, in both modes.** The rules look at
+- **Limited since 061a728: a flood with a new random MAC address in every packet filled the memory of Open vSwitch, in both modes.** The rules look at
   the sending network card, so the switch keeps one flow in the kernel for each address: 110,000 to 205,000 after five seconds, about its own limit
   of 200,000. The flows disappear, but the allocator of the C library keeps the memory of its many pools, and every flood adds
   some. In 15 minutes with 202 attacks it grew from 18 to 2,791 MB in block mode, and with 201 attacks to 1,679 MB in monitor mode. The code before
   stage 3B shows the same, and the telemetry does not change it (902 MB with it, 933 MB without, after 70 seconds). An attacker needs only one host.
-  Two settings of Open vSwitch limit it without any change of the defense, see [06](../research/stage-3b/06_PERFORMANS_KARSILASTIRMASI.md):
-  `MALLOC_ARENA_MAX=1` for its process and `other_config:flow-limit=20000`. With both it stays at 74 MB in four minutes of floods. They are not set anywhere yet, that is a decision of the owner.
+  `switch_settings.py` limits it without any change of the defense: Open vSwitch gets one pool of memory (`MALLOC_ARENA_MAX=1`). `start.sh`
+  applies it, `switch_settings.py off` undoes it. A lower `flow-limit` was tested as well and is not used: it made honest users wait during
+  such a flood. Not solved: the attacker still makes the switch work, and takes answers from honest users in monitor mode. A switch that is not started by
+  `start.sh` has the old behaviour until somebody calls the program. Measurements: [06](../research/stage-3b/06_PERFORMANS_KARSILASTIRMASI.md).
 - **Recordings are sensitive.** They hold all addresses of the network. They are off by default, readable only for the owner, and not encrypted.
 - The telemetry cannot delay a decision: it gets copies, and drops them if it is too slow. A test compares all decisions, rules and arrived
   packets with and without it.
