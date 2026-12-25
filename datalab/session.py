@@ -315,6 +315,10 @@ def main():
         error = f"{type(e).__name__}: {e}"
         print(error, file=sys.stderr)
     problems = session.stop()
+    try:  # Before the file is opened: without this, the rest is still worth having
+        settings = switch_settings.status()
+    except (OSError, subprocess.SubprocessError) as e:
+        settings = {"error": f"{type(e).__name__}: {e}"}
     with open(folder / "run.json", "w", encoding="utf-8") as file:
         json.dump({
             "plan": plan, "begin": session.begin, "started": started, "ended": time.time(), "happened": session.happened, "error": error, "problems": problems,
@@ -322,7 +326,7 @@ def main():
             "versions": {"kernel": platform.release(), "python": version("/usr/local/bin/python", "--version"), "python_of_the_lab": platform.python_version(),
                          "open_vswitch": version("ovs-vswitchd", "--version"), "mininet": VERSION, "hping3": version("sh", "-c", "hping3 --version 2>&1"),
                          "os_ken": version("/usr/local/bin/python", "-c", "import importlib.metadata as m; print(m.version('os-ken'))")},
-            "switch_settings": switch_settings.status(),
+            "switch_settings": settings,
             "computer": {"processors": os.cpu_count(), "memory_mb": os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") >> 20}}, file, indent=1)
     sys.exit(1 if error else 0)
 

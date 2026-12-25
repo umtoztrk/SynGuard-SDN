@@ -10,14 +10,19 @@ flow-limit         the most flows that Open vSwitch keeps in the kernel (its own
                    because it has a price: during such a flood in monitor mode, the slowest 1 % of the answers to an honest client came three
                    seconds later, and the memory was hardly smaller (178 instead of 183 MB). It is for computers with very little memory.
 
-A restart interrupts everything that uses Open vSwitch on this computer. So it only happens with --restart, and never while there is a bridge.
-A flow-limit that somebody else has set is left alone, by "on" and by "off"."""
+A restart interrupts everything that uses Open vSwitch on this computer. So it only happens with --restart, and not if there is a bridge a
+moment before. What somebody else has set is left alone, by "on" and by "off": another flow-limit, another number of pools, and a file with
+our name that is not exactly what this program writes. The result is 1 if something could not be done."""
 import argparse
+import os
 from pathlib import Path
 import re
+import shlex
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 
 # One switch of the policy has up to 10,000 rules (max_rules_per_switch), and a TCP conversation can need three flows in the kernel. Above the
 # limit nothing is lost, but the switch has to look at packets itself: in the lab, 30,000 honest conversations with a limit of 20,000 took 3.6
@@ -27,11 +32,18 @@ POOLS = "MALLOC_ARENA_MAX"
 OURS = "external_ids:synguard-flow-limit"
 SERVICE = "ovs-vswitchd.service"
 DROP_IN = Path("/etc/systemd/system") / f"{SERVICE}.d" / "synguard.conf"
+# Whoever changes this text has to know the old one as well, because a file is only ours if it is exactly this
+TEXT = f"# From switch_settings.py of SynGuard. Remove it with: switch_settings.py off\n[Service]\nEnvironment={POOLS}=1\n"
 PROCESS = Path("/var/run/openvswitch/ovs-vswitchd.pid")
+SECONDS = 60
+
+
+def run(*command):
+    return subprocess.run(command, check=True, capture_output=True, text=True, timeout=SECONDS).stdout
 
 
 def vsctl(*arguments):
-    return subprocess.run(["ovs-vsctl", "--timeout=10", *arguments], check=True, capture_output=True, text=True).stdout.strip().strip('"')
+    return run("ovs-vsctl", "--timeout=10", *arguments).strip().strip('"')
 
 
 def flow_limit():
@@ -40,7 +52,7 @@ def flow_limit():
 
 
 def running_pools():
-    """What the running Open vSwitch was started with. None if that cannot be seen."""
+    """What the running Open vSwitch was started with: a number, an empty text for its own default, None if that cannot be seen."""
     try:
         content = Path(f"/proc/{int(PROCESS.read_text(encoding='ascii'))}/environ").read_bytes().decode(errors="replace")
     except (OSError, ValueError):
@@ -49,65 +61,150 @@ def running_pools():
     return found[1] if found else ""
 
 
+def next_pools():
+    """The same for its next start as a service, whoever has set it. systemd knows which of its files wins. Files with variables come after
+    all of them."""
+    found, files = "", []
+    for line in run("systemctl", "show", SERVICE, "--property=Environment,EnvironmentFiles,NeedDaemonReload").splitlines():
+        name, _, value = line.partition("=")
+        if name == "NeedDaemonReload" and value == "yes":
+            return None  # Somebody has changed a file, and systemd does not know it yet
+        if name == "Environment":
+            found = dict(word.partition("=")[::2] for word in shlex.split(value)).get(POOLS, found)
+        elif name == "EnvironmentFiles":
+            files.append(value.rsplit(" (", 1)[0])
+    for file in files:
+        try:
+            lines = re.findall(rf"^\s*{POOLS}=(.*?)\s*$", Path(file).read_text(encoding="utf-8", errors="replace"), re.M)
+        except OSError:
+            continue
+        found = lines[-1].strip("\"'") if lines else found
+    return found
+
+
 def has_service():
-    return shutil.which("systemctl") is not None and subprocess.run(["systemctl", "cat", SERVICE], capture_output=True).returncode == 0
+    # Not "systemctl cat": it fails as long as systemd does not know that a file was deleted
+    return shutil.which("systemctl") is not None and "LoadState=loaded" in run("systemctl", "show", SERVICE, "--property=LoadState").split()
+
+
+def whose_file():
+    """"none", "SynGuard" only for exactly the file that this program writes, "somebody else" for everything else, also for a link to it."""
+    try:
+        is_file = stat.S_ISREG(DROP_IN.lstat().st_mode)
+    except FileNotFoundError:
+        return "none"
+    return "SynGuard" if is_file and DROP_IN.read_bytes() == TEXT.encode() else "somebody else"
+
+
+def write_file():
+    """Either the whole file is there or nothing. Returns False if there is a file of somebody else meanwhile."""
+    if not DROP_IN.parent.exists():
+        DROP_IN.parent.mkdir(parents=True)
+        DROP_IN.parent.chmod(0o755)
+    number, name = tempfile.mkstemp(prefix=".synguard-", dir=DROP_IN.parent)
+    try:
+        with os.fdopen(number, "wb") as file:
+            file.write(TEXT.encode())
+            file.flush()
+            os.fsync(file.fileno())
+        os.chmod(name, 0o644)
+        os.link(name, DROP_IN)  # Unlike a rename, this never replaces a file
+    except FileExistsError:
+        return False
+    finally:
+        os.unlink(name)
+    return True
 
 
 def status():
     limit, ours = flow_limit()
-    pools = running_pools()
+    name = lambda pools: "unknown" if pools is None else pools or "default"
     return {"flow-limit": limit or "default (200000)", "set by": "SynGuard" if limit and limit == ours else "somebody else" if limit else "",
-            POOLS: "unknown" if pools is None else pools or "default", "after the next start": "1" if DROP_IN.exists() else "as now"}
+            "now": name(running_pools()), "at the next start": name(next_pools() if has_service() else None), "file": whose_file()}
 
 
 def restart(say):
+    """Starts Open vSwitch with other pools, if nobody uses it."""
     bridges = vsctl("list-br").split()
     if bridges:
-        say(f"[!] Open vSwitch was not restarted: it is in use ({', '.join(bridges[:5])}). {POOLS} works after the next restart.")
-        return False
-    subprocess.run(["systemctl", "restart", SERVICE], check=True)
-    return True
+        say(f"[!] Open vSwitch was not restarted: it is in use ({', '.join(bridges[:5])}). The change of {POOLS} works after its next start.")
+        return
+    run("systemctl", "restart", SERVICE)
 
 
 def turn_on(may_restart=False, say=print, wanted=None):
+    """Returns whether everything that was wanted is done, or will be with the next start of Open vSwitch."""
     limit, ours = flow_limit()
+    is_done = True
     if wanted is None:
-        pass
+        pass  # Also if an earlier call has set one, see status. "off" removes it
     elif limit and limit != ours:
         say(f"[!] flow-limit is already {limit}. It was not set by this program and stays.")
+        is_done = False
     else:
         vsctl("set", "Open_vSwitch", ".", f"other_config:flow-limit={wanted}", f"{OURS}={wanted}")
-    if running_pools() == "1":
-        return
     if not has_service():
-        say(f"[!] Open vSwitch is not a service here. Start it with {POOLS}=1 in its environment.")
-        return
-    DROP_IN.parent.mkdir(parents=True, exist_ok=True)
-    DROP_IN.write_text(f"# From switch_settings.py of SynGuard. Remove it with: switch_settings.py off\n[Service]\nEnvironment={POOLS}=1\n", encoding="ascii")
-    subprocess.run(["systemctl", "daemon-reload"], check=True)
-    if not may_restart:
-        say(f"[*] {POOLS}=1 works after the next restart of Open vSwitch.")
-    else:
-        restart(say)
-
-
-def turn_off(may_restart=False, say=print):
-    limit, ours = flow_limit()
-    if ours:
-        if limit == ours:
-            vsctl("remove", "Open_vSwitch", ".", "other_config", "flow-limit")
-        else:
-            say(f"[!] flow-limit was changed to {limit or 'the default'} meanwhile and stays.")
-        vsctl("remove", "Open_vSwitch", ".", "external_ids", "synguard-flow-limit")
-    if DROP_IN.exists():
-        DROP_IN.unlink()
-        if not any(DROP_IN.parent.iterdir()):
-            DROP_IN.parent.rmdir()
-        subprocess.run(["systemctl", "daemon-reload"], check=True)
+        if running_pools() != "1":
+            say(f"[!] Open vSwitch is not a service here. Start it with {POOLS}=1 in its environment.")
+        return is_done
+    owner = whose_file()
+    if owner == "none":
+        others = next_pools()
+        if others and others != "1":
+            say(f"[!] {POOLS} is already {others} in another file of {SERVICE}. It was not set by this program and stays.")
+            return False
+        if not others and not write_file():
+            owner = "somebody else"
+    if owner == "somebody else":
+        say(f"[!] {DROP_IN} is not what this program writes. It stays as it is, and {POOLS} is not changed.")
+        return False
+    run("systemctl", "daemon-reload")  # Also if the file was there: the last call may have ended before this
+    if next_pools() != "1":
+        say(f"[!] Another file of {SERVICE} sets {POOLS} to {next_pools()}, and systemd prefers it.")
+        return False
+    if running_pools() != "1":
         if may_restart:
             restart(say)
         else:
-            say("[*] The memory pools are as before after the next restart of Open vSwitch.")
+            say(f"[*] {POOLS}=1 works after the next restart of Open vSwitch.")
+    return is_done
+
+
+def turn_off(may_restart=False, say=print):
+    """Undoes what turn_on has done, and nothing else. Returns whether everything is as it was, or will be with the next start."""
+    problem, is_done = None, True
+    try:
+        limit, ours = flow_limit()
+        ours_to_remove = ("remove", "Open_vSwitch", ".", "external_ids", "synguard-flow-limit")
+        if ours and limit == ours:
+            vsctl("remove", "Open_vSwitch", ".", "other_config", "flow-limit", "--", *ours_to_remove)
+        elif ours:
+            say(f"[!] flow-limit was changed to {limit or 'the default'} meanwhile and stays.")
+            vsctl(*ours_to_remove)
+    except (OSError, subprocess.SubprocessError) as e:
+        problem = e  # The file does not need the database
+    owner = whose_file()
+    if owner == "somebody else":
+        say(f"[!] {DROP_IN} is not what this program has written. It stays as it is.")
+        is_done = False
+    elif owner == "SynGuard":
+        DROP_IN.unlink()
+        try:
+            DROP_IN.parent.rmdir()
+        except OSError:
+            pass  # There are other files
+    if has_service() and is_done:
+        if owner == "SynGuard" or running_pools() == "1":
+            run("systemctl", "daemon-reload")
+        # Also without a file: the restart of the last call may have had to wait
+        if running_pools() == "1" and next_pools() != "1":
+            if may_restart and not problem:
+                restart(say)
+            else:
+                say("[*] The memory pools are as before after the next restart of Open vSwitch.")
+    if problem:
+        raise problem
+    return is_done
 
 
 def main(arguments=None):
@@ -119,16 +216,12 @@ def main(arguments=None):
     if options.flow_limit is not None and (options.what != "on" or options.flow_limit < LEAST_FLOW_LIMIT):
         parser.error(f"--flow-limit belongs to \"on\" and must be at least {LEAST_FLOW_LIMIT}: one switch of the policy can need so many flows")
     try:
-        if options.what != "status":
-            if options.what == "on":
-                turn_on(options.restart, wanted=options.flow_limit)
-            else:
-                turn_off(options.restart)
+        is_done = turn_on(options.restart, wanted=options.flow_limit) if options.what == "on" else turn_off(options.restart) if options.what == "off" else True
         print("Open vSwitch: " + ", ".join(f"{name}: {value}" for name, value in status().items() if value))
-    except (OSError, subprocess.CalledProcessError) as e:
+    except (OSError, subprocess.SubprocessError) as e:
         print(f"[!] The settings of Open vSwitch were not changed completely: {(getattr(e, 'stderr', '') or str(e)).strip()}", file=sys.stderr)
         return 1
-    return 0
+    return 0 if is_done else 1
 
 
 if __name__ == "__main__":

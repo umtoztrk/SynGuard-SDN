@@ -227,13 +227,18 @@ Open a new terminal on your host machine and run the initialization script. This
 ```
 The script also starts Open vSwitch with one pool of memory (`MALLOC_ARENA_MAX=1`) instead of eight per processor. Otherwise a flood from
 random network cards can fill its memory (2.8 GB in 15 minutes, see [the measurements](docs/research/stage-3b/06_PERFORMANS_KARSILASTIRMASI.md)).
-No rule of the defense changes. Open vSwitch has to be restarted for this, so the script only does it if there is no bridge.
+No rule of the defense changes. Open vSwitch has to be restarted for this, so the script only does it if there is no bridge. If there are
+bridges that are not from Mininet, it neither restarts Open vSwitch nor cleans up, because `mn -c` would delete them.
 
 ```bash
 sudo python3 switch_settings.py status           # What is set, and by whom
 sudo python3 switch_settings.py off --restart    # Undoes it
-SWITCH_SETTINGS=off ./start.sh                   # Starts without it
+SWITCH_SETTINGS=off ./start.sh                   # Changes nothing. What an earlier start has set stays until "off"
 ```
+
+The setting is a file of systemd, `/etc/systemd/system/ovs-vswitchd.service.d/synguard.conf`. If there is a file with this name that differs
+from ours in a single character, or another file sets the variable, both stay as they are, `on` and `off` say so and end with the result 1.
+`status` shows what the running Open vSwitch uses (`now`) and what its next start will use.
 
 `switch_settings.py on --flow-limit 50000` also limits the flows in the kernel. This is only for computers with very little memory: during
 such a flood, honest users wait longer for some of their answers.

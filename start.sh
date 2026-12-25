@@ -10,10 +10,19 @@ command -v gnome-terminal > /dev/null || { echo "[!] gnome-terminal is missing. 
 
 # 0. Cleanup
 echo "[*] Cleaning up Mininet artifacts..."
-sudo mn -c > /dev/null 2>&1
+# "mn -c" deletes every bridge of Open vSwitch, not only s1, s2 and so on of Mininet
+OTHERS="$(sudo ovs-vsctl --timeout=10 list-br 2>/dev/null | grep -vE '^s[0-9]+$' | tr '\n' ' ')"
+RESTART=--restart
+if [ -n "$OTHERS" ]; then
+  echo "[!] Open vSwitch has bridges that are not from Mininet: $OTHERS. They stay, so nothing is cleaned up and Open vSwitch is not restarted."
+  RESTART=
+else
+  sudo mn -c > /dev/null 2>&1
+fi
 
-# Keeps the memory of Open vSwitch small under a flood, see switch_settings.py. SWITCH_SETTINGS=off skips it, "switch_settings.py off" undoes it
-if [ "${SWITCH_SETTINGS:-on}" != off ]; then sudo python3 switch_settings.py on --restart || true; fi
+# Keeps the memory of Open vSwitch small under a flood, see switch_settings.py. SWITCH_SETTINGS=off changes nothing: what an earlier start has
+# set stays until "sudo python3 switch_settings.py off --restart"
+if [ "${SWITCH_SETTINGS:-on}" != off ]; then sudo python3 switch_settings.py on $RESTART || true; fi
 
 # 1. SDN Controller
 # The policy tells it where the switch ports of the network below lead
