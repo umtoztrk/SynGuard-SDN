@@ -10,6 +10,7 @@ import struct
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -455,6 +456,45 @@ class Tables(unittest.TestCase):
             windows[3]["rate"] += 1e-9  # The smallest difference is noticed
             self.assertEqual(len(build.differences(windows, folder / "features.csv.gz")[1]), 1)
             self.assertTrue(build.differences(windows[:-1], folder / "features.csv.gz")[1])
+
+    def test_counters_that_a_switch_does_not_support(self):
+        """The live calculation and the one from the tables agree, and the tables can be written."""
+        from limits import NOT_COUNTED
+        import switch_rules
+        from datalab import build
+        from telemetry import frames, worker
+        from test_telemetry import A, B, S, UDP, as_message, card, ofp, rule_as_bytes
+        from telemetry import openflow
+
+        def rule(packets, second, **match):
+            return SimpleNamespace(table_id=switch_rules.FORWARD, priority=switch_rules.FORWARD_PRIORITY if match else 0, cookie=switch_rules.FORWARD_COOKIE if match else switch_rules.SETUP_COOKIE,
+                                   packet_count=packets, byte_count=packets if packets == NOT_COUNTED else 60 * packets, duration_sec=second + 1, duration_nsec=0, match=match)
+        stream = [frames.pack_json(frames.START, {"policy": {}})]
+        for n in range(18):
+            flows = [rule(NOT_COUNTED if n in (9, 10) and source == A else 100 * n, n, in_port=port, eth_type=0x0800, eth_src=card(source), eth_dst=card(S), ipv4_src=source, ipv4_dst=S, ip_proto=UDP)
+                     for port, source in ((1, A), (2, B))]
+            rules = [*flows, rule(NOT_COUNTED if n == 13 else 20 * n, n)]
+            stream.append(frames.pack_answer(frames.COUNTERS, frames.Answer(1, 1, n - 0.01, float(n), [as_message(ofp.OFPMP_FLOW, b"".join(map(rule_as_bytes, rules)))])))
+            ports = b"".join(openflow.PORT.pack(port, NOT_COUNTED if (n, port) == (5, 1) else 100 * n + (20 * n if port == 2 else 0), *[0] * 11, n + 1, 0) for port in (1, 2))
+            stream.append(frames.pack_answer(frames.PORTS, frames.Answer(1, 1, n + 0.01, n + 0.01, [as_message(ofp.OFPMP_PORT_STATS, ports)])))
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            result = worker.work(io.BytesIO(b"".join(stream)), folder, True, True)
+            self.assertEqual(result["errors"], 0)
+            start, counters, ports, _, _ = build.counters_table(folder / "recording.gz")
+            build.write(counters, folder / "counters.parquet")
+            build.write(build.ports_table(ports), folder / "ports.parquet")
+            again = pyarrow.parquet.read_table(folder / "ports.parquet").to_pylist()
+            self.assertEqual(again, ports)
+            windows, _ = build.features(folder / "counters.parquet", start, again)
+            compared, different = build.differences(windows, folder / "features.csv.gz")
+            self.assertEqual(different, [])
+        self.assertFalse([row for row in windows if row["received"] in (9, 10)])  # The switch did not count its conversations
+        values = {(row["received"], row["port"]): row["untracked_rate"] for row in windows}
+        self.assertTrue(math.isnan(values[6, 2]) and math.isnan(values[13, 2]))
+        for (second, port), value in values.items():
+            self.assertTrue(math.isnan(value) or abs(value - (20 if port == 2 else 0)) < 1.5, (second, port, value))
+        self.assertEqual({second for (second, port), value in values.items() if port == 2 and not math.isnan(value)}, {2, 3, 4, 5, 8, 16, 17})
 
     def test_a_feature_that_is_not_only_higher_or_lower(self):
         from datalab import analyse

@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from virtual_network import POLICY, RST, SYN, TCP, UDP, Network, as_message, constant, ofp, rule_as_bytes
 
+from limits import NOT_COUNTED
 from network_policy import load_policy, policy_from
 import switch_rules
 from telemetry import counters, feed, frames, openflow, schema, untracked, windows, worker
@@ -303,9 +304,18 @@ class Untracked(unittest.TestCase):
         self.assertEqual(self.rates(traffic, order=late), self.rates(traffic)[:6])
 
     def test_an_answer_is_missing(self):
-        def without(events):
-            return [event for n, event in enumerate(events) if n not in (10, 12)]
-        for found in self.rates([{1: (1000, 5000)}] * 12, order=without)[4:]:
+        for missing in range(3, 11):
+            rates = self.rates([{1: (1000, 5000)}] * 14, order=lambda events: [event for n, event in enumerate(events) if n != 2 * missing])
+            self.assertEqual(len(rates), 14)
+            for found in rates[4:]:
+                self.assertAlmostEqual(found[1], 5000, delta=60)
+
+    def test_two_answers_are_missing(self):
+        """A made-up value would be wrong by up to two thirds, see port_feature_gaps.py. Then it is unknown until there are two new moments."""
+        rates = self.rates([{1: (1000, 5000)}] * 14, order=lambda events: [event for n, event in enumerate(events) if n not in (10, 12)])
+        self.assertAlmostEqual(rates[4][1], 5000, delta=60)
+        self.assertEqual(rates[5:7], [{}, {}])
+        for found in rates[7:]:
             self.assertAlmostEqual(found[1], 5000, delta=60)
 
     def test_the_switch_itself_is_no_port(self):
@@ -323,6 +333,81 @@ class Untracked(unittest.TestCase):
         for n in range(2000):  # The rules are not read any more
             table.add_ports(2, float(n), {1: (n, float(n))})
         self.assertEqual(len(table.readings[2][1]), untracked.MOST_READINGS)
+
+    def unsupported(self, port, when):
+        """The counter of a port has the value that means "not supported" in these readings."""
+        def change(events):
+            return [(kind, (content[0], content[1], {p: (NOT_COUNTED if p == port and n // 2 in when else packets, age) for p, (packets, age) in content[2].items()})
+                     if kind == "ports" else content) for n, (kind, content) in enumerate(events)]
+        return change
+
+    def test_a_port_that_is_not_counted_moves_nothing_to_another_one(self):
+        """The packets without a rule are divided among the ports, so one wrong port would make all of them wrong."""
+        traffic = [{1: (1000, 0), 2: (1000, 100), 3: (50, 0)}] * 16
+        right = self.rates(traffic)
+        for when in ([7], [7, 8], range(20), range(7, 20), [0, 1, 2]):
+            with self.subTest(when=when):
+                for n, found in enumerate(self.rates(traffic, order=self.unsupported(1, when))):
+                    for port, rate in found.items():
+                        self.assertAlmostEqual(rate, {1: 0, 2: 100, 3: 0}[port], delta=5, msg=(n, port))
+                    if n - 1 in when:  # The last reading of the ports. Nobody knows whether the packets are from port 1
+                        self.assertEqual(found, {}, n)
+        self.assertEqual(self.rates(traffic, order=self.unsupported(1, [7]))[13:], right[13:])  # And later everything is as before
+
+    def test_nothing_without_a_rule_is_known_although_a_port_is_not_counted(self):
+        for found in self.rates([{1: (1000, 0), 2: (30, 0)}] * 8, order=self.unsupported(1, range(20)))[4:]:
+            self.assertEqual(found, {2: 0})
+        for found in self.rates([{1: (10, 0), 2: (30, 700)}] * 8, limited=(2,), order=self.unsupported(1, range(20)))[4:]:
+            self.assertAlmostEqual(found.pop(2), 700, delta=1)  # The rule that takes over knows its port
+            self.assertEqual(found, {})
+
+    def test_the_only_port_is_not_counted(self):
+        self.assertEqual(self.rates([{1: (1000, 100)}] * 8, order=self.unsupported(1, range(20))), [{}] * 9)
+
+    def test_a_port_that_disappears(self):
+        """It has sent the packets without a rule until second 6, but nobody can read its last ones."""
+        def gone(events):
+            return [(kind, (content[0], content[1], {p: value for p, value in content[2].items() if p != 1 or n // 2 < 6}) if kind == "ports" else content) for n, (kind, content) in enumerate(events)]
+        rates = self.rates([{1: (0, 500), 2: (2000, 0)}] * 6 + [{2: (2000, 0)}] * 8, order=gone)
+        for n, found in enumerate(rates):
+            self.assertLess(found.get(2, 0), 20, n)
+            self.assertTrue(1 not in found or abs(found[1] - 500) < 30, (n, found))
+        self.assertIn(2, rates[-1])
+
+    def test_a_long_time_without_an_answer(self):
+        """Nobody knows when in the gap the rules have counted. A made-up value in between was 10 packets/s here instead of 33."""
+        for gap in (4, 10, 60):
+            meter, table, found = Meter(), untracked.Untracked(schema.SETTINGS), {}
+            count = lambda second: 100 if second >= gap + 3 else 0  # All of them at once, shortly before the next answer
+            for second in range(gap + 12):
+                if second <= 4 or second >= gap + 4:
+                    found[second] = table.add(meter.read(Sample(1, 1, second - 0.01, float(second), [Counter(DEFAULT, None, None, count(second), 0, second + 1.0)])))
+                table.add_ports(1, second + 0.01, {1: (count(second), second + 1.0)})
+            self.assertIn(1, found[4])
+            self.assertEqual(found[gap + 4], {}, gap)
+            for second, values in found.items():
+                for rate in values.values():
+                    self.assertTrue(min(abs(rate - right) for right in (0, 100 / 3, 50, 100)) < 0.1, (gap, second, rate))
+            self.assertIn(1, found[gap + 11])
+
+    def test_a_gap_inside_of_the_time_does_no_harm(self):
+        """The counters go on during the gap. Only a moment inside of it is unknown."""
+        def without(events):
+            return [event for n, event in enumerate(events) if event[0] == "ports" or n // 2 not in (6, 7, 8)]
+        rates = self.rates([{1: (1000, 300)}] * 16, order=without)
+        for found in rates:
+            self.assertTrue(not found or abs(found[1] - 300) < 5, found)
+        self.assertEqual([n for n, found in enumerate(rates) if not found], [0, 1, 6, 7])  # Until there are two moments after the gap
+
+    def test_a_rule_that_is_not_counted(self):
+        """The switch says that it does not count the rule that takes over. Then its packets look as if they were missing."""
+        rules = [mock.Mock(cookie=switch_rules.WATCH_COOKIE, priority=switch_rules.LIMIT_PRIORITY, table_id=switch_rules.FORWARD, match={"in_port": 1}, packet_count=NOT_COUNTED, byte_count=5, duration_sec=1, duration_nsec=0),
+                 mock.Mock(cookie=switch_rules.SETUP_COOKIE, priority=0, table_id=switch_rules.FORWARD, match={}, packet_count=5, byte_count=5, duration_sec=1, duration_nsec=0)]
+        meter, sample = Meter(), Sample(1, 1, 0.0, 0.0, *openflow.counters(rules))
+        self.assertTrue(sample.is_counting)
+        self.assertIsNone(meter.read(sample).default)
+        rules[0].packet_count = 7
+        self.assertEqual(meter.read(Sample(1, 1, 1.0, 1.0, *openflow.counters(rules))).default, 0)
 
     def test_the_first_twelve_do_not_depend_on_it(self):
         def rows(has_ports):
@@ -399,7 +484,7 @@ class OverTime(unittest.TestCase):
 
 class Schema(unittest.TestCase):
     # A new definition needs a new version. Then put its fingerprint here.
-    KNOWN = {"1.1.0": "1c6c5a57054199a4", "1.2.0": "c04d08bf7efaad21"}
+    KNOWN = {"1.1.0": "1c6c5a57054199a4", "1.2.0": "c04d08bf7efaad21", "1.2.1": "7b6110ba3f28fa61"}
 
     def test_a_definition_does_not_change_without_a_new_version(self):
         self.assertEqual(schema.fingerprint(), self.KNOWN[schema.FEATURE_VERSION])

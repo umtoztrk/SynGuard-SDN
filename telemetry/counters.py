@@ -35,6 +35,7 @@ class Sample(NamedTuple):
     received: float
     counters: list
     is_counting: bool = True  # False: the switch does not count packets and bytes
+    is_complete: bool = True  # False: it does not count them for another rule, so nobody knows how many packets have no rule
 
 
 class Flow(NamedTuple):
@@ -132,4 +133,4 @@ class Meter:
                     complete.add((kind, port))
         self.last[sample.switch] = sample.connection, sample.received, current
         return Measured(sample.switch, sample.received, sample.received - sample.requested, None if is_first else passed, flows,
-                        {name: rate for name, rate in flags.items() if name in complete}, dict(unmeasured), dict(limited), default)
+                        {name: rate for name, rate in flags.items() if name in complete}, dict(unmeasured), dict(limited), default if sample.is_complete else None)

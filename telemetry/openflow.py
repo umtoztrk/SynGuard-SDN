@@ -15,6 +15,7 @@ PORT_FIELDS = ("port", "rx_packets", "tx_packets", "rx_bytes", "tx_bytes", "rx_d
                "rx_frame_errors", "rx_over_errors", "rx_crc_errors", "collisions", "duration_sec", "duration_nsec")
 FLAGS = {switch_rules.SYN: SYN, switch_rules.RST: RST, switch_rules.SYN_ACK: ACCEPTED, switch_rules.FIN: FINISHED}
 OTHER = "other"
+FORWARDING = (FLOW, WIDE, UNMEASURED, LIMITED, DEFAULT)
 
 
 def body(message, kind):
@@ -70,12 +71,13 @@ def kind_of_rest(table, priority, port):
 
 
 def counters(all_rules):
-    """Returns the counters that the features use, and whether the switch counts at all."""
-    result, is_counting = [], True
+    """Returns the counters that the features use, whether the switch counts at all, and whether it counts all rules that send packets on."""
+    result, is_counting, is_complete = [], True, True
     for rule in all_rules:
         kind, key = kind_of(rule)
         if NOT_COUNTED in (rule.packet_count, rule.byte_count):
             is_counting = is_counting and kind != FLOW
+            is_complete = is_complete and kind not in FORWARDING
         elif kind != OTHER:
             result.append(Counter(kind, rule.match.get("in_port"), key, rule.packet_count, rule.byte_count, rule.duration_sec + rule.duration_nsec / 1e9))
-    return result, is_counting
+    return result, is_counting, is_complete

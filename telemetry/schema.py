@@ -12,7 +12,7 @@ import math
 
 from control_channel import SMALL_PACKET_BYTES
 
-FEATURE_VERSION = "1.2.0"
+FEATURE_VERSION = "1.2.1"
 RECORDING_VERSION = 1
 
 
@@ -32,6 +32,7 @@ class Settings:
     home_seconds: float = 60          # An address that was silent for so long can appear at another port
     untracked_seconds: float = 3      # Packets without a rule are summed up over this time, because ports and rules are read at different moments
     counter_lag_seconds: float = 0.25 # Rules of Open vSwitch are 0 to 0.5 s behind its ports
+    longest_interval: float = 2.5     # Between two answers of the rules, so one may be missing. In a longer time nobody knows when the packets were counted
     port_seconds: float = 3           # An older reading of the ports says nothing about now
     forget_seconds: float = 600
     most_windows: int = 20000
@@ -106,7 +107,8 @@ FEATURES = (
     # Since 1.2.0. For the whole port, and added to the first twelve, which have not changed
     Feature("untracked_rate", "L + min(M, D * M / sum of M of all ports), L = packets/s of the port in the rule that takes over, M = max(0, packets/s of the port - in rules for conversations - L), D = packets/s of the default rule of the switch",
             "packets/s", "counters of the ports (OFPPortStats), of the default rule and of the rules of the port", "3 s, up to the last reading of the ports, so about 1 s behind the other features",
-            "with the extra counters, two readings of the ports after the start", "NaN without them, or if the last one is older than 3 s", 0, math.inf, "one more request per switch and second",
+            "with the extra counters, two readings of the ports after the start",
+            "NaN without them, if the last one is older than 3 s or falls into more than 2.5 s without an answer, and for all ports of a switch if packets of the default rule may belong to a port that is not counted", 0, math.inf, "one more request per switch and second",
             "For the whole port: honest windows of a port under such a flood have the same value. The target of the packets is unknown. If several ports have gaps at the same time, their shares are estimates.", True, "PORT"),
 )
 S1 = tuple(feature.name for feature in FEATURES if feature.group == "S1")
