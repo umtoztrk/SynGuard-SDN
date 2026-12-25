@@ -10,6 +10,7 @@
 #   NETWORK_POLICY  a file in policies/, or empty for none. Default: start-topology.json, for users example-router.json
 #   MITIGATION      block or monitor. Default: monitor for the scenario monitor, otherwise block
 #   IPV6            forward, limit or drop
+#   SWITCH_SETTINGS off: Open vSwitch as it is, without switch_settings.py
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 REF="${1:?git ref required}"; SCENARIO="${2:?name of a scenario}"; AI="${3:-synguard_ai}"
@@ -39,7 +40,7 @@ LAB="$(docker run -d --rm --privileged --network "container:$AI" -v /lib/modules
   -v "$SRC:/lab:ro" "${AUTH[@]}" "${SETTINGS[@]}" -e PYTHONUNBUFFERED=1 -e PYTHONDONTWRITEBYTECODE=1 synguard-mininet sleep infinity)"
 # Virtual links live in the network of the AI container and would survive the lab
 trap 'docker exec "$LAB" mn -c >/dev/null 2>&1; docker rm -f "$LAB" >/dev/null; rm -rf "${SRC:?}"' EXIT
-docker exec "$LAB" sh -c 'modprobe openvswitch; mkdir -p /var/run/openvswitch; /usr/share/openvswitch/scripts/ovs-ctl --system-id=random start; mn -c' >/dev/null 2>&1
+docker exec "$LAB" sh -c 'modprobe openvswitch; mkdir -p /var/run/openvswitch; if [ -f /lab/switch_settings.py ] && [ "$1" != off ]; then MALLOC_ARENA_MAX=1 /usr/share/openvswitch/scripts/ovs-ctl --system-id=random start; python /lab/switch_settings.py on; else /usr/share/openvswitch/scripts/ovs-ctl --system-id=random start; fi; mn -c' sh "${SWITCH_SETTINGS:-on}" >/dev/null 2>&1
 if grep -q '__main__' "$SRC/sdn_controller.py"; then START="python sdn_controller.py"; else START="/old/bin/osken-manager sdn_controller.py"; fi
 docker exec -d "$LAB" sh -c "cd /lab && $START > /tmp/controller.log 2>&1"
 sleep 6

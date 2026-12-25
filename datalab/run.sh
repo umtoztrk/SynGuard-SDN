@@ -5,10 +5,11 @@
 # Usage: datalab/run.sh <session> [<session> ...]       for example: datalab/run.sh tree-calm-101 chain-calm-104
 #   PARALLEL  how many sessions at the same time (default 1)
 #   OUTPUT    where the sessions go (default: datasets/pilot, which Git ignores)
+#   SWITCH_SETTINGS=off  records with Open vSwitch as it is, without switch_settings.py
 #   LEAST_FREE_GB  does not start another session below this free space (default 20)
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
-[ $# -gt 0 ] || { sed -n 2,10p "$0"; exit 1; }
+[ $# -gt 0 ] || { sed -n 2,9p "$0"; exit 1; }
 path() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else echo "$1"; fi; }
 ROOT="$(path "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)")"; mkdir -p "${OUTPUT:=$ROOT/datasets/pilot}"; OUTPUT="$(path "$(cd "$OUTPUT" && pwd)")"
 SRC="$(path "$(mktemp -d)")"; trap 'rm -rf "${SRC:?}"' EXIT
@@ -28,7 +29,9 @@ record() {
   docker run -d --name "$ai" --network none -e SERVICE_API_KEY -e CONTROLLER_API_KEY -e DASHBOARD_URL=http://127.0.0.1:3001 synguard-datalab-ai >/dev/null
   docker run -d --name "$lab" --privileged --network "container:$ai" -v /lib/modules:/lib/modules:ro -v "$SRC/lab:/lab:ro" -e CONTROLLER_API_KEY -e COMMIT -e IS_CHANGED -e PARALLEL \
     ${KEEP_RAW+-e KEEP_RAW} ${TELEMETRY+-e TELEMETRY} ${MITIGATION+-e MITIGATION} ${SECONDS_OF_SESSION+-e SECONDS_OF_SESSION} -e PYTHONDONTWRITEBYTECODE=1 synguard-datalab sleep infinity >/dev/null
-  docker exec "$lab" sh -c 'modprobe -a openvswitch sch_htb sch_netem nf_nat xt_MASQUERADE; mkdir -p /var/run/openvswitch; /usr/share/openvswitch/scripts/ovs-ctl --system-id=random start' >/dev/null 2>&1
+  docker exec "$lab" sh -c 'modprobe -a openvswitch sch_htb sch_netem nf_nat xt_MASQUERADE; mkdir -p /var/run/openvswitch' >/dev/null 2>&1
+  if [ "${SWITCH_SETTINGS:-on}" = off ]; then docker exec "$lab" /usr/share/openvswitch/scripts/ovs-ctl --system-id=random start
+  else docker exec -e MALLOC_ARENA_MAX=1 "$lab" /usr/share/openvswitch/scripts/ovs-ctl --system-id=random start; docker exec "$lab" python switch_settings.py on; fi >/dev/null 2>&1
   local status=0
   docker exec "$lab" /usr/bin/python3 -m datalab.session "$name" "/tmp/$name" >"$SRC/$name.log" 2>&1 || status=$?
   docker exec "$lab" python -m datalab.build "/tmp/$name" >>"$SRC/$name.log" 2>&1 || status=$?

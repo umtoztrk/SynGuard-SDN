@@ -12,6 +12,9 @@ command -v gnome-terminal > /dev/null || { echo "[!] gnome-terminal is missing. 
 echo "[*] Cleaning up Mininet artifacts..."
 sudo mn -c > /dev/null 2>&1
 
+# Keeps the memory of Open vSwitch small under a flood, see switch_settings.py. SWITCH_SETTINGS=off skips it, "switch_settings.py off" undoes it
+if [ "${SWITCH_SETTINGS:-on}" != off ]; then sudo python3 switch_settings.py on --restart || true; fi
+
 # 1. SDN Controller
 # The policy tells it where the switch ports of the network below lead
 echo "[+] 1. Starting SDN Controller..."

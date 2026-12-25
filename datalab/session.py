@@ -22,6 +22,7 @@ from mininet.node import Node, OVSBridge, OVSSwitch, RemoteController
 
 from datalab import attacks, plan as plans
 from datalab.networks import INSIDE, NETWORKS, PLAIN, ROUTER
+import switch_settings
 
 HERE = Path(__file__).resolve().parent.parent
 PYTHON = "/usr/bin/python3"
@@ -321,6 +322,7 @@ def main():
             "versions": {"kernel": platform.release(), "python": version("/usr/local/bin/python", "--version"), "python_of_the_lab": platform.python_version(),
                          "open_vswitch": version("ovs-vswitchd", "--version"), "mininet": VERSION, "hping3": version("sh", "-c", "hping3 --version 2>&1"),
                          "os_ken": version("/usr/local/bin/python", "-c", "import importlib.metadata as m; print(m.version('os-ken'))")},
+            "switch_settings": switch_settings.status(),
             "computer": {"processors": os.cpu_count(), "memory_mb": os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") >> 20}}, file, indent=1)
     sys.exit(1 if error else 0)
 

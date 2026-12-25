@@ -341,7 +341,7 @@ def build(folder):
         "session": plan["session"], "scenario": plan["scenario"], "seed": plan["seed"], "table_version": TABLE_VERSION, "feature_version": schema.FEATURE_VERSION,
         "feature_fingerprint": schema.fingerprint(), "commit": run["commit"], "code_was_changed": bool(run["is_changed"]), "clock_at_start": run["begin"], "started": run["started"], "ended": run["ended"],
         "mitigation": start["mitigation"], "telemetry": start["telemetry"], "policy": start["policy"], "plan": plan, "happened": run["happened"], "sessions_at_the_same_time": run["parallel"],
-        "versions": run["versions"], "computer": run["computer"], "worker": worker, "processor_share": processor_share(load)}, indent=1), encoding="utf-8")
+        "versions": run["versions"], "computer": run["computer"], "switch_settings": run.get("switch_settings", {}), "worker": worker, "processor_share": processor_share(load)}, indent=1), encoding="utf-8")
     (folder / "quality_report.json").write_text(json.dumps({"session": plan["session"], "accepted": accepted, "checks": checks}, indent=1), encoding="utf-8")
     tidy(folder, is_all_right=not different)
     size = sum(path.stat().st_size for path in folder.iterdir() if path.is_file())
