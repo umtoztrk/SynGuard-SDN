@@ -70,7 +70,11 @@ def next_pools():
         if name == "NeedDaemonReload" and value == "yes":
             return None  # Somebody has changed a file, and systemd does not know it yet
         if name == "Environment":
-            found = dict(word.partition("=")[::2] for word in shlex.split(value)).get(POOLS, found)
+            try:
+                words = shlex.split(value)
+            except ValueError:  # systemd has a few more ways to quote
+                words = value.split()
+            found = dict(word.partition("=")[::2] for word in words).get(POOLS, found)
         elif name == "EnvironmentFiles":
             files.append(value.rsplit(" (", 1)[0])
     for file in files:
@@ -84,7 +88,10 @@ def next_pools():
 
 def has_service():
     # Not "systemctl cat": it fails as long as systemd does not know that a file was deleted
-    return shutil.which("systemctl") is not None and "LoadState=loaded" in run("systemctl", "show", SERVICE, "--property=LoadState").split()
+    try:
+        return shutil.which("systemctl") is not None and "LoadState=loaded" in run("systemctl", "show", SERVICE, "--property=LoadState").split()
+    except subprocess.CalledProcessError:  # systemd is installed, but does not run
+        return False
 
 
 def whose_file():
@@ -146,21 +153,27 @@ def turn_on(may_restart=False, say=print, wanted=None):
     if not has_service():
         if running_pools() != "1":
             say(f"[!] Open vSwitch is not a service here. Start it with {POOLS}=1 in its environment.")
-        return is_done
+        return is_done and running_pools() == "1"
     owner = whose_file()
+    is_new = False
     if owner == "none":
+        run("systemctl", "daemon-reload")  # Somebody may have written a file that systemd does not know yet
         others = next_pools()
         if others and others != "1":
             say(f"[!] {POOLS} is already {others} in another file of {SERVICE}. It was not set by this program and stays.")
             return False
-        if not others and not write_file():
-            owner = "somebody else"
+        if not others:
+            is_new = write_file()
+            owner = "SynGuard" if is_new else "somebody else"
     if owner == "somebody else":
         say(f"[!] {DROP_IN} is not what this program writes. It stays as it is, and {POOLS} is not changed.")
         return False
     run("systemctl", "daemon-reload")  # Also if the file was there: the last call may have ended before this
     if next_pools() != "1":
         say(f"[!] Another file of {SERVICE} sets {POOLS} to {next_pools()}, and systemd prefers it.")
+        if is_new:
+            DROP_IN.unlink()
+            run("systemctl", "daemon-reload")
         return False
     if running_pools() != "1":
         if may_restart:

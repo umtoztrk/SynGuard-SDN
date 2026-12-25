@@ -218,4 +218,5 @@ print(f"time until one is done: {show(delays)}")
 print(f"ARP of another host: {len(answers)} passed on, {show(answers)}")
 gaps = [b - a for switch in switches.values() for a, b in zip(switch.reads, switch.reads[1:])]
 print(f"counters read every {statistics.mean(gaps) if gaps else 0:.2f} s, at most {max(gaps, default=0):.2f} s, most rules on a switch: {max(s.most_rules for s in switches.values())}")
+print(f"steady conversations: {STEADY}")
 print(f"rules sent: {sum(s.received[FLOW_MOD] for s in switches.values())}")

@@ -11,10 +11,11 @@ command -v gnome-terminal > /dev/null || { echo "[!] gnome-terminal is missing. 
 # 0. Cleanup
 echo "[*] Cleaning up Mininet artifacts..."
 # "mn -c" deletes every bridge of Open vSwitch, not only s1, s2 and so on of Mininet
-OTHERS="$(sudo ovs-vsctl --timeout=10 list-br 2>/dev/null | grep -vE '^s[0-9]+$' | tr '\n' ' ')"
+if BRIDGES="$(sudo ovs-vsctl --timeout=10 list-br 2>/dev/null)"; then OTHERS="$(echo "$BRIDGES" | grep -vE '^(s[0-9]+)?$' | tr '\n' ' ')"
+else OTHERS="(Open vSwitch does not answer)"; fi
 RESTART=--restart
 if [ -n "$OTHERS" ]; then
-  echo "[!] Open vSwitch has bridges that are not from Mininet: $OTHERS. They stay, so nothing is cleaned up and Open vSwitch is not restarted."
+  echo "[!] Open vSwitch may have bridges that are not from Mininet: $OTHERS. They stay, so nothing is cleaned up and Open vSwitch is not restarted."
   RESTART=
 else
   sudo mn -c > /dev/null 2>&1

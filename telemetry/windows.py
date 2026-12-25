@@ -179,7 +179,7 @@ class Windows:
             "rate": rate, "mean_size": max(float(settings.least_frame_bytes), window.bytes / rate), "small_share": min(1.0, window.small / rate),
             "flows": float(window.flows), "new_flows": window.new / max(measured.interval, 0.001), "senders": float(len(window.senders)),
             "answered_share": min(settings.most_answered, window.back / rate),
-            "syn_share": 0.0 if not is_tcp or syn == 0 else syn / max(syn, port_tcp[port] + unmeasured),
+            "syn_share": 0.0 if not is_tcp or syn == 0 else UNKNOWN if math.isnan(unmeasured) else syn / max(syn, port_tcp[port] + unmeasured),
             "refused_share": self._refused_share(name, now),
             "acceleration": history.acceleration(), "excess": history.excess, "pulse_share": history.pulse_share(settings),
             "target_share": min(1.0, rate / port_rate[port]), "targets": float(len(port_targets[port])),

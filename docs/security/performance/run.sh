@@ -11,9 +11,9 @@ mkdir "$SRC/image"; cp "$ROOT/constraints.txt" "$ROOT/docs/security/mininet/Dock
 docker build -q -t synguard-mininet "$SRC/image" >/dev/null
 mapfile -t FILES < <(git -C "$ROOT" ls-tree -r --name-only "$REF" | grep -E '^(telemetry/)?[a-z_]+\.py$' | grep -vE '^(api_server|custom_topo|mininet_run)')
 git -C "$ROOT" archive "$REF" "${FILES[@]}" | tar -x -C "$SRC"
-cp "$ROOT"/docs/security/performance/{switches.py,benchmark.json} "$SRC/"
+cp "$ROOT"/docs/security/performance/{switches.py,benchmark.json} "$ROOT/docs/research/stage-3b/analysis/steady_rules.py" "$SRC/"
 KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))' 2>/dev/null || python -c 'import secrets; print(secrets.token_hex(32))')"
 echo "# controller: $(git -C "$ROOT" rev-parse --short "$REF")"
 docker run --rm --network none -v "$SRC:/lab:ro" -e CONTROLLER_API_KEY="$KEY" -e EVENT_STORE=/tmp/events.db -e NETWORK_POLICY=benchmark.json \
   -e TELEMETRY="${TELEMETRY:-}" -e TELEMETRY_FOLDER=/tmp/telemetry \
-  -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONUNBUFFERED=1 synguard-mininet sh -c "python sdn_controller.py >/tmp/controller.log 2>&1 & sleep 3; python switches.py ${2:-15} ${3:-0}"
+  -e STEADY="${STEADY:-0}" -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONUNBUFFERED=1 synguard-mininet sh -c "python sdn_controller.py >/tmp/controller.log 2>&1 & sleep 3; python switches.py ${2:-15} ${3:-0}"

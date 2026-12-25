@@ -103,7 +103,9 @@ class NotCounted(unittest.TestCase):
                 for n, one in enumerate(self.read(counters.WIDE, 1, conversation, missing)[1:], 1):
                     self.assertTrue(all(abs(flow.rate - 1000) < 1 and flow.packets <= 1000 * (len(missing) + 1) and not flow.is_new for flow in one.flows if not flow.is_history), (n, one.flows))
                 for n, one in enumerate(self.read(UNMEASURED, 1, None, missing)[1:], 1):
-                    self.assertTrue(one.unmeasured.get(1, 0) in (0, 1000), (n, one.unmeasured))
+                    is_known = n not in missing and (n - 1 not in missing or 0 not in missing)
+                    self.assertEqual(one.unmeasured[1] == 1000, is_known, (n, one.unmeasured))
+                    self.assertEqual(math.isnan(one.unmeasured[1]), not is_known)
                 for n, one in enumerate(self.read("syn", 1, None, missing)[1:], 1):
                     self.assertTrue(one.flags.get(("syn", 1), 1000) == 1000, (n, one.flags))
                     self.assertEqual(("syn", 1) in one.flags, n not in missing and (n - 1 not in missing or 0 not in missing), n)
@@ -116,13 +118,34 @@ class NotCounted(unittest.TestCase):
                 default = meter.read(Sample(1, 1, float(n), float(n), rows)).default
                 self.assertEqual(default is None, n == 3, (kind, n))
 
+    def test_a_rule_that_was_not_counted_before_a_new_connection(self):
+        """Nobody knows how long ago its last numbers were, so they say nothing about the new connection."""
+        meter, key = counters.Meter(), (card(A), card(S), None, None, None)
+        for n in range(110):
+            is_counted = n < 100 or n > 103
+            one = meter.read(Sample(1, 1 if n < 104 else 2, float(n), float(n), [Counter(counters.WIDE, 1, key, 1000 * n if is_counted else NOT_COUNTED, 60000 * n if is_counted else NOT_COUNTED, n + 1.0)]))
+            self.assertTrue(all(flow.packets <= 5000 for flow in one.flows if not flow.is_history), (n, one.flows))
+
+    def test_shares_of_a_port_are_unknown_as_well(self):
+        source = Source(1)
+        source.answer(rates={})
+        rates = {(FLOW, 1, (A, S, TCP)): (100, 60), ("syn", 1, None): (50, 60), ("syn", 1, (A, S)): (500, 60), (UNMEASURED, 1, None): (900, 60)}
+        samples = [source.answer(rates=rates) for _ in range(5)]
+        for kind, key, names in ((UNMEASURED, None, ("syn_share", "unmeasured_share")), ("syn", (A, S), ("syn_share", "syn_rate"))):
+            changed = [counter._replace(packets=NOT_COUNTED) if n == 3 and (counter.kind, counter.key and counter.key[2:4]) == (kind, key) else counter for n, sample in enumerate(samples) for counter in sample.counters]
+            size = len(samples[0].counters)
+            rows = calculate([sample._replace(counters=changed[n * size:(n + 1) * size]) for n, sample in enumerate(samples)])
+            for n in (2, 3, 4):
+                for name in names:
+                    self.assertEqual(math.isnan(rows[n][0][name]), n == 3, (kind, n, name, rows[n][0][name]))
+
     def test_a_new_connection_or_a_new_default_rule(self):
         """What the switch has counted in between is lost, so a value would be too low."""
-        for change in ("connection", "rule"):
+        for change, rate in (("connection", 100), ("rule", 100), ("rule", 2000)):  # The new rule can have more packets than the old one
             meter = counters.Meter()
             for n in range(6):
                 since = 3 if n >= 3 else 0
-                counter = Counter(DEFAULT, None, None, 100 * (n - (since if change == "rule" else 0)), 0, n + 1.0 - (since if change == "rule" else 0))
+                counter = Counter(DEFAULT, None, None, (rate if since else 100) * (n + 0.5 - (since if change == "rule" else 0)), 0, n + 1.0 - (since if change == "rule" else 0))
                 self.assertEqual(meter.read(Sample(1, 2 if n >= 3 and change == "connection" else 1, float(n), float(n), [counter])).default is None, n == 3, (change, n))
 
 
@@ -333,6 +356,22 @@ class Untracked(unittest.TestCase):
             self.assertTrue(1 not in found or abs(found[1] - 5000) < 60, found)
         self.assertNotIn(1, rates[7])
         self.assertIn(1, rates[9])
+
+    def test_a_port_that_starts_again_and_has_more_packets_than_before(self):
+        """Only its age tells that. And its packets before are unknown, so they must not count for the other port, which goes on."""
+        def again(events):
+            before = next(content[2][1][0] for kind, content in events if kind == "ports" and content[1] > 6)
+            return [(kind, (content[0], content[1], content[2] | ({1: (content[2][1][0] - before + 50000, content[1] - 5)} if content[1] > 6 else {})) if kind == "ports" else content) for kind, content in events]
+        traffic = [{1: (100, 2000), 2: (300, 0)}] * 6 + [{1: (100, 0), 2: (300, 2000)}] * 8
+        rates = self.rates(traffic, order=again)
+        self.assertEqual(rates[7], {})
+        for n in (8, 9, 10):  # Only what was after the restart, for both of them
+            self.assertLess(rates[n][1], 20, n)
+            self.assertAlmostEqual(rates[n][2], 2000, delta=20, msg=n)
+
+    def test_two_readings_at_nearly_the_same_time_say_nothing(self):
+        rates = self.rates([{1: (1000, 5000)}] * 2, order=lambda events: [events[0], *events[2:4], ("ports", (1, 1.02, {1: (6120, 2.02)})), events[4]])
+        self.assertEqual(rates[-1], {})
 
     def test_what_comes_later_changes_nothing(self):
         """The controller can be busy: then readings of the ports arrive before an answer that is older."""

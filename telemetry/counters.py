@@ -1,6 +1,7 @@
 """Compares the counters of a switch with its last answer. Without OpenFlow and without a clock of its own: every time comes with
 the counters, so a recording gives exactly the same results as the live system."""
 from collections import defaultdict
+import math
 from typing import NamedTuple
 
 from limits import NOT_COUNTED, OLD_RULE_SECONDS
@@ -57,7 +58,7 @@ class Measured(NamedTuple):
     interval: float          # Since the last answer of this switch, or None for the first one
     flows: list
     flags: dict              # Per kind and port: packets per second. A port is missing if nobody counts there
-    unmeasured: dict         # Per port: packets per second
+    unmeasured: dict         # Per port: packets per second, NaN if the switch does not count them
     limited: dict = {}       # Per port: packets in the rules UNMEASURED and LIMITED
     default: int = None      # Packets in the rule DEFAULT, or None if it is unknown
 
@@ -93,28 +94,31 @@ NOTHING = (0, 0, 0)
 class Meter:
     """Turns the answers of all switches into rates. Keeps only the last answer of each switch."""
     def __init__(self):
-        self.last = {}  # Per switch: the connection, when it was received, and per rule its bytes, packets and age
+        self.last = {}  # Per switch: the connection, when it was received, per rule its bytes, packets and age, and the rules whose numbers are older
 
     def read(self, sample):
         """Returns what has happened since the last answer of this switch. The answers of a switch must come in their order."""
         is_first = sample.switch not in self.last
-        connection, received, previous = self.last.get(sample.switch, (sample.connection, sample.received, {}))
+        connection, received, previous, older = self.last.get(sample.switch, (sample.connection, sample.received, {}, ()))
         passed, has_reconnected = sample.received - received, connection != sample.connection
         current, flows, unmeasured = {}, [], defaultdict(float)
-        flags, complete = defaultdict(float), set()
+        flags, complete, incomplete, kept, unknown = defaultdict(float), set(), set(), set(), set()
         limited, default = defaultdict(int), None
         is_complete = not has_reconnected  # What was counted between two connections is lost
 
         def compare(name, counter):
             nonlocal is_complete
-            before = previous.get(name, NOTHING)
+            before = None if has_reconnected and name in older else previous.get(name, NOTHING)
             if NOT_COUNTED in (counter.bytes, counter.packets):  # The last known numbers stay, so that nothing is lost and nothing is new
                 current[name], delta = previous.get(name), None
+                kept.add(name)
             else:
                 current[name] = now = counter.bytes, counter.packets, counter.age
                 delta = since_last(before, now, has_reconnected, passed) if before else None  # None: now it starts to be known
+            if before is None or NOT_COUNTED in (counter.bytes, counter.packets):
+                unknown.add(name)
             is_restarted = counter.kind == DEFAULT and before and (counter.packets < before[1] or counter.age < before[2])
-            if current[name] is None or before is None or NOT_COUNTED in (counter.bytes, counter.packets) or is_restarted:
+            if name in unknown or is_restarted:
                 is_complete = is_complete and counter.kind not in FORWARDING
             return delta
 
@@ -138,7 +142,10 @@ class Meter:
                 delta = compare((kind, port, key), counter)
                 if is_history:
                     continue
-                if NOT_COUNTED in (counter.packets, counter.bytes) or previous.get((kind, port, key), NOTHING) is None:
+                if (kind, port, key) in unknown:
+                    if kind == UNMEASURED:
+                        unmeasured[port] = math.nan
+                    incomplete.add((kind, port))
                     continue
                 rate = delta[0] / delta[2] if delta else 0
                 if kind == UNMEASURED:
@@ -148,6 +155,6 @@ class Meter:
                 flags[(kind, port)] += rate
                 if key is None:  # Otherwise it only counts one conversation, and nobody knows the rest
                     complete.add((kind, port))
-        self.last[sample.switch] = sample.connection, sample.received, current
+        self.last[sample.switch] = sample.connection, sample.received, current, kept
         return Measured(sample.switch, sample.received, sample.received - sample.requested, None if is_first else passed, flows,
-                        {name: rate for name, rate in flags.items() if name in complete}, dict(unmeasured), dict(limited), default if is_complete else None)
+                        {name: rate for name, rate in flags.items() if name in complete - incomplete}, dict(unmeasured), dict(limited), default if is_complete else None)

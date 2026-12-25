@@ -245,6 +245,37 @@ class Settings(unittest.TestCase):
                 self.assertIn("4", computer.said[0])
         file.unlink()
 
+    def test_a_file_of_the_user_that_systemd_does_not_know_yet(self):
+        for wins in (False, True):
+            computer = self.start(wins=wins)
+            computer.others, computer.loaded = "4", ""  # Written, but without a daemon-reload
+            self.assertEqual(switch_settings.status()["at the next start"], "unknown")
+            self.assertFalse(computer.on(True))
+            self.assertEqual((computer.restarts, switch_settings.DROP_IN.exists()), (0, False))
+
+    def test_a_number_that_appears_while_our_file_is_written(self):
+        computer, write = self.start(wins=True), switch_settings.write_file
+
+        def late():
+            computer.others = "4"
+            return write()
+        with mock.patch("switch_settings.write_file", late):
+            self.assertFalse(computer.on(True))
+        self.assertEqual((computer.restarts, switch_settings.DROP_IN.exists(), switch_settings.status()["at the next start"]), (0, False, "4"))
+
+    def test_a_computer_where_systemd_does_not_run(self):
+        computer = self.start()
+        computer.broken = {"systemctl"}
+        self.assertFalse(computer.on(True))
+        self.assertTrue(computer.off(True))
+        self.assertEqual(switch_settings.status()["at the next start"], "unknown")
+        self.assertIn("not a service", computer.said[0])
+
+    def test_words_that_no_shell_understands(self):
+        self.start()
+        with mock.patch("switch_settings.run", return_value="Environment=MALLOC_ARENA_MAX=3 NOTE=$'it\\'s'\nNeedDaemonReload=no\n"):
+            self.assertEqual(switch_settings.next_pools(), "3")
+
     def test_somebody_else_wants_the_same(self):
         computer = self.start(others="1", pools="1")
         self.assertTrue(computer.on(True))
@@ -330,6 +361,12 @@ class Start(unittest.TestCase):
         self.assertIn("python3 switch_settings.py on", log)
         self.assertNotIn("python3 switch_settings.py on --restart", log)
         self.assertIn("br-int", output)
+
+    def test_the_database_does_not_answer(self):
+        """Then nobody knows whether there are other bridges."""
+        log, _ = self.run_it("' ; exit 1 #")
+        self.assertNotIn("mn -c", log)
+        self.assertNotIn("python3 switch_settings.py on --restart", log)
 
     def test_without_the_settings(self):
         log, _ = self.run_it(SWITCH_SETTINGS="off")
