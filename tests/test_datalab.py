@@ -123,7 +123,7 @@ class Labels(unittest.TestCase):
             self.assertEqual(self.label(70, [self.attack()], rate=rate, syn_share=1.0, small_share=0.0)["label"], "attack")
             self.assertEqual(self.label(50, [self.attack()], rate=rate, syn_share=1.0, small_share=1.0)["label"], "benign")
         source = Path(labels.__file__).read_text(encoding="utf-8")
-        for name in (*schema.S1[1:], *schema.S2, "decision", "probability", "import telemetry", "detection"):
+        for name in (*schema.S1[1:], *schema.S2, *schema.PORT, "decision", "probability", "import telemetry", "detection"):
             self.assertNotIn(f'"{name}"', source)
 
     def test_an_attack_that_did_not_work_is_none(self):
@@ -441,11 +441,16 @@ class Tables(unittest.TestCase):
             result = worker.work(io.BytesIO(stream), folder, True, True)
             start, counters, ports, decisions, lost = build.counters_table(folder / "recording.gz")
             build.write(counters, folder / "counters.parquet")
-            windows, answers = build.features(folder / "counters.parquet", start)
+            windows, answers = build.features(folder / "counters.parquet", start, ports)
             compared, different = build.differences(windows, folder / "features.csv.gz")
             self.assertEqual((different, lost, len(windows), len(answers)), ([], 0, result["rows"], result["answers"]))
             self.assertGreater(compared, 1000)
             self.assertTrue(ports and decisions)
+            self.assertTrue(any(row["untracked_rate"] >= 0 for row in windows))
+            # Tables of version 1.0.0 have no names for two kinds of rules, and give the same values
+            kinds = pyarrow.array(["other" if kind in ("default", "limited") else kind for kind in counters["kind"].to_pylist()], build.NAMES)
+            build.write(counters.set_column(counters.column_names.index("kind"), "kind", kinds), folder / "old.parquet")
+            self.assertEqual(repr(build.features(folder / "old.parquet", start, ports)[0]), repr(windows))
             self.assertEqual(sum(kind == frames.COUNTERS for kind, _ in frames.read_file(folder / "recording.gz")), counters["answer"][-1].as_py() + 1)
             windows[3]["rate"] += 1e-9  # The smallest difference is noticed
             self.assertEqual(len(build.differences(windows, folder / "features.csv.gz")[1]), 1)

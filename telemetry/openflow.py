@@ -6,7 +6,7 @@ from os_ken.ofproto import ofproto_v1_3 as ofp
 import fast_openflow
 from limits import NOT_COUNTED
 import switch_rules
-from telemetry.counters import ACCEPTED, FINISHED, FLOW, RST, SYN, UNMEASURED, WIDE, Counter
+from telemetry.counters import ACCEPTED, DEFAULT, FINISHED, FLOW, LIMITED, RST, SYN, UNMEASURED, WIDE, Counter
 
 MESSAGE = struct.Struct("!BBHI")           # Version, type, length, number of the question
 MULTIPART = struct.Struct("!HH4x")         # Kind of answer, whether there is more
@@ -59,7 +59,14 @@ def kind_of(rule):
         return (FLOW, key) if key[2] and key[3] else (OTHER, None)
     if rule.cookie == switch_rules.WATCH_COOKIE and rule.priority == switch_rules.LIMIT_PRIORITY and rule.table_id == switch_rules.FORWARD:
         return UNMEASURED, None  # See _keeps_the_controller_busy
-    return OTHER, None
+    return kind_of_rest(rule.table_id, rule.priority, match.get("in_port")), None
+
+
+def kind_of_rest(table, priority, port):
+    """Also for tables of counters that were made before these two kinds had a name."""
+    if table == switch_rules.FORWARD and priority == 0:
+        return DEFAULT
+    return LIMITED if table == switch_rules.FORWARD and priority == switch_rules.LIMIT_PRIORITY and port is not None else OTHER
 
 
 def counters(all_rules):

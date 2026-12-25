@@ -12,6 +12,8 @@ SYN, RST = "syn", "rst"      # Connection attempts and refusals of a port, or of
 ACCEPTED = "accepted"        # Answers to connection attempts (SYN with ACK) of a port. Only counted for the telemetry
 FINISHED = "finished"        # Connections of a port that end normally (FIN). Only counted for the telemetry
 UNMEASURED = "unmeasured"    # Packets of a port that the switch forwards without a rule for the conversation
+LIMITED = "limited"          # The same outside of monitor mode, where only some of them reach the controller
+DEFAULT = "default"          # Packets of all ports that no other rule wanted, see untracked.py
 FLAGS = (SYN, RST, ACCEPTED, FINISHED)
 
 
@@ -55,6 +57,8 @@ class Measured(NamedTuple):
     flows: list
     flags: dict              # Per kind and port: packets per second. A port is missing if nobody counts there
     unmeasured: dict         # Per port: packets per second
+    limited: dict = {}       # Per port: packets in the rules UNMEASURED and LIMITED
+    default: int = None      # Packets in the rule DEFAULT, or None if it is unknown
 
 
 def since_last(before, now, has_reconnected, passed):
@@ -92,6 +96,7 @@ class Meter:
         passed, has_reconnected = sample.received - received, connection != sample.connection
         current, flows, unmeasured = {}, [], defaultdict(float)
         flags, complete = defaultdict(float), set()
+        limited, default = defaultdict(int), None
 
         def compare(name, counter):
             current[name] = now = counter.bytes, counter.packets, counter.age
@@ -106,6 +111,13 @@ class Meter:
                 if delta:
                     packets, size, seconds = delta
                     flows.append(Flow(key, port, packets / seconds, size / packets, is_new, is_history, kind == WIDE, packets))
+            elif kind in (LIMITED, DEFAULT):
+                delta = compare((kind, port, key), counter)
+                packets = delta[0] if delta and not is_history else 0
+                if kind == LIMITED:
+                    limited[port] += packets
+                else:
+                    default = (default or 0) + packets
             elif kind in FLAGS or kind == UNMEASURED:
                 delta = compare((kind, port, key), counter)
                 if is_history:
@@ -113,10 +125,11 @@ class Meter:
                 rate = delta[0] / delta[2] if delta else 0
                 if kind == UNMEASURED:
                     unmeasured[port] += rate
+                    limited[port] += delta[0] if delta else 0
                     continue
                 flags[(kind, port)] += rate
                 if key is None:  # Otherwise it only counts one conversation, and nobody knows the rest
                     complete.add((kind, port))
         self.last[sample.switch] = sample.connection, sample.received, current
         return Measured(sample.switch, sample.received, sample.received - sample.requested, None if is_first else passed, flows,
-                        {name: rate for name, rate in flags.items() if name in complete}, dict(unmeasured))
+                        {name: rate for name, rate in flags.items() if name in complete}, dict(unmeasured), dict(limited), default)

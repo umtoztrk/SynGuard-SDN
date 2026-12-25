@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 from telemetry.counters import FINISHED, RST, SYN
 from telemetry.schema import SETTINGS
+from telemetry.untracked import Untracked
 
 TCP = 6
 GROUPS = {TCP: "tcp", 17: "udp", 1: "icmp"}
@@ -82,12 +83,14 @@ class Windows:
         self.since = {}       # Per switch: when it was measured first
         self.last = {}        # Per switch: when it was measured last
         self.homes = {}       # Per IP address: the switch and port where it enters the network, and when it was heard last
+        self.untracked = Untracked(settings)
         self.refused = {}     # Per switch and port: share of the TCP packets to it that are refused, and when that was measured
 
     def add(self, measured):
         """Returns the rows of this answer, as dictionaries. The first answer of a switch gives none, because it only shows how much was
         counted since an unknown time."""
         switch, now = measured.switch, measured.received
+        untracked = self.untracked.add(measured)
         # The detection divides the packets of a new rule by its age. If an answer was late, many of them one after the other would add
         # up to more than there was. Here all rules of a window have the same time. And no cable carries a frame of less than 60 bytes.
         flows = [flow._replace(rate=flow.packets / max(measured.interval, 1.0) if flow.is_new else flow.rate, size=max(self.settings.least_frame_bytes, flow.size))
@@ -129,7 +132,7 @@ class Windows:
             if asked not in window.asked:  # Somebody can use several target cards for the same address
                 window.asked.add(asked)
                 window.back += sum(rate for port, rate in back.get(asked, ()) if port != flow.port)
-        rows = [self._row(name, window, measured, begin, since, kinds[name.port], port_rate, port_tcp, port_targets) for name, window in sums.items()]
+        rows = [self._row(name, window, measured, begin, since, kinds[name.port], port_rate, port_tcp, port_targets, untracked) for name, window in sums.items()]
         self._forget(now)
         return rows
 
@@ -160,7 +163,7 @@ class Windows:
         share, when = self.refused.get(self.homes[name.target][0], (UNKNOWN, now))
         return share if now - when <= self.settings.refusals_seconds else UNKNOWN
 
-    def _row(self, name, window, measured, begin, since, kind, port_rate, port_tcp, port_targets):
+    def _row(self, name, window, measured, begin, since, kind, port_rate, port_tcp, port_targets, untracked):
         settings, now = self.settings, measured.received
         history = self.histories.pop(name, None) or History(begin)
         self.histories[name] = history  # At the end, because the first ones are forgotten first
@@ -182,7 +185,7 @@ class Windows:
             "target_share": min(1.0, rate / port_rate[port]), "targets": float(len(port_targets[port])),
             "sender_entropy": abs(sum(part / rate * math.log2(part / rate) for part in window.senders.values())) if len(window.senders) > 1 else 0.0,
             "completed_share": min(1.0, finished / syn) if is_tcp and syn > 0 else UNKNOWN,
-            "unmeasured_share": rest / (rest + port_rate[port]),
+            "unmeasured_share": rest / (rest + port_rate[port]), "untracked_rate": untracked.get(port, UNKNOWN),
             "port_kind": kind, "interval": measured.interval, "delay": measured.delay, "history": now - since,
             "is_warm": now - since >= settings.warm_seconds,
             "unmeasured_elsewhere": sum(rate for other, rate in measured.unmeasured.items() if other != port), "back_rate": window.back, "port_tcp_rate": port_tcp[port], "syn_rate": syn, "own_rst_rate": own_rst}

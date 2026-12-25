@@ -13,8 +13,10 @@ load.csv             processor and memory of the controller, its telemetry, the 
 decisions.csv        what the present rules and the present model have reported. For audits only, never a label
 quality_report.json  all checks, and whether the session belongs to the data set
 """
+from collections import deque
 import csv
 import gzip
+from itertools import groupby
 import json
 import math
 import os
@@ -27,11 +29,12 @@ import pyarrow.parquet as pq
 
 from datalab import coverage, labels, quality
 from datalab.networks import NETWORKS
+from limits import NOT_COUNTED
 from telemetry import frames, openflow, schema
 from telemetry.counters import FLAGS, SYN, Counter, Sample
 from telemetry.worker import Calculator
 
-TABLE_VERSION = "1.0.0"                # Of the files and their columns. The features have a version of their own
+TABLE_VERSION = "1.1.0"                # Of the files and their columns. The features have a version of their own
 OUTSIDE = "10.0.0.250"                 # See session.py
 EMPTY = "empty"                        # A switch without any rule has answered as well
 NAMES = pa.dictionary(pa.int32(), pa.string())
@@ -80,17 +83,19 @@ def counters_table(recording):
 
 def samples(path):
     """The answers of the switches in counters.parquet, as the features need them. This is all that somebody needs to calculate new ones."""
-    names = ["answer", "switch", "connection", "requested", "received", "kind", "port", "eth_src", "eth_dst", "ipv4_src", "ipv4_dst", "ip_proto", "packets", "bytes", "age"]
+    names = ["answer", "switch", "connection", "requested", "received", "table", "priority", "kind", "port", "eth_src", "eth_dst", "ipv4_src", "ipv4_dst", "ip_proto", "packets", "bytes", "age"]
     current, rows, head = None, [], None
-    used = {openflow.FLOW, openflow.WIDE, openflow.UNMEASURED, *FLAGS}
+    used = {openflow.FLOW, openflow.WIDE, openflow.UNMEASURED, openflow.LIMITED, openflow.DEFAULT, *FLAGS}
     for batch in pq.ParquetFile(path).iter_batches(columns=names):
-        for number, switch, connection, requested, received, kind, port, source_card, target_card, source, target, protocol, packets, size, age in zip(
+        for number, switch, connection, requested, received, table, priority, kind, port, source_card, target_card, source, target, protocol, packets, size, age in zip(
                 *(batch.column(name).to_pylist() for name in names)):
             if number != current:
                 if head:
                     yield Sample(*head, rows)
                 current, rows, head = number, [], (switch, connection, requested, received)
-            if kind in used:
+            if kind == openflow.OTHER:  # Tables before version 1.1.0
+                kind = openflow.kind_of_rest(table, priority, port)
+            if kind in used and NOT_COUNTED not in (packets, size):
                 key = None
                 if kind in (openflow.FLOW, openflow.WIDE):
                     key = source_card, target_card, source, target, protocol
@@ -101,11 +106,20 @@ def samples(path):
         yield Sample(*head, rows)
 
 
-def features(path, start):
-    """Returns the windows, and for each answer when it was requested and received, the interval, and the connection attempts per port."""
+def readings(ports):
+    """ports: rows of ports.parquet. Yields the switch, the time and the counters of each answer, in the order of time."""
+    for (at, switch), rows in groupby(sorted(ports, key=lambda row: (row["at"], row["switch"])), lambda row: (row["at"], row["switch"])):
+        yield switch, at, {row["port"]: (row["rx_packets"], row["duration_sec"] + row["duration_nsec"] / 1e9) for row in rows}
+
+
+def features(path, start, ports=()):
+    """ports: rows of ports.parquet. Returns the windows, and for each answer when it was requested and received, the interval, and the connection attempts per port."""
     calculator, windows, answers = Calculator(), [], []
     calculator.start(start)
+    waiting = deque(readings(ports))
     for sample in samples(path):
+        while waiting and waiting[0][1] <= sample.received:  # As in the live system: what comes later is not known yet
+            calculator.ports_of(*waiting.popleft())
         measured = calculator.meter.read(sample)
         windows += calculator.windows.add(measured)
         answers.append({"switch": sample.switch, "requested": sample.requested, "received": sample.received, "interval": measured.interval,
@@ -295,7 +309,7 @@ def build(folder):
     write(counters, folder / "counters.parquet")
     if ports:
         write(pa.Table.from_pylist(ports), folder / "ports.parquet")
-    windows, answers = features(folder / "counters.parquet", start)
+    windows, answers = features(folder / "counters.parquet", start, ports)
     compared, different = differences(windows, folder / "features.csv.gz")
     attacks, links, clients = attacks_of(folder, run, net), read_csv(folder / "links.csv"), clients_table(folder, run)
     label_all(windows, answers, attacks, run, net, end - run["begin"], coverage.missing_packets(folder / "counters.parquet"))

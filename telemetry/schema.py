@@ -12,7 +12,7 @@ import math
 
 from control_channel import SMALL_PACKET_BYTES
 
-FEATURE_VERSION = "1.1.0"
+FEATURE_VERSION = "1.2.0"
 RECORDING_VERSION = 1
 
 
@@ -30,6 +30,9 @@ class Settings:
     warm_seconds: float = 30          # Before a switch has been measured for so long, the past is not known well enough
     refusals_seconds: float = 3       # Refusals that another switch has counted longer ago than this are unknown
     home_seconds: float = 60          # An address that was silent for so long can appear at another port
+    untracked_seconds: float = 3      # Packets without a rule are summed up over this time, because ports and rules are read at different moments
+    counter_lag_seconds: float = 0.25 # Rules of Open vSwitch are 0 to 0.5 s behind its ports
+    port_seconds: float = 3           # An older reading of the ports says nothing about now
     forget_seconds: float = 600
     most_windows: int = 20000
 
@@ -100,9 +103,16 @@ FEATURES = (
             "NaN without the extra counters or without attempts", 0, 1, "two rules per port", "For the whole port. Attempts and ends can be in different answers.", group="S2"),
     Feature("unmeasured_share", "packets/s of the port that the switch forwards without a rule for the conversation / all packets/s of the port", "share",
             "counter of the rule that takes over in monitor mode", NOW, "only in monitor mode", "0 otherwise", 0, 1, "no cost", "Above 0 only after more than 300 new conversations in 10 s.", group="S2"),
+    # Since 1.2.0. For the whole port, and added to the first twelve, which have not changed
+    Feature("untracked_rate", "L + min(M, D * M / sum of M of all ports), L = packets/s of the port in the rule that takes over, M = max(0, packets/s of the port - in rules for conversations - L), D = packets/s of the default rule of the switch",
+            "packets/s", "counters of the ports (OFPPortStats), of the default rule and of the rules of the port", "3 s, up to the last reading of the ports, so about 1 s behind the other features",
+            "with the extra counters, two readings of the ports after the start", "NaN without them, or if the last one is older than 3 s", 0, math.inf, "one more request per switch and second",
+            "For the whole port: honest windows of a port under such a flood have the same value. The target of the packets is unknown. If several ports have gaps at the same time, their shares are estimates.", True, "PORT"),
 )
 S1 = tuple(feature.name for feature in FEATURES if feature.group == "S1")
 S2 = tuple(feature.name for feature in FEATURES if feature.group == "S2")
+PORT = tuple(feature.name for feature in FEATURES if feature.group == "PORT")
+S1_PORT = S1 + PORT  # The set that is proposed since 1.2.0. S1 stays as it was, so both can be compared
 LOG = frozenset(feature.name for feature in FEATURES if feature.log)
 
 KEY, INPUT, CANDIDATE, AUDIT, LABEL = "key", "input", "candidate", "audit", "label"

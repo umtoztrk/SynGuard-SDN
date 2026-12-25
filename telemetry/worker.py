@@ -41,6 +41,14 @@ class Calculator:
         return self.rows_of(Sample(answer.switch, answer.connection, answer.requested, answer.received,
                                    *openflow.counters(openflow.rules(answer.messages))))
 
+    def ports(self, answer):
+        from telemetry import openflow
+        self.ports_of(answer.switch, answer.received, {port["port"]: (port["rx_packets"], port["duration_sec"] + port["duration_nsec"] / 1e9)
+                                                       for message in answer.messages for port in openflow.ports(message)})
+
+    def ports_of(self, switch, received, ports):
+        self.windows.untracked.add_ports(switch, received, ports)
+
     def rows_of(self, sample):
         return self.windows.add(self.meter.read(sample)) if sample.is_counting else []
 
@@ -102,6 +110,13 @@ def work(stream, folder, record, features, clock=time.monotonic):
                 result["lost_frames"] += json.loads(data)["frames"]
             if kind == frames.START and writer:
                 calculator.start(json.loads(data))
+            if kind == frames.PORTS and writer and not result["stopped"]:
+                answer = frames.unpack(kind, data)
+                try:
+                    calculator.ports(answer)
+                except Exception as e:
+                    result["errors"] += 1
+                    print(f"[!] The telemetry cannot use the ports of switch {answer.switch}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
             if kind != frames.COUNTERS:
                 continue
             result["answers"] += 1

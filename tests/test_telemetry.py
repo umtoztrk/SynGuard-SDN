@@ -22,8 +22,8 @@ from virtual_network import POLICY, RST, SYN, TCP, UDP, Network, as_message, con
 
 from network_policy import load_policy, policy_from
 import switch_rules
-from telemetry import counters, feed, frames, openflow, schema, windows, worker
-from telemetry.counters import ACCEPTED, FINISHED, FLOW, Counter, Meter, Sample
+from telemetry import counters, feed, frames, openflow, schema, untracked, windows, worker
+from telemetry.counters import ACCEPTED, DEFAULT, FINISHED, FLOW, LIMITED, UNMEASURED, Counter, Meter, Sample
 
 ROOT = Path(__file__).parent.parent
 KINDS = {(1, 1): "host", (1, 2): "host", (1, 3): "switch", (2, 1): "host", (2, 3): "switch", (3, 1): "router"}
@@ -108,7 +108,8 @@ class Features(unittest.TestCase):
         for name, value in expected.items():
             with self.subTest(name):
                 self.assertAlmostEqual(row[name], value, 9) if isinstance(value, float) else self.assertEqual(row[name], value)
-        self.assertEqual({*expected, "target", "received"}, {column.name for column in schema.WINDOW_COLUMNS})
+        self.assertTrue(math.isnan(row["untracked_rate"]))  # Nobody has read the ports, see Untracked
+        self.assertEqual({*expected, "target", "received", "untracked_rate"}, {column.name for column in schema.WINDOW_COLUMNS})
 
     def test_another_protocol_of_the_same_port(self):
         row = one(self.rows[3], target=T)
@@ -209,6 +210,135 @@ class Missing(unittest.TestCase):
         self.assertEqual((round(rows[1][0]["rate"], 6), rows[1][0]["new_flows"], round(rows[1][0]["excess"], 6)), (10, 0, 10))
 
 
+class Untracked(unittest.TestCase):
+    """Packets that the switch forwards without a rule for their conversation. traffic: per second and port, packets with and without one."""
+    def answers(self, traffic, lag=0.0, limited=(), order=None, no_default=(), restart=None, no_ports=()):
+        """Rules are read every second, ports a moment later. The counters of the rules are lag seconds old."""
+        def until(moment, port, part):
+            whole = int(moment)
+            return sum(second.get(port, (0, 0))[part] for second in traffic[:whole]) + (moment - whole) * (traffic[whole].get(port, (0, 0))[part] if whole < len(traffic) else 0)
+        ports, events = sorted({port for second in traffic for port in second}), []
+        for n in range(len(traffic) + 1):
+            seen = max(0.0, n - lag)
+            rows = [Counter(FLOW, port, (card(A), card(S), f"10.0.7.{port}", S, UDP), round(until(seen, port, 0)), 60 * round(until(seen, port, 0)), n + 1.0) for port in ports]
+            rows += [Counter(UNMEASURED, port, None, round(until(seen, port, 1)), 0, n + 1.0) for port in limited]
+            if n not in no_default:
+                rows.append(Counter(DEFAULT, None, None, round(sum(until(seen, port, 1) for port in ports if port not in limited)), 0, n + 1.0))
+            events.append(("rules", Sample(1, 1, n - 0.01, float(n), rows)))
+            if n not in no_ports:
+                since = restart if restart is not None and n >= restart else 0
+                events.append(("ports", (1, n + 0.01, {port: (round(sum(until(n, port, part) - until(since, port, part) for part in (0, 1))), n - since + 1.0) for port in ports})))
+        return order(events) if order else events
+
+    def rates(self, *question, **options):
+        """Per second: what is found for each port."""
+        meter, table, result = Meter(), untracked.Untracked(schema.SETTINGS), []
+        for kind, content in self.answers(*question, **options):
+            if kind == "ports":
+                table.add_ports(*content)
+            else:
+                result.append(table.add(meter.read(content)))
+        return result
+
+    def test_the_rate_of_a_flood_at_its_port(self):
+        for lag in (0, 0.25, 0.5):
+            rates = self.rates([{1: (1000, 5000), 2: (300, 0)}] * 10, lag=lag)
+            self.assertEqual(rates[:2], [{}, {}])  # Two readings of the ports are needed
+            for found in rates[5:]:
+                self.assertAlmostEqual(found[1], 5000, delta=60)
+                self.assertLess(found[2], 40)
+
+    def test_busy_ports_without_a_flood_are_always_zero(self):
+        """The difference between ports and rules alone would be thousands of packets."""
+        rng = random.Random(3)
+        traffic = [{port: (rng.choice((0, 50, 20000)), 0) for port in (1, 2, 3)} for _ in range(60)]
+        for lag in (0, 0.3, 0.5):
+            self.assertEqual({rate for found in self.rates(traffic, lag=lag) for rate in found.values()}, {0})
+
+    def test_it_is_never_more_than_the_default_rule_has_counted(self):
+        rng = random.Random(4)
+        traffic = [{port: (rng.choice((0, 50, 20000)), 40 if port == 1 else 0) for port in (1, 2, 3)} for _ in range(60)]
+        for found in self.rates(traffic, lag=0.4):
+            self.assertLessEqual(sum(found.values()), 40.5)
+
+    def test_the_rule_that_takes_over_knows_its_port(self):
+        for found in self.rates([{1: (100, 3000), 2: (4000, 0)}] * 8, limited=(1,))[4:]:
+            self.assertAlmostEqual(found[1], 3000, delta=1)
+            self.assertEqual(found[2], 0)
+
+    def test_the_same_rule_outside_of_monitor_mode(self):
+        rule = mock.Mock(cookie=switch_rules.LIMIT_COOKIE, priority=switch_rules.LIMIT_PRIORITY, table_id=switch_rules.FORWARD, match={"in_port": 1})
+        self.assertEqual(openflow.kind_of(rule), (LIMITED, None))
+        rule.cookie = switch_rules.WATCH_COOKIE
+        self.assertEqual(openflow.kind_of(rule), (UNMEASURED, None))
+        rule.priority, rule.match = 0, {}
+        self.assertEqual(openflow.kind_of(rule), (DEFAULT, None))
+
+    def test_unknown_is_not_zero(self):
+        traffic = [{1: (1000, 5000)}] * 12
+        with self.subTest("nobody reads the ports any more"):
+            rates = self.rates(traffic, no_ports=range(5, 20))
+            self.assertIn(1, rates[6])
+            self.assertEqual(rates[9:], [{}] * 4)
+        with self.subTest("the switch does not count the default rule"):
+            self.assertEqual(self.rates(traffic, no_default=range(20)), [{}] * 13)
+        with self.subTest("one answer without it"):
+            rates = self.rates(traffic, no_default=(6,))
+            self.assertEqual(rates[6], {})
+            self.assertAlmostEqual(rates[-1][1], 5000, delta=60)
+
+    def test_a_port_that_starts_again(self):
+        rates = self.rates([{1: (1000, 5000), 2: (10, 0)}] * 12, restart=6)
+        for found in rates[4:]:
+            self.assertTrue(1 not in found or abs(found[1] - 5000) < 60, found)
+        self.assertNotIn(1, rates[7])
+        self.assertIn(1, rates[9])
+
+    def test_what_comes_later_changes_nothing(self):
+        """The controller can be busy: then readings of the ports arrive before an answer that is older."""
+        def late(events):
+            ports = [event for event in events if event[0] == "ports"]
+            return ports[:6] + [event for event in events if event[0] == "rules"][:6]
+        traffic = [{1: (1000 + 100 * n, 500 * n), 2: (30 * n, 0)} for n in range(8)]
+        self.assertEqual(self.rates(traffic, order=late), self.rates(traffic)[:6])
+
+    def test_an_answer_is_missing(self):
+        def without(events):
+            return [event for n, event in enumerate(events) if n not in (10, 12)]
+        for found in self.rates([{1: (1000, 5000)}] * 12, order=without)[4:]:
+            self.assertAlmostEqual(found[1], 5000, delta=60)
+
+    def test_the_switch_itself_is_no_port(self):
+        table = untracked.Untracked(schema.SETTINGS)
+        table.add_ports(1, 1.0, {ofp.OFPP_LOCAL: (5, 1.0), 1: (5, 1.0)})
+        self.assertEqual(set(table.readings[1]), {1})
+
+    def test_the_memory_has_a_limit(self):
+        meter, table = Meter(), untracked.Untracked(schema.SETTINGS)
+        for n in range(300):
+            table.add_ports(1, float(n), {port: (n, float(n)) for port in range(1, 5)})
+            table.add(meter.read(Sample(1, 1, float(n), float(n), [Counter(DEFAULT, None, None, n, 0, n + 1.0)])))
+        self.assertLess(len(table.totals[1]), 15)
+        self.assertLess(max(map(len, table.readings[1].values())), 15)
+        for n in range(2000):  # The rules are not read any more
+            table.add_ports(2, float(n), {1: (n, float(n))})
+        self.assertEqual(len(table.readings[2][1]), untracked.MOST_READINGS)
+
+    def test_the_first_twelve_do_not_depend_on_it(self):
+        def rows(has_ports):
+            meter, table, result = Meter(), windows.Windows(lambda *here: "host"), []
+            for kind, content in self.answers([{1: (1000, 5000), 2: (300, 0)}] * 8):
+                if kind == "rules":
+                    result += table.add(meter.read(content))
+                elif has_ports:
+                    table.untracked.add_ports(*content)
+            return result
+        with_ports, without = rows(True), rows(False)
+        self.assertEqual([[row[name] for name in schema.S1] for row in with_ports], [[row[name] for name in schema.S1] for row in without])
+        self.assertTrue(all(math.isnan(row["untracked_rate"]) for row in without))
+        self.assertTrue(any(row["untracked_rate"] > 4000 for row in with_ports if row["port"] == 1))
+
+
 class OverTime(unittest.TestCase):
     def history(self, rates, seconds=1.0, settings=schema.SETTINGS):
         history = windows.History(0.0)
@@ -269,7 +399,7 @@ class OverTime(unittest.TestCase):
 
 class Schema(unittest.TestCase):
     # A new definition needs a new version. Then put its fingerprint here.
-    KNOWN = {"1.1.0": "1c6c5a57054199a4"}
+    KNOWN = {"1.1.0": "1c6c5a57054199a4", "1.2.0": "c04d08bf7efaad21"}
 
     def test_a_definition_does_not_change_without_a_new_version(self):
         self.assertEqual(schema.fingerprint(), self.KNOWN[schema.FEATURE_VERSION])
@@ -284,7 +414,7 @@ class Schema(unittest.TestCase):
     def test_the_input_of_a_model_has_a_fixed_order(self):
         row = {feature.name: float(n) for n, feature in enumerate(schema.FEATURES)}
         self.assertEqual(schema.model_input(row)[:3], [math.log1p(0), 1.0, 2.0])
-        self.assertEqual(len(schema.model_input(row, schema.S1 + schema.S2)), len(schema.FEATURES))
+        self.assertEqual(len(schema.model_input(row, schema.S1 + schema.S2 + schema.PORT)), len(schema.FEATURES))
 
     def test_the_dictionary_names_every_column(self):
         text = schema.markdown()
@@ -430,6 +560,8 @@ class InTheController(unittest.TestCase):
         for kind, content in recorded:
             if kind == frames.START:
                 calculator.start(content)
+            elif kind == frames.PORTS:
+                calculator.ports(content)
             elif kind == frames.COUNTERS:
                 later += calculator.rows(content)
         names = [column.name for column in schema.WINDOW_COLUMNS]
