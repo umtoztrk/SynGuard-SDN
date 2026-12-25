@@ -6,7 +6,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from telemetry.schema import S1, S2
+from telemetry.schema import PORT, S1, S2
 
 BLUE, ORANGE, AQUA, GRAY, INK, MUTED, GRID = "#257de0", "#f47230", "#00b894", "#9c9c9c", "#191919", "#666666", "#e6e6e6"
 COLORS = {"benign": BLUE, "attack": ORANGE, "answer": AQUA, "uncertain": GRAY}
@@ -14,7 +14,7 @@ TURKISH = {"benign": "normal", "attack": "saldırı", "answer": "saldırıya yan
 NAMES = {
     "rate": "Paket hızı (paket/sn)", "mean_size": "Ortalama boyut (bayt)", "small_share": "Küçük paket oranı", "flows": "Etkin akış sayısı", "new_flows": "Yeni akış (1/sn)", "senders": "Gönderen sayısı",
     "answered_share": "Yanıtlanma oranı", "syn_share": "SYN oranı", "refused_share": "Ret oranı", "acceleration": "Hızlanma", "excess": "Birikimli fazlalık (paket)", "pulse_share": "Atım oranı",
-    "target_share": "Hedefin payı", "targets": "Hedef sayısı", "sender_entropy": "Gönderen entropisi", "completed_share": "Tamamlanan bağlantı", "unmeasured_share": "Ölçülmeyen pay"}
+    "target_share": "Hedefin payı", "targets": "Hedef sayısı", "sender_entropy": "Gönderen entropisi", "completed_share": "Tamamlanan bağlantı", "unmeasured_share": "Ölçülmeyen pay", "untracked_rate": "Kuralsız paket hızı (paket/sn)"}
 PLAIN = {"facecolor": "white", "edgecolor": "none", "pad": 1}
 DIVERGING = LinearSegmentedColormap.from_list("d", [BLUE, "#f0f0f0", ORANGE])
 SEQUENTIAL = LinearSegmentedColormap.from_list("s", ["#f4f8fe", BLUE, "#0d3b73"])
@@ -103,7 +103,7 @@ def correlation(tables, save):
 def separation(tables, save):
     table = tables["auc"]
     whole = table[table.part == "all"].set_index("feature").auc
-    names = sorted([name for name in (*S1, *S2) if not np.isnan(whole[name])], key=lambda name: -max(whole[name], 1 - whole[name]))
+    names = sorted([name for name in (*S1, *S2, *PORT) if not np.isnan(whole[name])], key=lambda name: -max(whole[name], 1 - whole[name]))
     figure, axis = plt.subplots(figsize=(8.6, 6))
     places = rows_of(axis, [NAMES[name].split(" (")[0] + ("" if name in S1 else " *") for name in names])
     for place, name in zip(places, names):

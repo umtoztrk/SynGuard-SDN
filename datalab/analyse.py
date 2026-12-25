@@ -4,6 +4,7 @@ Nothing is trained here. A feature is only compared with the labels one at a tim
     python -m datalab.analyse <folder with the sessions> <folder for the results> [<folder for the figures>]
 """
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 import json
 from pathlib import Path
 import sys
@@ -13,7 +14,7 @@ import pandas as pd
 
 from datalab import coverage
 from datalab.networks import NETWORKS
-from telemetry.schema import FEATURES, S1, S2
+from telemetry.schema import FEATURES, PORT, S1, S1_PORT, S2
 
 LABELS = ("benign", "attack", "answer", "uncertain")
 SUSPICIOUS_AUC = 0.99            # From the plan: a single feature that is better needs an explanation
@@ -22,16 +23,34 @@ KEYS = ["session", "switch", "port", "target", "group"]
 LAGS = [round(0.05 * n, 2) for n in range(13)]   # Seconds that a counter can be late
 
 
+def port_features(folder):
+    """The features since version 1.2.0 for a session that was recorded before. Everything that they need is in its tables, and the tables
+    themselves stay as they are."""
+    from datalab import build  # Late, because it needs OS-Ken
+    about = json.loads((folder / "session.json").read_text(encoding="utf-8"))
+    windows, _ = build.features(folder / "counters.parquet", {"policy": about["policy"]}, pd.read_parquet(folder / "ports.parquet").to_dict("records"))
+    return pd.DataFrame(windows, columns=[*KEYS[1:], "received", *PORT])
+
+
 def load(folder, only_accepted=True):
     """Returns the windows of all sessions, and the content of session.json and quality_report.json of each."""
-    windows, sessions = [], {}
+    windows, sessions, older = [], {}, {}
     for path in sorted(Path(folder).glob("*/quality_report.json")):
         report, about = json.loads(path.read_text(encoding="utf-8")), json.loads((path.parent / "session.json").read_text(encoding="utf-8"))
         sessions[report["session"]] = about | {"quality": report, "folder": path.parent}
         if report["accepted"] or not only_accepted:
             rows = pd.read_parquet(path.parent / "windows.parquet")
             sessions[report["session"]]["reclassified"] = coverage.audit_recorded(rows, path.parent / "counters.parquet")
+            if not set(PORT) <= set(rows.columns):
+                older[len(windows)] = path.parent
             windows.append(rows.assign(network=about["plan"]["network"], mix=about["plan"]["mix"]))
+    if older:
+        with ProcessPoolExecutor(min(6, len(older))) as pool:
+            for number, values in zip(older, pool.map(port_features, older.values())):
+                rows, same = windows[number], [*KEYS[1:], "received"]
+                if len(rows) != len(values) or any((rows[name].astype(str).to_numpy() != values[name].astype(str).to_numpy()).any() for name in same):
+                    raise ValueError(f"{older[number]}: the windows do not belong to the counters")
+                windows[number] = rows.assign(**{name: values[name].to_numpy() for name in PORT})
     data = pd.concat(windows, ignore_index=True)
     for name in ("session", "target", "group", "label", "attack", "attack_kind", "why", "port_kind"):
         data[name] = data[name].astype(str)
@@ -134,7 +153,7 @@ def separations(data):
 
 def relations(data):
     """Rank correlation of every pair of features (Spearman)."""
-    return usable(data)[[*S1, *S2]].rank().corr()
+    return usable(data)[[*S1, *S2, *PORT]].rank().corr()
 
 
 def repeated(data):
@@ -308,10 +327,10 @@ def main():
         "attacks_by_kind": data[data.label == "attack"].attack_kind.value_counts().to_dict(), "by_protocol": data.groupby("group").label.value_counts().unstack(fill_value=0).to_dict("index"),
         "by_port_kind": data.groupby("port_kind").label.value_counts().unstack(fill_value=0).to_dict("index"),
         "windows_that_exist_twice": int(data.duplicated([*KEYS, "received"]).sum()), "repeated": repeated(data), "nearly_the_same_features": [pair for pair in pairs if abs(pair[2]) >= SAME],
-        "identical_flows_and_senders": round(float((data.flows == data.senders).mean()), 5), "auc": {name: round(float(whole[name]), 4) for name in (*S1, *S2)},
-        "suspicious": {name: round(float(whole[name]), 4) for name in S1 if either_way(whole[name]) >= SUSPICIOUS_AUC},
+        "identical_flows_and_senders": round(float((data.flows == data.senders).mean()), 5), "auc": {name: round(float(whole[name]), 4) for name in (*S1, *S2, *PORT)},
+        "suspicious": {name: round(float(whole[name]), 4) for name in S1_PORT if either_way(whole[name]) >= SUSPICIOUS_AUC},
         "suspicious_in_a_part": [f"{row.part}: {row.feature} {max(either_way(row.auc), row.auc_of_ranges):.3f}" for row in tables["auc"].itertuples()
-                                 if row.feature in S1 and row.part.startswith(("protocol", "network")) and max(either_way(row.auc), row.auc_of_ranges) >= SUSPICIOUS_AUC],
+                                 if row.feature in S1_PORT and row.part.startswith(("protocol", "network")) and max(either_way(row.auc), row.auc_of_ranges) >= SUSPICIOUS_AUC],
         "auc_of_ranges": tables["auc"][tables["auc"].part == "all"].set_index("feature").auc_of_ranges.round(4).to_dict(), "timing": timing(data, accepted),
         "error_and_cpu": round(float(errors[errors.answers == 1][["cpu", "error"]].assign(error=lambda t: t.error.abs()).rank().corr().iloc[0, 1]), 3), "lag_of_the_counters": tables["lags"].lag.quantile([0.05, 0.25, 0.5, 0.75, 0.95]).round(2).to_dict(), "megabytes": round(float(tables["sessions"].mb.sum()), 1)}
     (output / "summary.json").write_text(json.dumps(summary, indent=1, default=float), encoding="utf-8")
