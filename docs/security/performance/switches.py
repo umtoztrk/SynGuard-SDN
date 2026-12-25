@@ -6,7 +6,7 @@ switches.py <seconds> <conversations per second, 0: as many as possible> [conver
 
 Every conversation is a SYN packet from another address behind h4 to h2, over five switches with links between them. It is
 done when the switch gets the packet back. Meanwhile h1 looks for h5 with ARP ten times per second, which shows how long
-others have to wait. STEADY=<number> in the environment: so many honest conversations go on all the time at the switches 6 and 7, each
+others have to wait. STEADY=<number> in the environment: so many honest conversations go on all the time at switch 7, where nobody else is, each
 to another target (steady_rules.py of docs/research/stage-3b/analysis has to lie beside this file). Start the controller with policies/benchmark.json next to this file. See run.sh.
 """
 import collections
@@ -54,7 +54,7 @@ class Switch:
         self.rules = collections.OrderedDict()  # Match: the parts of an answer about its counters, and when it was installed
         self.received = collections.Counter()
         self.most_rules, self.reads, self.born = 0, [], time.monotonic() - 60
-        self.steady = Steady((1, 2), STEADY // 2, dpid << 16) if STEADY and dpid in (6, 7) else None
+        self.steady = Steady((1, 2), STEADY, dpid << 16) if STEADY and dpid == 7 else None
         self.socket = socket.create_connection(("127.0.0.1", 6653), 10)
         self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.send(HELLO)
