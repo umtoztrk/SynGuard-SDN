@@ -39,6 +39,11 @@ class Computer:
                 what, *rest = [word for word in part.split() if not word.startswith("--")]
                 if what == "get":
                     output = self.values[rest[-1]] and f'"{self.values[rest[-1]]}"\n'
+                elif what == "wait-until":
+                    for condition in rest[2:]:
+                        name, value = condition.split("{=}")
+                        if (self.values[name] or "[]") != value:
+                            raise subprocess.CalledProcessError(1, command, stderr="condition did not match")
                 elif what == "set":
                     self.values |= dict(word.split("=") for word in rest[2:])
                 elif what == "remove":
@@ -125,6 +130,57 @@ class Settings(unittest.TestCase):
         computer.values["other_config:flow-limit"] = "90000"
         switch_settings.turn_off(say=computer.said.append)
         self.assertEqual(computer.values, {"other_config:flow-limit": "90000", switch_settings.OURS: ""})
+
+    def race(self, computer, key, value):
+        """A change in the database after the read but before the write."""
+        original = switch_settings.vsctl
+        def late(*arguments):
+            if "set" in arguments or "remove" in arguments:
+                computer.values[key] = value
+            return original(*arguments)
+        return mock.patch.object(switch_settings, "vsctl", late)
+
+    def test_a_limit_arrives_just_before_setting_ours(self):
+        computer = self.start()
+        with self.race(computer, "other_config:flow-limit", "70000"):
+            result = computer.on(True, wanted=50000)
+        self.assertEqual(computer.values, {"other_config:flow-limit": "70000", switch_settings.OURS: ""})
+        self.assertFalse(result)
+        self.assertEqual(computer.restarts, 0)
+
+    def test_a_limit_changes_just_before_removal(self):
+        computer = self.start()
+        self.assertTrue(computer.on(wanted=50000))
+        with self.race(computer, "other_config:flow-limit", "70000"):
+            result = computer.off(True)
+        self.assertEqual(computer.values["other_config:flow-limit"], "70000")
+        self.assertFalse(result)
+        self.assertEqual(computer.restarts, 0)
+
+    def test_the_ownership_marker_changes_just_before_removal(self):
+        computer = self.start()
+        self.assertTrue(computer.on(wanted=50000))
+        with self.race(computer, switch_settings.OURS, "70000"):
+            result = computer.off(True)
+        self.assertEqual(computer.values, {"other_config:flow-limit": "50000", switch_settings.OURS: "70000"})
+        self.assertFalse(result)
+
+    def test_a_database_error_is_not_mistaken_for_a_concurrent_change(self):
+        computer = self.start()
+        computer.broken.add("wait-until")
+        with self.assertRaises(subprocess.CalledProcessError):
+            computer.on(True, wanted=50000)
+        self.assertEqual(computer.restarts, 0)
+        self.assertFalse(switch_settings.DROP_IN.exists())
+
+    def test_invalid_ownership_marker_is_not_used_as_a_condition(self):
+        computer = self.start()
+        computer.values[switch_settings.OURS] = "not a number"
+        before = computer.values.copy()
+        self.assertFalse(computer.off(True))
+        self.assertFalse(computer.on(True, wanted=50000))
+        self.assertEqual(computer.values, before)
+        self.assertEqual(computer.restarts, 0)
 
     def test_without_a_service(self):
         computer = self.start(has_service=False)

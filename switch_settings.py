@@ -51,6 +51,23 @@ def flow_limit():
     return [vsctl("--if-exists", "get", "Open_vSwitch", ".", name) for name in ("other_config:flow-limit", OURS)]
 
 
+def change_limit(limit, ours, say, *change):
+    """Check the limit and ownership marker in the same bounded transaction as the change."""
+    if any(value and not re.fullmatch("[0-9]+", value) for value in (limit, ours)):
+        say("[!] Unexpected flow-limit or ownership marker. Both stay as they are.")
+        return False
+    # A missing map entry is the empty set in an ovs-vsctl set comparison.
+    try:
+        vsctl("wait-until", "Open_vSwitch", ".", "other_config:flow-limit{=}" + (limit or "[]"),
+              OURS + "{=}" + (ours or "[]"), "--", *change)
+    except subprocess.CalledProcessError:
+        if flow_limit() == [limit, ours]:
+            raise  # A database error must still reach the caller.
+        say("[!] The flow-limit or its ownership changed meanwhile. The change was not confirmed.")
+        return False
+    return True
+
+
 def running_pools():
     """What the running Open vSwitch was started with: a number, an empty text for its own default, None if that cannot be seen."""
     try:
@@ -198,8 +215,8 @@ def turn_on(may_restart=False, say=print, wanted=None):
     elif limit and limit != ours:
         say(f"[!] flow-limit is already {limit}. It was not set by this program and stays.")
         is_done = False
-    else:
-        vsctl("set", "Open_vSwitch", ".", f"other_config:flow-limit={wanted}", f"{OURS}={wanted}")
+    elif not change_limit(limit, ours, say, "set", "Open_vSwitch", ".", f"other_config:flow-limit={wanted}", f"{OURS}={wanted}"):
+        return False
     if not has_service():
         if running_pools() != "1":
             say(f"[!] Open vSwitch is not a service here. Start it with {POOLS}=1 in its environment.")
@@ -245,11 +262,14 @@ def turn_off(may_restart=False, say=print):
     try:
         limit, ours = flow_limit()
         ours_to_remove = ("remove", "Open_vSwitch", ".", "external_ids", "synguard-flow-limit")
-        if ours and limit == ours:
-            vsctl("remove", "Open_vSwitch", ".", "other_config", "flow-limit", "--", *ours_to_remove)
-        elif ours:
-            say(f"[!] flow-limit was changed to {limit or 'the default'} meanwhile and stays.")
-            vsctl(*ours_to_remove)
+        if ours:
+            if limit == ours:
+                change = ("remove", "Open_vSwitch", ".", "other_config", "flow-limit", "--", *ours_to_remove)
+            else:
+                say(f"[!] flow-limit was changed to {limit or 'the default'} meanwhile and stays.")
+                change = ours_to_remove
+            if not change_limit(limit, ours, say, *change):
+                return False
     except (OSError, subprocess.SubprocessError) as e:
         problem = e  # The file does not need the database
     owner, original = file_state(DROP_IN)
