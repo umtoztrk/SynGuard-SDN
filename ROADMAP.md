@@ -160,12 +160,12 @@ What stage 3A has found, in Turkish in [docs/research/stage-3a](docs/research/st
 The detailed proposal is in [11_UYGULAMA_YOL_HARITASI.md](docs/research/stage-3a/11_UYGULAMA_YOL_HARITASI.md). The owner has chosen strategy D.
 
 - **3B-1, done:** features and recordings in `telemetry/`, off by default, and the lab in `datalab/`. No decision of the detection has changed.
-- **3B-2, in progress:** all 12 recordings passed the original checks. A later review found that floods from random addresses
-  are in no window in monitor mode, so the 41 attack windows of session 111 and four weak ones of session 106 are uncertain now. G1 remains
-  open until the owner decides. Since then: a thirteenth feature shows such floods at their port (features 1.2.0), and Open vSwitch keeps its
-  memory with one pool (`switch_settings.py`). All criteria are listed in [09](docs/research/stage-3b/09_G1_DEGERLENDIRMESI.md) ([pilot results](docs/research/stage-3b/04_PILOT_SONUCLARI.md)).
-- **3B-3, only with the approval of the owner:** these corrections, four sessions to verify them, then 240 sessions and the endurance test of
-  60 minutes (Y-1 of stage 2.5).
+- **3B-2, in progress.** All 12 recordings passed the 257 required checks. The coverage review moved 41 windows in session 111
+  and four in session 106 to the uncertain class. The thirteenth feature measures traffic absent from the windows at a port
+  (features 1.2.1, tables 1.2.0). Open vSwitch uses one memory pool. Four [archived controls](docs/research/stage-3b/04_PILOT_SONUCLARI.md)
+  were reprocessed and ordinary traffic ran for 15 minutes in each mode. Four fresh controls and a 15-minute mixed load check
+  with current settings remain open. The owner decides [G1](docs/research/stage-3b/09_G1_DEGERLENDIRMESI.md).
+- **3B-3 requires separate approval.** The 240 sessions and the 60-minute endurance test (Y-1 of stage 2.5) have not started.
 
 Still open for this stage:
 
