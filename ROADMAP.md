@@ -166,7 +166,9 @@ The detailed proposal is in [11_UYGULAMA_YOL_HARITASI.md](docs/research/stage-3a
   were reprocessed. The [follow-up review](docs/research/stage-3b/11_G1_ETIKET_VE_PORT_DOGRULAMASI.md) found no additional
   recorded event attributable to a separate port table once existing audit columns were included. In each mode two
   clocks verified 15 minutes of ordinary forwarding alongside offline counter processing and delivery of archived
-  incidents. Four fresh controls and a live 15-minute mixed-load check with current settings remain open. The owner
+  incidents. The [next checks](docs/research/stage-3b/12_G1_CANLI_KONTROLLER.md) confirmed ordinary forwarding on four
+  isolated topologies and ten new controller incidents in the dashboard in each of two 15-minute tests. Four fresh
+  mixed scenarios and a sustained 15-minute test with live mixed traffic remain open. The owner
   decides [G1](docs/research/stage-3b/09_G1_DEGERLENDIRMESI.md).
 - **3B-3 requires separate approval.** The 240 sessions and the 60-minute endurance test (Y-1 of stage 2.5) have not started.
 
