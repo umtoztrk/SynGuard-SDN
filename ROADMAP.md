@@ -163,8 +163,11 @@ The detailed proposal is in [11_UYGULAMA_YOL_HARITASI.md](docs/research/stage-3a
 - **3B-2, in progress.** All 12 recordings passed the 257 required checks. The coverage review moved 41 windows in session 111
   and four in session 106 to the uncertain class. The thirteenth feature measures traffic absent from the windows at a port
   (features 1.2.1, tables 1.2.0). Open vSwitch uses one memory pool. Four [archived controls](docs/research/stage-3b/04_PILOT_SONUCLARI.md)
-  were reprocessed and ordinary traffic ran for 15 minutes in each mode. Four fresh controls and a 15-minute mixed load check
-  with current settings remain open. The owner decides [G1](docs/research/stage-3b/09_G1_DEGERLENDIRMESI.md).
+  were reprocessed. The [follow-up review](docs/research/stage-3b/11_G1_ETIKET_VE_PORT_DOGRULAMASI.md) found no additional
+  recorded event attributable to a separate port table once existing audit columns were included. In each mode two
+  clocks verified 15 minutes of ordinary forwarding alongside offline counter processing and delivery of archived
+  incidents. Four fresh controls and a live 15-minute mixed-load check with current settings remain open. The owner
+  decides [G1](docs/research/stage-3b/09_G1_DEGERLENDIRMESI.md).
 - **3B-3 requires separate approval.** The 240 sessions and the 60-minute endurance test (Y-1 of stage 2.5) have not started.
 
 Still open for this stage:
