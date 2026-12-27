@@ -1641,6 +1641,29 @@ class Blocking(ControllerTest):
 
 
 class Reporting(ControllerTest):
+    def test_card_policy_report_is_distinct_from_an_ip_alert(self):
+        self.start(MITIGATION="monitor")
+        place = SimpleNamespace(kind="host", macs={MAC[1]}, cards=1)
+        self.controller._is_foreign_card(self.switch, 1, place, MAC[2])
+        [event] = self.sent_events()
+        self.assertEqual((event["kind"], event["src_mac"], event["block"]), ("forged", MAC[2], "monitor"))
+        self.assertIn("is not allowed there by the policy", event["reason"])
+        self.assertIs(event["card_policy"], True)
+        self.assertNotIn("card_policy", reporting.Event("forged", "IP address limit").as_report())
+
+    def test_card_policy_survives_switch_confirmation(self):
+        self.start(MITIGATION="block")
+        place = SimpleNamespace(kind="host", macs={MAC[1]}, cards=1)
+        self.assertTrue(self.controller._is_foreign_card(self.switch, 1, place, MAC[2]))
+        [pending] = self.sent_events()
+        self.confirm(self.switch)
+        [installed] = self.sent_events()
+        self.assertEqual(pending["event_id"], installed["event_id"])
+        self.assertGreater(installed["revision"], pending["revision"])
+        self.assertEqual((pending["block"], installed["block"]), ("pending", "installed"))
+        for event in (pending, installed):
+            self.assertIs(event["card_policy"], True)
+
     def test_an_attack_is_one_event_until_its_block_ends(self):
         self.decision = "drop"
         with mock.patch.object(sdn_controller.time, "monotonic", return_value=1000.0) as now:

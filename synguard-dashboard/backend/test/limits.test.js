@@ -29,7 +29,7 @@ async function memoryDatabase(t) {
 test('the oldest incidents are deleted above the limit, those that are no attacks first', async (t) => {
     const { dbGet, dbAll, dbRun } = await memoryDatabase(t);
     const events = Array.from({ length: 30 }, (_, n) => attack({ age: 1000 - n, kind: n % 3 === 0 ? 'echo' : 'flood', src_ip: `10.0.0.${n}` }));
-    await storeIncidents(dbRun, events, null);
+    await storeIncidents(dbAll, events, null);
     assert.equal(await limitIncidents(dbRun, 30), 0);
     assert.equal(await limitIncidents(dbRun, 15), 15);
     const left = (await dbAll('SELECT source_ip FROM incidents ORDER BY id')).map((row) => Number(row.source_ip.split('.')[3]));
@@ -39,8 +39,8 @@ test('the oldest incidents are deleted above the limit, those that are no attack
 
 test('an archive that was already larger keeps its rows, unless the operator sets a limit', async (t) => {
     for (const [limit, left] of [[null, 30], [12, 12]]) {
-        const { dbGet, dbRun } = await memoryDatabase(t);
-        await storeIncidents(dbRun, Array.from({ length: 30 }, () => attack()), null);
+        const { dbGet, dbAll, dbRun } = await memoryDatabase(t);
+        await storeIncidents(dbAll, Array.from({ length: 30 }, () => attack()), null);
         const deleted = [];
         const retention = createRetention({
             dbGet, dbRun, limitIncidents, limits: { incidents: limit, audit_log: null }, defaults: { incidents: 10, audit_log: 10 },
@@ -50,7 +50,7 @@ test('an archive that was already larger keeps its rows, unless the operator set
         assert.deepEqual([(await retention.state()).incidents, deleted], [left, limit ? [['incidents', 18]] : []]);
 
         // From now on it does not grow
-        await storeIncidents(dbRun, Array.from({ length: 500 }, () => attack()), null);
+        await storeIncidents(dbAll, Array.from({ length: 500 }, () => attack()), null);
         await quiet(async () => { retention.added(500); await new Promise((r) => setTimeout(r, 50)); });
         assert.equal((await retention.state()).incidents, left);
     }

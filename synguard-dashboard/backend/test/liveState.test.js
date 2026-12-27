@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createLiveState } = require('../liveState');
+const { checkReport } = require('../validation');
 const { CONTROLLER, attack } = require('./helpers');
 
 // A live state with a clock that is moved by hand. Every second it hears from the controller.
@@ -41,6 +42,52 @@ test('whoever turns out to be a victim is not shown as an attacker any more', ()
     assert.deepEqual([shown(), live.status().active_blocks], [[], 0]);
 });
 
+test('late updates cannot restore a retracted attack, even when storage is unavailable', () => {
+    const { live, shown, wait } = setup();
+    const first = attack({ revision: 1, block: 'installed' });
+    const correction = { ...first, revision: 2, kind: 'reply', block: 'expired' };
+    live.update(CONTROLLER, [first], true);
+    live.update(CONTROLLER, [correction], false);
+    wait(12);
+    live.update(CONTROLLER, [first, { ...first, revision: undefined }], false);
+    assert.deepEqual([shown(), live.status().active_blocks], [[], 0]);
+    const newer = { ...first, revision: 3 };
+    live.update(CONTROLLER, [newer, correction], false);
+    assert.equal(live.attacks()[0].stored, false);
+    live.update(CONTROLLER, [newer], true);
+    assert.equal(live.attacks()[0].stored, true);
+    assert.equal(live.status().active_blocks, 1);
+});
+
+test('a failed retry cannot undo storage confirmation for the same numbered revision', () => {
+    const { live } = setup();
+    const event = attack({ revision: 3 });
+    live.update(CONTROLLER, [event], true);
+    live.update(CONTROLLER, [event], false);
+    assert.equal(live.attacks()[0].stored, true);
+    live.update(CONTROLLER, [{ ...event, revision: 4, block: 'installed' }], false);
+    assert.equal(live.attacks()[0].stored, false);
+
+    const legacy = attack();
+    live.update(CONTROLLER, [legacy], true);
+    live.update(CONTROLLER, [{ ...legacy, block: 'installed' }], false);
+    assert.equal(live.attacks().find((a) => a.event_id === legacy.event_id).stored, false);
+});
+
+test('a deferred model alarm stays visible without counting as a block', () => {
+    const { live } = setup();
+    const event = attack({ reason: 'Counter mismatch', counter_deferred: true, block: 'none' });
+    const validate = changes => checkReport({ controller: CONTROLLER, measurements: [], events: [{ ...event, ...changes }] });
+    assert.equal(validate({}), null);
+    live.update(CONTROLLER, [event], true);
+    assert.equal(live.attacks()[0].counter_deferred, true);
+    assert.equal(live.attacks()[0].probability, event.probability);
+    assert.equal(live.status().active_blocks, 0);
+    for (const invalid of [{ counter_deferred: 'true' }, { block: 'installed' }, { kind: 'reply' }, { probability: null }]) {
+        assert.match(validate(invalid), /counter_deferred/);
+    }
+});
+
 test('a blocked attack makes room, but its block is counted until it ends', () => {
     const { live, wait, shown } = setup();
     live.update(CONTROLLER, [attack({ block: 'installed', seen_ago: 0 })], true);
@@ -48,6 +95,22 @@ test('a blocked attack makes room, but its block is counted until it ends', () =
     assert.deepEqual([shown(), live.status().active_blocks], [[], 1]);
     wait(50);
     assert.equal(live.status().active_blocks, 0);
+});
+
+test('a card policy block keeps its type after the live alert fades', () => {
+    const { live, wait, shown } = setup();
+    const card = attack({ kind: 'forged', card_policy: true, src_ip: null, dst_ip: null, block: 'installed', seen_ago: 0 });
+    const counts = () => [live.status().active_blocks, live.status().active_card_blocks ?? 0];
+    live.update(CONTROLLER, [card], true);
+    wait(11);
+    assert.deepEqual(shown(), []);
+    assert.deepEqual(counts(), [1, 1]);
+    live.update(CONTROLLER, [attack({ block: 'dropping', seen_ago: 0 })], true);
+    assert.deepEqual(counts(), [2, 1]);
+    wait(50);
+    assert.deepEqual(counts(), [1, 0]);
+    wait(11);
+    assert.deepEqual(counts(), [0, 0]);
 });
 
 test('all attacks are kept, and the ones that are not blocked come first', () => {

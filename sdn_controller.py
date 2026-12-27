@@ -31,6 +31,7 @@ from limits import (
 from mitigation import Mitigation
 from network_policy import DEFAULTS, load_policy
 from reporting import Reporting
+from telemetry.counter_consistency import MARGIN as COUNTER_MARGIN
 import switch_rules
 from switch_rules import (
     ARP, CARD_PRIORITY, COUNT, FORGED_PRIORITY, FORWARD, FORWARD_COOKIE, FORWARD_PRIORITY, IPV4, IPV6,
@@ -174,6 +175,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.opened = keep(3 * STATS_TIMEOUT_SECONDS)  # Per switch and port: the most connection attempts per second lately, and when.
         self.loads = {}  # Per switch: when measured, and per target the small packets per second of each sender there.
         self.suspects = keep(3 * STATS_TIMEOUT_SECONDS)  # Per flow: how many small answers it seems to cause at another switch, its rate there, and when.
+        self.icmp_replies = keep(3 * STATS_TIMEOUT_SECONDS)  # Per switch: connection, directly matched pairs in the last sample, time.
         self.xid_lock = threading.Lock()  # For the numbers of messages, which three threads take
         # Per switch, port and pair of IP addresses: its connection attempts and refusals, when, and all of its packets.
         self.exact_flags = {}
@@ -206,6 +208,11 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.stats_lock = threading.Lock()  # For stats_requested and answers
         self.answers = {}  # Per switch: the parts that have arrived for each request (transaction ID).
         self.asked = {}  # Per switch: when each of these requests was sent.
+        self.port_polls = {}  # One outstanding port request per switch.
+        self.port_samples = {}  # Immutable snapshots of the latest four replies.
+        self.deferred_at = keep(BLOCK_SECONDS, when=0)
+        self.check_ingress = not self.monitor_only and (self.policy.other_ports.kind == "host"
+                                                      or any(p.kind == "host" for p in self.policy.ports.values()))
         self.ai_session = self._ai_session(key)  # Reuses one connection to the AI API.
         self.ai_works = True
         self.ai_pause_ends = 0
@@ -401,6 +408,8 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             self.stats_requested.pop(dpid, None)
             self.answers.pop(dpid, None)
             self.asked.pop(dpid, None)
+            self.port_polls.pop(dpid, None)
+            self.port_samples.pop(dpid, None)
         # The rules may be gone, so they have to be sent again
         self.limited_ports = {key for key in self.limited_ports if key[0] != dpid}
         for key in [key for key in list(self.blocks) if key[0] == dpid]:
@@ -457,7 +466,8 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             started, count, seconds = now, 0, seconds + 1 if count > MAX_PACKETS_WHILE_BUSY and now - started <= 2 else 0
         self.while_busy[(dpid, port)] = (started, count + 1, seconds)
         if count == MAX_PACKETS_WHILE_BUSY and seconds >= BUSY_SECONDS - 1 and self.policy.port(dpid, port).kind != "switch":
-            self._report(self._event("overload", (dpid, port), {dpid: "monitor" if self.monitor_only else "limited"}, reason=
+            self._report(self._event("overload", (dpid, port), {dpid: "monitor" if self.monitor_only else "limited"},
+                         target_scope="ingress_port", ingress_port=port, reason=
                          f"The controller cannot keep up with the new conversations from switch {dpid}, port {port}"))
         return count >= MAX_PACKETS_WHILE_BUSY
 
@@ -591,7 +601,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         counts = self.rule_counts.setdefault(dpid, Counter())
         total, limit = counts.total(), self.policy.max_rules
         if total >= limit or counts[port] >= limit // 2:
-            event = self._event("overload", (dpid, "rules"), reason=
+            event = self._event("overload", (dpid, "rules"), target_scope="switch_capacity", ingress_port=port, reason=
                                 f"Switch {dpid} has {total} rules, {counts[port]} for port {port}: conversations now share rules")
             if not event.states:
                 event.states[dpid] = "none"  # Nothing is dropped
@@ -624,8 +634,8 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             is_complete = bool(place.macs) or place.kind == "host" and len(cards) >= place.cards
             if not is_complete and sum(block.dpid == here[0] and block.name[:2] == ("card", port) for block in list(self.rules.values())) >= MAX_CARD_BLOCKS:
                 return not self.monitor_only
-            event = self._event("forged", (*here, "card", None if is_complete else mac), src_mac=mac, reason=
-                                f"Network card {mac} on switch {here[0]}, port {port} {why}")
+            event = self._event("forged", (*here, "card", None if is_complete else mac), src_mac=mac,
+                                card_policy=True, reason=f"Network card {mac} on switch {here[0]}, port {port} {why}")
             if event.states.get(here[0]) in (None, "failed", "missing", "expired"):
                 say(f"[🛡️ DEFENSE] {event.reason}: {'only reported' if self.monitor_only else 'REFUSED'}!")
                 self._refuse_card(datapath, event, port, place, mac, cards, is_complete)
@@ -756,7 +766,8 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         if count == limit:
             reason = f"More than {limit} {what} from switch {dpid}, port {port}"
             say(f"[🛡️ DEFENSE] {reason}: {'only reported' if self.monitor_only else 'the rest is ignored'}")
-            self._report(self._event("overload", (dpid, port), {dpid: "monitor" if self.monitor_only else "limited"}, reason=reason))
+            self._report(self._event("overload", (dpid, port), {dpid: "monitor" if self.monitor_only else "limited"},
+                                     target_scope="ingress_port", ingress_port=port, reason=reason))
             if self._forwards_by_itself(dpid):
                 self._stop_copies(datapath, port)
         return count >= limit and not self.monitor_only
@@ -1003,13 +1014,41 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         datapath.send_msg(request)
         if any(block.meter and block.dpid == datapath.id for block in list(self.rules.values())):
             datapath.send_msg(datapath.ofproto_parser.OFPMeterStatsRequest(datapath, 0, datapath.ofproto.OFPM_ALL))
-        if self.telemetry and self.telemetry.asks_for_more:
-            datapath.send_msg(datapath.ofproto_parser.OFPPortStatsRequest(datapath, 0, datapath.ofproto.OFPP_ANY))
+        if self.check_ingress or self.telemetry and self.telemetry.asks_for_more:
+            ports = datapath.ofproto_parser.OFPPortStatsRequest(datapath, 0, datapath.ofproto.OFPP_ANY)
+            if self.check_ingress:
+                with self.xid_lock:
+                    datapath.set_xid(ports)
+                with self.stats_lock:
+                    if self.datapaths.get(datapath.id) is not datapath:
+                        return
+                    self.port_polls[datapath.id] = ports.xid, asked[request.xid]
+            datapath.send_msg(ports)
 
     @set_ev_cls(ofp_event.EventOFPPortStatsReply, MAIN_DISPATCHER)
     def _port_stats_reply_handler(self, ev):
-        if self.telemetry and self.datapaths.get(ev.msg.datapath.id) is ev.msg.datapath:
-            self.telemetry.ports(ev.msg.datapath, ev.msg.buf, time.monotonic())
+        msg, now = ev.msg, time.monotonic()
+        dpid = msg.datapath.id
+        if self.datapaths.get(dpid) is not msg.datapath:
+            return
+        if self.telemetry:
+            self.telemetry.ports(msg.datapath, msg.buf, now)
+        if self.check_ingress:
+            with self.stats_lock:
+                poll = self.port_polls.get(dpid)
+                if not poll or self.datapaths.get(dpid) is not msg.datapath or poll[0] != msg.xid:
+                    return
+                del self.port_polls[dpid]
+                # Incomplete or split answers cannot corroborate a decision.
+                if (not getattr(msg, "body", None) or msg.flags & msg.datapath.ofproto.OFPMPF_REPLY_MORE
+                        or now - poll[1] > COUNTER_MARGIN * self.intervals.get(dpid, 1)):
+                    self.port_samples.pop(dpid, None)
+                    return
+                counts = {p.port_no: p.rx_packets for p in msg.body}
+                if len(counts) != len(msg.body):
+                    self.port_samples.pop(dpid, None)
+                    return
+                self.port_samples[dpid] = self.port_samples.get(dpid, ())[-3:] + ((now, counts),)
 
     # ==========================================
     # 6. AI COMMUNICATION AND FEATURE EXTRACTION

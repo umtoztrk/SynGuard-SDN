@@ -2,6 +2,7 @@ const { test, before, after, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { readIncidents } = require('../incidents');
 const { ADMIN, CONTROLLER, attack, measurement, secret, startServer } = require('./helpers');
 
 const USER = { username: 'operator', password: 'operator-password-1' };
@@ -118,6 +119,58 @@ describe('reports on /api/traffic-log', () => {
         assert.deepEqual(rows.map((r) => [r.event_id, r.source_ip]), events.map((e) => [e.event_id, '10.0.0.2']));
         assert.deepEqual(rows.map((r) => r.severity), ['CRITICAL', 'INFO', 'INFO', 'CRITICAL', 'CRITICAL', 'CRITICAL', 'CRITICAL', 'CRITICAL']);
         assert.equal(rows.at(-1).block, 'limited');
+    });
+
+    test('card policy and IP alerts keep their own types across revisions and archive reads', async () => {
+        const metadata = { kind: 'forged', src_ip: null, dst_ip: null, block: 'monitor', revision: 1 };
+        const card = attack({ ...metadata, card_policy: true, reason: 'Device not on the allowlist' });
+        const ip = attack({ ...metadata, reason: 'New IP address after a flood from one network card on switch 1, port 2' });
+        const legacy = attack({ ...metadata, reason: 'Network card 00:00:00:00:00:04 on switch 1, port 2 is not allowed there by the policy' });
+        const unrelated = attack({ ...metadata, kind: 'flood', reason: legacy.reason });
+        assert.equal((await server.report({ events: [card, ip, legacy, unrelated] })).status, 200);
+        assert.equal((await server.report({ events: [{ ...card, revision: 2 }] })).status, 200);
+        const rows = await incidents();
+        for (const [event, expected] of [[card, 'Network Card Policy Violation'], [legacy, 'Network Card Policy Violation'],
+            [ip, 'Forged IP Addresses'], [unrelated, 'DDoS L4 Flood']]) {
+            const found = rows.filter((row) => row.event_id === event.event_id);
+            assert.equal(found.length, 1);
+            assert.deepEqual([found[0].attack_type, found[0].severity, found[0].reason, found[0].block],
+                [expected, 'CRITICAL', event.reason, 'monitor']);
+        }
+        // An older dashboard persisted this title even when the card itself was not allowed.
+        await server.sql(`UPDATE incidents SET attack_type = 'Forged IP Addresses' WHERE event_id = '${legacy.event_id}'`);
+        assert.equal((await incidents()).find((r) => r.event_id === legacy.event_id).attack_type, 'Network Card Policy Violation');
+    });
+
+    test('legacy card policy diagnostics must match the archived source and switch exactly', async () => {
+        const prefix = 'Network card 00:00:00:00:00:ab on switch 3, port 2 ';
+        const old = { attack_type: 'Forged IP Addresses', source_mac: '00:00:00:00:00:AB', switches: '3' };
+        const cards = ['is not the one of this port (00:00:00:00:00:02)', 'belongs to switch 4, port 3',
+            'belongs to switch 4, port 3, and is still in use there'].map((why) => ({ ...old, reason: prefix + why }));
+        const ambiguous = [{ ...cards[0], switches: '4' }, { ...cards[0], source_mac: null }, { ...cards[0], target_ip: '10.0.0.1' },
+            { ...cards[0], source_mac: '00:00:00:00:00:04' }, { ...old, reason: prefix + 'is not the one of this port (abc)' },
+            { ...old, reason: prefix + 'is not allowed there by the policy (uncertain)' }];
+        const rows = [...cards, ...ambiguous].map(Object.freeze);
+        const shown = await readIncidents(async () => rows, null);
+        assert.deepEqual(shown.slice(0, cards.length), cards.map((row) => ({ ...row, attack_type: 'Network Card Policy Violation' })));
+        assert.deepEqual(shown.slice(cards.length), ambiguous);
+        assert.ok(rows.every((row) => row.attack_type === old.attack_type));
+    });
+
+    test('the card policy marker is only valid for card alerts', async () => {
+        const card = { kind: 'forged', card_policy: true, src_ip: null, dst_ip: null };
+        for (const event of [attack({ ...card, kind: 'flood' }), attack({ ...card, card_policy: 'true' }),
+            attack({ ...card, src_mac: null }), attack({ ...card, src_ip: '10.0.0.4' })]) {
+            assert.equal((await server.report({ events: [event] })).status, 400);
+        }
+    });
+
+    test('incomplete or contradictory target information is rejected', async () => {
+        const base = { kind: 'port', dst_ip: null, target_scope: 'destination_mac', ingress_port: 2, dst_mac: '00:00:00:00:00:03' };
+        for (const change of [{ ingress_port: 0 }, { dst_mac: null }, { switches: [] }, { dst_ip: '10.0.0.3' },
+            { target_scope: 'ingress_port' }, { kind: 'overload' }, { target_scope: undefined }]) {
+            assert.equal((await server.report({ events: [attack({ ...base, ...change })] })).status, 400);
+        }
     });
 
     test('normal measurements are not incidents', async () => {

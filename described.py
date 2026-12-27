@@ -14,9 +14,11 @@ A victim is never blocked. If it is not certain, only the packets between these 
 Afterwards the truth is visible: whoever only answers falls silent when the other one is stopped, and its block is removed."""
 from collections import Counter, defaultdict
 from dataclasses import replace
+from math import isclose
 import time
 
-from control_channel import MAX_NORMAL_PKTS_PER_S
+from control_channel import MAX_NORMAL_PKTS_PER_S, SMALL_FLOOD_PKTS_PER_S
+from telemetry.counter_consistency import EXCESS, MARGIN, suspect_ports
 from limits import (
     ANSWERED_SHARE, BLOCK_SECONDS, FULL_PACKET_BYTES, MAX_BLOCKS_PER_FLOOD, MAX_ECHO_CAUSES,
     MAX_FLOODS_PER_PORT, MAX_KNOWN_USERS, MAX_REPORTED_RATE, MAX_UNANSWERED, MAX_UNCERTAIN_BLOCKS, MIN_BYTES_PER_CONFIRMATION,
@@ -31,11 +33,27 @@ class DescribedPorts:
     # flows: those that enter here. groups: of small packets, with the decision of the model like the flows
     def _judge_described(self, datapath, seen, flows, groups):
         floods = Floods(self, datapath, seen)
+        possible_replies = {}
+        direct_drops = set()
+        deferred = set()
+
+        def block_or_defer(flow, role, reason, probability, *, direct):
+            # Both direct alarms and suspected causes can be read in either order.
+            if role == "unclear" and self._matches_icmp_opener(seen, flow):
+                possible_replies[flow.id] = (flow, reason, probability, direct)
+            else:
+                floods.block(flow, "flood", reason, probability, is_certain=role == "source")
+                if direct and flow.key[4] == 1:
+                    direct_drops.add(flow.id)
+
         for flow, decision in flows:
             reason = self._why_too_much(seen, flow, decision)
             if reason:
                 is_refused = reason.startswith("The target refuses")  # Then it is no answer to anybody
                 role = "source" if is_refused else self._role(seen, flow)
+                if reason == "Model" and role == "source" and floods.defer_skewed(flow, decision["probability"]):
+                    deferred.add(flow.id)
+                    continue
                 is_misused = False
                 if role == "source":
                     self.attackers[flow.key] = (flow.rate, self.clock)
@@ -45,24 +63,52 @@ class DescribedPorts:
                     flow.result = "ECHO"
                     floods.report(flow, "echo" if role == "victim" else "reply", reason, decision["probability"], {seen.dpid: "none"})
                 else:
-                    floods.block(flow, "flood", reason, decision["probability"], is_certain=role == "source")
+                    block_or_defer(flow, role, reason, decision["probability"], direct=True)
         for flow, decision in flows:
+            if flow.id in deferred:
+                continue
             answers, is_stranger = self._suspicion(flow)
-            if answers and flow.result == "ALLOW" and not flow.is_wide:
+            if answers and flow.result == "ALLOW" and not flow.is_wide and flow.id not in possible_replies:
                 role = "source" if is_stranger else self._role(seen, flow)
                 if role in ("source", "starter") or role == "unclear" and not self._gets_time(seen.dpid, flow):
-                    floods.block(flow, "flood", f"Causes {round(answers)} answers/s" + (" with the address of somebody else" if is_stranger else ""),
-                                 decision["probability"], is_certain=role == "source")
+                    reason = f"Causes {round(answers)} answers/s" + (" with the address of somebody else" if is_stranger else "")
+                    block_or_defer(flow, role, reason, decision["probability"], direct=False)
+
+        # A suspicion inferred from the reverse traffic cannot cancel the very
+        # alarm that raised it. Only two residual suspicions may use a previous
+        # direct match, for one further sample on the same connection and ports.
+        connection, previous, when = self.icmp_replies.pop(seen.dpid, (None, (), 0))
+        recent = connection is datapath and 0 < self.clock - when < self.window
+        matched = set()
+        for flow, reason, probability, direct in possible_replies.values():
+            request = seen.answer(flow)
+            pair = (request.id, flow.id)
+            if request.id in direct_drops or (not direct and recent and pair in previous and request.result == "DROP"):
+                if direct and request.id in direct_drops:
+                    matched.add(pair)
+                flow.result = "ECHO"
+                floods.report(flow, "reply", reason, probability, {seen.dpid: "none"})
+            else:
+                floods.block(flow, "flood", reason, probability, is_certain=False)
+        if matched:
+            self.icmp_replies[seen.dpid] = (datapath, matched, self.clock)
 
         flows = [flow for flow, _ in flows]
         for sender, members, rate in self._syn_floods(seen, flows):
             floods.block_syn(sender, members, rate)
+        # The SYN counters above are independent. Do not re-use a suspect flow
+        # rate as evidence for a group, a sum or a distributed flood.
+        if deferred:
+            flows = [flow for flow in flows if flow.id not in deferred]
         for group, decision in groups:
-            rest = [flow for flow in group.members if flow.result == "ALLOW"]
+            rest = [flow for flow in group.members if flow.result == "ALLOW" and flow.id not in deferred]
             if decision["action"] == "drop" and rest:
                 if len(rest) < len(group.members):  # Without those that are stopped already
                     group = self._combine(seen.dpid, rest)
-                    if group is None or self._ask_ai([group])[0]["action"] != "drop":
+                    if group is None:
+                        continue
+                    decision = self._ask_ai([group])[0]
+                    if decision["action"] != "drop":
                         continue
                 roles = {self._role(seen, flow) for flow in rest}
                 if "unclear" not in roles or not self._is_new(("group", group.id)):
@@ -223,6 +269,20 @@ class DescribedPorts:
         return confirmations >= min(flow.rate, flow.rate * flow.size / FULL_PACKET_BYTES) * ANSWERED_SHARE
 
     # ---- who has started it? ----
+    def _matches_icmp_opener(self, seen, flow):
+        # The counters have no ICMP type. Infer a possible echo only for a known
+        # opener and an exact reverse pair on separate, directly attached hosts.
+        if flow.key[4] != 1 or self._opener(flow) != flow.key[1]:
+            return False
+        request = seen.answer(flow)
+        if not request or request.port == flow.port or request.size != flow.size:
+            return False
+        # Allow a small sampling skew across the two counters. Recheck every time.
+        return isclose(request.rate, flow.rate, rel_tol=0.01) and all(
+            self.policy.port(seen.dpid, part.port).kind == "host"
+            and self.homes.get(part.key[0]) == (seen.dpid, part.port)
+            for part in (request, flow))
+
     def _role(self, seen, flow):
         if flow.id not in seen.roles:
             seen.roles[flow.id] = self._find_role(seen, flow)
@@ -554,6 +614,42 @@ class Floods:
     """What is done about the floods of one measurement."""
     def __init__(self, controller, datapath, seen):
         self.controller, self.datapath, self.seen, self.dpid = controller, datapath, seen, datapath.id
+        self.suspect = None
+
+    def defer_skewed(self, flow, probability):
+        """Keep the alarm but require fresh evidence for one anomalous model decision.
+
+        This never cancels a previous action. Independent rules and subsequent
+        samples still run, even if the discrepancy persists.
+        """
+        c, port = self.controller, flow.port
+        if (not c.check_ingress or c.monitor_only or probability is None or not flow.is_small or flow.key[4] != 6
+                or not SMALL_FLOOD_PKTS_PER_S < flow.rate < MAX_NORMAL_PKTS_PER_S
+                or c.policy.port(self.dpid, port).kind != "host"):
+            return False
+        interval = c.intervals.get(self.dpid, 0)
+        if (interval <= 0 or abs(flow.measured_seconds - interval) > interval * MARGIN
+                or time.monotonic() - c.clock > interval * MARGIN):
+            return False
+        if self.suspect is None:
+            self.suspect = suspect_ports(c.port_samples.get(self.dpid, ()), self.seen.flows, c.clock, interval)
+        ingress = self.suspect.get(port)
+        if ingress is None or flow.rate <= ingress * (1 + EXCESS) + 2 / interval:
+            return False
+        here = self.dpid, port
+        if (c.clock - c.deferred_at.get(here, (-BLOCK_SECONDS,))[0] < BLOCK_SECONDS
+                or c._was_just_blocked(self.dpid, flow)):
+            return False
+        c.deferred_at[here] = (c.clock,)
+        # A later confirmed incident must not inherit this diagnostic or its state.
+        event = c._event("flood", ("unconfirmed", *flow.rule), {self.dpid: "none"},
+                         counter_deferred=True,
+                         src_mac=flow.key[0], src_ip=flow.key[2], dst_ip=flow.key[3], rate=round(flow.rate),
+                         probability=probability, decision_ms=round((time.monotonic() - c.clock) * 1000, 1),
+                         reason=f"Model alarm, counter skew on switch {self.dpid}, port {port}: "
+                                f"{round(ingress)} packets/s received, block deferred for this sample")
+        c._report(event)
+        return True
 
     def report(self, flow, kind, reason, probability=None, states=(), rate=None):
         event = self.note(flow, kind, reason, probability, states, rate)
@@ -678,7 +774,10 @@ class Floods:
         if limits and rate - sum(block.rate for block in limits.values()) <= place.new_connections:
             return
         name = ("syn", port, target) if is_first else ("syn", port)
-        event = controller._event("port", (self.dpid, *name), rate=min(round(rate), MAX_REPORTED_RATE), reason=reason)
+        # This rule selects a destination MAC or the whole ingress port. It never selects an IP.
+        event = controller._event("port", (self.dpid, *name), rate=min(round(rate), MAX_REPORTED_RATE), reason=reason,
+                                  ingress_port=port, target_scope="destination_mac" if is_first else "ingress_port",
+                                  dst_mac=target if is_first else None)
         if event.states.get(self.dpid) in (None, "failed", "missing", "expired"):
             match = {"in_port": port, "eth_type": IPV4, "ip_proto": 6, "tcp_flags": switch_rules.SYN}
             if is_first:

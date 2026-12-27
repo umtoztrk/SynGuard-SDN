@@ -1,4 +1,4 @@
-import { canSeeAttacks, decidedByModel, describeBlock, describeDropped, describeSender } from '../../live';
+import { canSeeAttacks, decidedByModel, describeBlock, describeDropped, describeSender, describeTarget } from '../../live';
 
 function Row({ name, children }) {
   return (
@@ -17,11 +17,16 @@ export default function AttackGaugeWidget({ attacks, connected, status }) {
   const visible = canSeeAttacks(connected, status);
   const block = alert && describeBlock(alert.block);
   const sender = alert && describeSender(alert);
+  const onlyCardAlerts = alert?.card_policy && others.every((other) => other.card_policy);
 
   let state = { text: 'UNKNOWN', color: 'text-amber-400' };
-  if (alert) state = { text: 'ATTACK DETECTED', color: 'text-red-500 animate-pulse' };
-  else if (visible && status.active_blocks > 0) state = { text: 'ATTACK BLOCKED', color: 'text-amber-400' };
-  else if (visible) state = { text: 'NO ATTACK', color: 'text-neonGreen' };
+  if (alert?.counter_deferred && others.every((other) => other.counter_deferred)) {
+    state = { text: 'MODEL ALERT', color: 'text-amber-400' };
+  } else if (alert) state = { text: onlyCardAlerts ? 'CARD POLICY VIOLATION' : 'ATTACK DETECTED', color: 'text-red-500 animate-pulse' };
+  else if (visible && status.active_blocks > 0) {
+    const onlyCardBlocks = status.active_card_blocks === status.active_blocks;
+    state = { text: onlyCardBlocks ? 'CARD POLICY ENFORCED' : 'ATTACK BLOCKED', color: 'text-amber-400' };
+  } else if (visible) state = { text: 'NO ATTACK', color: 'text-neonGreen' };
 
   return (
     <div className="flex flex-col items-center justify-center p-4">
@@ -56,14 +61,15 @@ export default function AttackGaugeWidget({ attacks, connected, status }) {
         <Row name="Active blocks">{visible ? status.active_blocks : '–'}</Row>
         {alert && (
           <>
-            <Row name="Block"><span className={block.good ? 'text-neonGreen' : 'text-amber-400'}>{block.text}</span>
+            {alert.card_policy && !onlyCardAlerts && <Row name="Alert type">Card policy violation</Row>}
+            <Row name="Block"><span className={block.good ? 'text-neonGreen' : 'text-amber-400'}>{alert.counter_deferred ? 'Deferred for this sample' : block.text}</span>
               {describeDropped(alert.dropped_packets) && <span className="block text-xs text-zinc-500">{describeDropped(alert.dropped_packets)}</span>}
             </Row>
             <Row name="Sender">
               <span className="text-red-400">{sender.name}</span>
               <span className="block text-xs text-zinc-500">{sender.detail}</span>
             </Row>
-            <Row name="Target">{alert.target_ip ?? 'Unknown'}</Row>
+            <Row name="Target">{describeTarget(alert) ?? 'Unknown'}</Row>
             <Row name="Decision time"><span className="text-neonBlue">{alert.decision_time ?? 'Not measured'}</span></Row>
             {!alert.stored && <div className="text-xs text-amber-400 mb-2">Not stored in the archive yet</div>}
             <div className="mt-2 text-xs border-t border-zinc-800 pt-2">
@@ -75,8 +81,10 @@ export default function AttackGaugeWidget({ attacks, connected, status }) {
                 <span className="block text-zinc-500 mb-1">{others.length} more at the same time</span>
                 {others.slice(0, 5).map((other) => (
                   <div key={other.event_id} className="flex flex-wrap justify-between gap-x-4 font-mono">
-                    <span className="text-red-400">{describeSender(other).name}</span>
-                    <span className={describeBlock(other.block).good ? 'text-neonGreen' : 'text-amber-400'}>{describeBlock(other.block).text}</span>
+                    <span className="text-red-400">{other.card_policy ? 'Card policy violation' : describeSender(other).name}</span>
+                    <span className={describeBlock(other.block).good ? 'text-neonGreen' : 'text-amber-400'}>
+                      {other.counter_deferred ? 'Deferred for this sample' : describeBlock(other.block).text}
+                    </span>
                   </div>
                 ))}
               </div>

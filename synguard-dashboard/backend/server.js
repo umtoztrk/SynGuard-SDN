@@ -9,7 +9,7 @@ const sqlite3 = require('sqlite3').verbose();
 const { loadConfig, initialAdmin, ConfigError } = require('./config');
 const { createAuth, requireServiceKey, fail } = require('./auth');
 const { checkCredentials, checkNewPassword, checkNewUser, checkReport, cleanController, isText } = require('./validation');
-const { prepareIncidents, storeIncidents, readIncidents, limitIncidents } = require('./incidents');
+const { prepareIncidents, storeIncidents, readIncidents, limitIncidents, isCardPolicy } = require('./incidents');
 const { createAudit } = require('./audit');
 const { createRetention } = require('./retention');
 const passwords = require('./passwords');
@@ -306,28 +306,37 @@ app.post('/api/traffic-log', async (req, res) => {
     const time = new Date().toLocaleTimeString('en-US', { hour12: false });
     // A. GRAPHS AND TOPOLOGY
     if (report.measurements.length) io.emit('traffic-updates', report.measurements);
+    // A stale retry is acknowledged but must not reach the terminal or live alerts.
+    // On a storage error keep showing fresh alerts with the "not stored" warning.
+    let failure = null;
+    let events = report.events;
+    if (events.length) {
+        try {
+            const rows = await storeIncidents(dbAll, events, onDutyAdminId());
+            const written = new Set(rows.map((row) => row.event_id));
+            events = events.filter((event) => written.has(event.event_id));
+        } catch (err) { failure = err; }
+    }
+    const current = live.update(report.controller, events, !failure);
     // B. ON-SCREEN TERMINAL
     const lines = report.measurements.map((m) => ({ text: `[${time}] switch ${m.switch} | ${m.src_ip} -> ${m.dst_ip} | `
         + `${m.packets_per_second} packets/s | ${m.result}${typeof m.probability === 'number' ? ` | model ${(m.probability * 100).toFixed(1)}%` : ''}` }));
-    lines.push(...report.events.map((e) => ({ important: true, text: `[${time}] ${e.kind.toUpperCase()} | ${e.src_ip ?? e.src_mac ?? 'unknown sender'} -> `
-        + `${e.dst_ip ?? 'any'} | block: ${e.block} | ${e.reason}` })));
+    for (const e of current) {
+        const type = isCardPolicy(e) ? 'CARD POLICY' : e.kind.toUpperCase();
+        const target = e.dst_ip ?? e.dst_mac ?? (e.target_scope === 'switch_capacity' ? 'switch capacity'
+            : e.target_scope === 'ingress_port' ? 'ingress port ' + e.ingress_port : 'any');
+        lines.push({ important: true, text: `[${time}] ${type} | ${e.src_ip ?? e.src_mac ?? 'unknown sender'} -> `
+            + `${target} | block: ${e.block} | ${e.reason}` });
+    }
     if (lines.length) io.emit('terminal-events', lines);
 
-    // C. INCIDENT ARCHIVE AND ALERT
-    // The controller sends every event again until this request is answered with 200, so that must
-    // mean "all are stored". Operators see an attack also when it cannot be stored.
-    let failure = null;
-    if (report.events.length) {
-        await storeIncidents(dbRun, report.events, onDutyAdminId()).catch((err) => { failure = err; });
-    }
-    live.update(report.controller, report.events, !failure);
     if (failure) {
         console.error("[-] Incident could not be stored:", failure.message);
         return fail(res, 503, "Incidents could not be stored.");
     }
-    if (report.events.length) {
+    if (events.length) {
         io.emit('incidents-changed');
-        retention.added(report.events.length);
+        retention.added(events.length);
     }
     res.json({ stored: report.events.length });
 });

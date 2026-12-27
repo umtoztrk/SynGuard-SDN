@@ -140,15 +140,17 @@ export function describeHealth(health) {
 
 // The probability is the reason of a decision only if the model has decided. Fixed limits and rules of
 // the controller overrule it in both directions.
-export const decidedByModel = (attack) => attack?.reason === 'Model' && typeof attack.probability === 'number';
+export const decidedByModel = (attack) => (attack?.reason === 'Model' || attack?.counter_deferred === true)
+  && typeof attack.probability === 'number';
 
 // Who sends the attack, as far as it is known. The sender chooses both addresses. For forged ones
 // they only tell who was impersonated, so nobody must be named as the attacker.
-export function describeSender({ kind, attacker_ip, attacker_mac }) {
+export function describeSender({ kind, attacker_ip, attacker_mac, target_scope }) {
   if (kind === 'forged') return { name: 'Unknown', detail: `Uses the network card address ${attacker_mac}` };
   if (kind === 'new_hosts') return { name: 'Unknown', detail: 'Uses many network card addresses' };
   if (kind === 'overload') return { name: 'Unknown', detail: 'Keeps the controller busy' };
-  if (kind === 'port') return { name: attacker_mac ?? 'Unknown', detail: 'Everything from one switch port' };
+  if (kind === 'port') return { name: attacker_mac ?? 'Unknown',
+    detail: target_scope === 'destination_mac' ? 'Connection attempts to the selected MAC' : 'Everything from one switch port' };
   return { name: attacker_ip ?? attacker_mac, detail: attacker_ip ? attacker_mac : '' };
 }
 
@@ -156,3 +158,11 @@ export function describeSender({ kind, attacker_ip, attacker_mac }) {
 // than the IP address, because floods often use the IP address of another host.
 export const sendsAttack = (attacks, hostNumber) => attacks.some(({ kind, attacker_mac }) =>
   !['forged', 'new_hosts'].includes(kind) && attacker_mac === `00:00:00:00:00:0${hostNumber}`);
+
+export function describeTarget(event) {
+  const place = `Switch ${event.switches}, port ${event.ingress_port}`;
+  if (event.target_scope === 'destination_mac') return `Rule MAC ${event.target_mac} · ${place}`;
+  if (event.target_scope === 'switch_capacity') return `Switch capacity · ${place}`;
+  if (event.target_scope === 'ingress_port') return place;
+  return event.target_ip;
+}

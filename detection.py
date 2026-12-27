@@ -31,6 +31,7 @@ class Flow:
     is_history: bool = False  # The rate is the average of a long time, see _measure
     is_part: bool = False  # Of a flood that consists of several flows. It may be too slow to be blocked itself.
     members: list = None  # The flows that this one stands for, if they are added up
+    measured_seconds: float = 0  # Only between two readings of an uninterrupted rule.
 
     @property
     def opposite(self):
@@ -172,7 +173,11 @@ class Detection(DescribedPorts, UnknownPorts):
                 continue
             # Create flow ID (From A to B on this switch)
             name = f"{dpid}:{src_mac}-{dst_mac}:{src_ip}-{dst_ip}/{protocol}@{port}"
-            flows.append(Flow(key, name, delta[0] / delta[2], delta[1] / delta[0], port, is_history=is_history(stat)))
+            before = previous.get((key, port))
+            continuous = (before and old_connection is datapath and before[1] > 0 and before[1] <= stat.packet_count
+                          and before[0] <= stat.byte_count and before[2] < current[key, port][2])
+            flows.append(Flow(key, name, delta[0] / delta[2], delta[1] / delta[0], port, is_history=is_history(stat),
+                              measured_seconds=delta[2] if continuous else 0))
             self._goes_on(dpid, port, key, received, is_first)
 
         # Only flows that still exist are kept, so forged addresses cannot fill the memory

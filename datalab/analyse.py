@@ -7,6 +7,7 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 import json
 from pathlib import Path
+import re
 import sys
 
 import numpy as np
@@ -274,25 +275,75 @@ def service(sessions):
     return pd.DataFrame(rows)
 
 
+def _matches_participant(report, row, begin):
+    """Compare evidence for one participant. Neither a free-text reason nor a missing IP is a wildcard."""
+    def card(host):
+        return "00:00:00:00:00:fa" if host[0] == "u" else f"00:00:00:00:00:{int(host[1:]):02x}"
+
+    if not row.start <= report.at - begin <= row.end + 3:
+        return False
+    # decisions.csv serialises a list of decimal switch IDs. Require the actual
+    # ingress switch, even when a flow has been observed at several switches.
+    if not re.fullmatch(r"\['\d+'(?:, '\d+')*\]", str(report.switches)):
+        return False
+    switches = re.findall(r"\d+", report.switches)
+    if str(int(row.switch)) not in switches:
+        return False
+    port = getattr(report, "ingress_port", None)
+    if pd.notna(port) and port != row.port:
+        return False
+    # A router's MAC alone cannot identify a client behind it. If both
+    # identifiers are present, they must describe the same participant.
+    has_ip, has_mac = pd.notna(report.src_ip), pd.notna(report.src_mac)
+    if has_ip and report.src_ip not in str(row.sources).split():
+        return False
+    if has_mac and report.src_mac != card(row.host):
+        return False
+    scope = getattr(report, "target_scope", None)
+    if scope == "destination_mac":
+        return (report.kind == "port" and len(switches) == 1 and port == row.port
+                and pd.isna(report.dst_ip) and not row.target_host.startswith("u")
+                and getattr(report, "dst_mac", None) == card(row.target_host))
+    if pd.notna(scope) or pd.isna(report.dst_ip) or report.dst_ip != row.target:
+        return False
+    return has_ip or (has_mac and not row.host.startswith("u")) or (report.kind == "port" and port == row.port)
+
+
 def found_by_the_rules(sessions):
-    """Which attacks the present rules and the present model have reported in monitor mode. Only to know where a model could help."""
+    """Match alerts, including deferred ones. A controller confirmation does not prove delivery to the panel or packet loss."""
     rows = []
     for name, about in sessions.items():
         begin, folder = about["clock_at_start"], about["folder"]
         attacks, decisions = pd.read_csv(folder / "labels.csv"), pd.read_csv(folder / "decisions.csv")
-        cards = {"00:00:00:00:00:fa" if host[0] == "u" else f"00:00:00:00:00:{int(host[1:]):02x}" for host in attacks.host}  # Behind the router, there is only its card
 
-        def is_about(report, part):
-            sources = {address for text in part.sources for address in str(text).split()}
-            places = [f"switch {int(row.switch)}, port {int(row.port)}" for row in part.itertuples()]
-            return (report.src_ip in sources or report.src_mac in cards or any(place in str(report.reason) for place in places)) and (pd.isna(report.dst_ip) or report.dst_ip in set(part.target))
-        real, used = decisions[~decisions.kind.isin(["reply", "echo"]) & (decisions["at"] > begin)], set()
+        # Capacity and identity warnings remain in the archive but cannot
+        # identify a flood, even when they occur at the same time and port.
+        real, used = decisions[decisions.kind.isin(["flood", "distributed", "port"]) & (decisions["at"] > begin)], set()
         for attack, part in attacks[attacks.sent > 0].groupby("attack"):
             start, end = part.start.min(), part.end.max()
             during = real[(real["at"] - begin >= start) & (real["at"] - begin <= end + 3)]
-            during = during[np.array([is_about(report, part) for report in during.itertuples()], dtype=bool)]
+            participants = list(part.itertuples())
+            during = during[np.array([any(_matches_participant(report, row, begin) for row in participants)
+                                      for report in during.itertuples()], dtype=bool)]
             used |= set(during.id)
+            quality = during.get("counter_quality")
+            without_skew = during[quality != "skew"] if quality is not None else None
+            # A deferred warning and a subsequent intervention can have different
+            # IDs. Keep both for the raw report count, but score the event once.
+            has_marker = "counter_deferred" in during
+            deferred = during.get("counter_deferred", pd.Series(False, index=during.index)).eq(True)
+            state = during.get("block", pd.Series("", index=during.index))
+            # Only a port's meter-based limit follows the switch barrier ack.
+            confirmed = state.isin(["installed", "dropping"]) | ((state == "limited") & (during.kind == "port"))
+            acknowledged = during[confirmed & ~deferred & (about.get("mitigation") != "monitor")]
             rows.append({"session": name, "attack": attack, "kind": part.kind.iloc[0], "packets_per_second": round(part.sent.sum() / (end - start)), "reports": during.id.nunique(),
+                         "deferred_reports": during[deferred].id.nunique() if has_marker else None,
+                         "event_with_intervention": int(not acknowledged.empty),
+                         "seconds_to_controller_confirmation": round(acknowledged["at"].min() - begin - start, 1) if len(acknowledged) else None,
+                         "skewed_updates": int((quality == "skew").sum()) if quality is not None else None,
+                         "unknown_quality_updates": int((quality == "unknown").sum()) if quality is not None else None,
+                         "reports_without_skew": without_skew.id.nunique() if quality is not None else None,
+                         "seconds_without_skew": round(without_skew["at"].min() - begin - start, 1) if quality is not None and len(without_skew) else None,
                          "seconds_until_the_first": round(during["at"].min() - begin - start, 1) if len(during) else None, "kinds_of_reports": " ".join(sorted(during.kind.unique()))})
         outside = real[~real.id.isin(used)]
         rows.append({"session": name, "attack": "not about an attack", "kind": "", "packets_per_second": None, "reports": outside.id.nunique(), "seconds_until_the_first": None,

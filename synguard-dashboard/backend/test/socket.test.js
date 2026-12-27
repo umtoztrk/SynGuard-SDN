@@ -94,6 +94,39 @@ test('an attack that uses the address of the lab server raises an alert like any
     assert.ok(shownIds(seen).includes(event.event_id));
 });
 
+test('a MAC selection and capacity warning retain their distinct scopes in live and archived reports', async () => {
+    const { socket, seen } = await connect(adminToken);
+    for (const scope of ['destination_mac', 'ingress_port', 'switch_capacity']) {
+        const update = next(socket, 'incidents-changed');
+        const mac = scope === 'destination_mac' ? '00:00:00:00:00:03' : null;
+        const event = await detect({ kind: scope === 'switch_capacity' ? 'overload' : 'port', src_ip: null,
+            src_mac: null, dst_ip: null, dst_mac: mac, ingress_port: 2, target_scope: scope, switches: ['3'] });
+        await update;
+        const archived = (await server.request('GET', '/api/incidents', { token: adminToken })).json;
+        for (const entries of [archived, seen.attacks.at(-1)]) {
+            const row = entries.find((r) => r.event_id === event.event_id);
+            assert.deepEqual([row.target_scope, row.ingress_port, row.target_mac, row.switches, row.target_ip],
+                [scope, 2, mac, '3', null]);
+        }
+    }
+    socket.close();
+});
+
+test('a card policy violation reaches both the terminal and the live alert', async () => {
+    const { socket, seen } = await connect(adminToken);
+    const update = next(socket, 'incidents-changed');
+    const event = await detect({ kind: 'forged', card_policy: true, reason: 'Card not allowed', src_ip: null, dst_ip: null });
+    await update;
+    const alert = seen.attacks.flat().find((a) => a.event_id === event.event_id);
+    assert.ok(alert);
+    assert.equal(alert.card_policy, true);
+    assert.equal(alert.kind, 'forged');
+    const line = seen['terminal-events'].flat().find((e) => e.text.includes(event.reason));
+    assert.ok(line);
+    assert.match(line.text, /CARD POLICY/);
+    assert.doesNotMatch(line.text, /FORGED/);
+});
+
 test('the answers of a victim are stored, but never shown as an attack', async () => {
     const { seen } = await connect(adminToken);
     const reply = await detect({ kind: 'reply', src_ip: '10.0.0.2', dst_ip: '10.0.0.4' });
@@ -110,6 +143,33 @@ test('a page that is opened during an attack shows it at once', async () => {
     await sleep(100);
     assert.ok(seen.attacks[0].some((a) => a.event_id === event.event_id));
     assert.equal(seen['system-status'][0].state, 'live');
+});
+
+test('archive, live alarms and terminal ignore a retracted revision', async () => {
+    const { socket, seen } = await connect(adminToken);
+    const first = attack({ revision: 1, block: 'installed', reason: 'Outdated diagnosis' });
+    const correction = { ...first, revision: 2, kind: 'reply', block: 'expired', reason: 'Only a reply' };
+    const send = async (events) => {
+        const changed = next(socket, 'incidents-changed');
+        assert.equal((await server.report({ events })).status, 200);
+        await changed;
+    };
+    await send([first]);
+    await send([correction]);
+    // A correction stored before the live state existed (for example, before a restart).
+    const archived = attack({ revision: 1, block: 'installed', reason: 'Superseded before restart' });
+    await server.sql(`INSERT INTO incidents (event_id, attack_type, revision, block)
+                      VALUES ('${archived.event_id}', 'Reply to a Flood', 2, 'expired')`);
+    const other = attack({ reason: 'Unrelated current alert' });
+    await send([first, archived, other]);
+    assert.ok(!shownIds(seen).includes(first.event_id));
+    assert.ok(!shownIds(seen).includes(archived.event_id));
+    assert.ok(shownIds(seen).includes(other.event_id));
+    assert.ok(!seen['terminal-events'].flat().some((l) => l.text.includes(archived.reason)));
+    assert.equal(seen['terminal-events'].flat().filter((l) => l.text.includes(first.reason)).length, 1);
+    const rows = (await server.request('GET', '/api/incidents', { token: adminToken })).json;
+    assert.equal(rows.find((r) => r.event_id === first.event_id).block, 'expired');
+    socket.close();
 });
 
 test('news about a block reach the page', async () => {

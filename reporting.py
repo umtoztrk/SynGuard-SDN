@@ -31,6 +31,11 @@ class Event:
     # Per switch: pending, installed, dropping, expired, failed, missing, monitor, limited or none
     states: dict = field(default_factory=dict)
     dropped: dict = field(default_factory=dict)  # Per switch and rule: packets and bytes
+    card_policy: bool = False  # The "forged" family covers both card policy and IP address alerts.
+    target_scope: str = None  # The actual extent of a decision, not an inferred victim.
+    ingress_port: int = None
+    dst_mac: str = None
+    counter_deferred: bool = False
 
     def as_report(self):
         states, dropped = dict(self.states), list(self.dropped.values())
@@ -40,6 +45,10 @@ class Event:
                       if s in states.values()), "none")
         return {
             "kind": self.kind, "reason": self.reason,
+            **({"card_policy": True} if self.card_policy else {}),
+            **({"counter_deferred": True} if self.counter_deferred else {}),
+            **({"target_scope": self.target_scope, "ingress_port": self.ingress_port} if self.target_scope else {}),
+            **({"dst_mac": self.dst_mac} if self.dst_mac else {}),
             "src_mac": self.src_mac, "src_ip": self.src_ip, "dst_ip": self.dst_ip, "packets_per_second": self.rate,
             "probability": self.probability, "decision_ms": self.decision_ms, "block": block,
             "dropped_packets": sum(packets for packets, _ in dropped) if dropped else None,

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Clock } from 'lucide-react';
 import { apiFetch } from '../../api';
-import { addPage, describeBlock, describeDropped } from '../../live';
+import { addPage, describeBlock, describeDropped, describeTarget } from '../../live';
 
 const COLUMNS = ['Time', 'Sender', 'Target', 'Type', 'Block', 'Severity', 'Packets/s', 'Decided by', 'Decision time'];
 
@@ -63,7 +63,7 @@ export default function IncidentTable({ changes }) {
                 {incident.source_ip ?? 'Unknown'}
                 {incident.source_mac && <span className="block text-xs text-zinc-500">{incident.source_mac}</span>}
               </td>
-              <td className="px-4 py-3 font-mono text-zinc-300">{incident.target_ip ?? '–'}</td>
+              <td className="px-4 py-3 font-mono text-zinc-300">{describeTarget(incident) ?? '–'}</td>
               <td className="px-4 py-3 text-red-400">{incident.attack_type}</td>
               <td className={`px-4 py-3 text-xs ${describeBlock(incident.block).good ? 'text-neonGreen' : 'text-amber-400'}`}>
                 {describeBlock(incident.block).text}

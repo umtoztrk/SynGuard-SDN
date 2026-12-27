@@ -53,6 +53,16 @@ const MEASUREMENT = {
     packets_per_second: isNumber(1e12),
     probability: optional(isNumber(1)),
 };
+const isMac = (value) => typeof value === 'string' && /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(value);
+function validTarget(e) {
+    if (e.target_scope == null) return e.ingress_port == null && e.dst_mac == null;
+    if (!Number.isInteger(e.ingress_port) || e.ingress_port < 1 || e.ingress_port > 0xffffffff
+        || e.switches.length !== 1 || e.dst_ip) return false;
+    if (e.target_scope === 'destination_mac') return e.kind === 'port' && isMac(e.dst_mac);
+    if (e.dst_mac != null) return false;
+    if (e.target_scope === 'switch_capacity') return e.kind === 'overload';
+    return e.target_scope === 'ingress_port' && ['port', 'overload'].includes(e.kind);
+}
 const EVENT = {
     event_id: (value) => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value),
     kind: isOneOf('flood', 'distributed', 'forged', 'port', 'new_hosts', 'overload', 'reply', 'echo'),
@@ -60,7 +70,7 @@ const EVENT = {
     reason: isPlainText(200),
     age: isNumber(1e9),
     seen_ago: isNumber(1e9),
-    src_mac: optional((value) => typeof value === 'string' && /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(value)),
+    src_mac: optional(isMac),
     src_ip: optional(isIp),
     dst_ip: optional(isIp),
     packets_per_second: optional(isNumber(1e12)),
@@ -110,7 +120,14 @@ function checkReport({ measurements, events, controller }) {
     if (!isList(100, isObject)(events)) return 'events must be a list of at most 100 objects.';
     return problemIn('controller', CONTROLLER, controller)
         || measurements.reduce((problem, m) => problem || problemIn('measurement', MEASUREMENT, m), null)
-        || events.reduce((problem, e) => problem || problemIn('event', EVENT, e), null);
+        || events.reduce((problem, e) => problem || problemIn('event', EVENT, e), null)
+        || (events.some((e) => !validTarget(e)) ? 'Invalid decision target.' : null)
+        || (events.some((e) => e.counter_deferred !== undefined && (e.counter_deferred !== true
+            || e.kind !== 'flood' || e.block !== 'none' || typeof e.probability !== 'number'))
+            ? 'event.counter_deferred is not valid.' : null)
+        || (events.some((e) => e.card_policy !== undefined
+            && (e.card_policy !== true || e.kind !== 'forged' || !e.src_mac || e.src_ip || e.dst_ip))
+            ? 'event.card_policy is not valid.' : null);
 }
 
 module.exports = { checkNewPassword, checkNewUser, checkCredentials, checkReport, cleanController, isText };

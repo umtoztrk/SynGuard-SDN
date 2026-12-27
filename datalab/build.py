@@ -33,7 +33,7 @@ from telemetry import frames, openflow, schema
 from telemetry.counters import FLAGS, SYN, Counter, Sample, counts
 from telemetry.worker import Calculator
 
-TABLE_VERSION = "1.2.0"                # Of the files and their columns. The features have a version of their own
+TABLE_VERSION = "1.4.0"                # Of the files and their columns. The features have a version of their own
 OUTSIDE = "10.0.0.250"                 # See session.py
 EMPTY = "empty"                        # A switch without any rule has answered as well
 NAMES = pa.dictionary(pa.int32(), pa.string())
@@ -155,6 +155,15 @@ def differences(windows, live):
 def read_csv(path):
     with open(path, encoding="utf-8", newline="") as file:
         return list(csv.DictReader(file))
+
+
+def write_decisions(path, decisions, windows, ports):
+    from telemetry.counter_consistency import flag_decisions
+    flag_decisions(decisions, windows, ports)
+    write_csv(path, decisions, ["at", "id", "kind", "reason", "src_mac", "src_ip", "dst_ip",
+                                "packets_per_second", "probability", "block", "switches",
+                                "target_scope", "ingress_port", "dst_mac", "counter_quality", "card_policy",
+                                "counter_deferred"])
 
 
 def write_csv(path, rows, names):
@@ -325,7 +334,7 @@ def build(folder):
               "planned_rate", "peak_rate", "start", "end", "sent", "sent_rate", "seen", "extra", "usual_rate", "unseen_seconds", "counted", "in_windows", "windows", "is_alone"])
     write_csv(folder / "clients.csv", clients, ["job", "host", "profile", "server", "second", "asked", "answered", "bytes", "median_ms", "p95_ms", "expected"])
     write(pyarrow.csv.read_csv(folder / "links.csv"), folder / "links.parquet")
-    write_csv(folder / "decisions.csv", decisions, ["at", "id", "kind", "reason", "src_mac", "src_ip", "dst_ip", "packets_per_second", "probability", "block", "switches"])
+    write_decisions(folder / "decisions.csv", decisions, windows, ports)
     worker = json.loads((folder / "worker.json").read_text(encoding="utf-8"))
     log = (folder / "controller.log").read_text(encoding="utf-8", errors="replace")
 

@@ -58,10 +58,53 @@ test('the health of the controller shows what is wrong, and never old values', (
   }
 });
 
+test('a deferred model alarm shows the probability and the delayed action', () => {
+  const deferred = { ...attack, event_id: 'deferred', counter_deferred: true, reason: 'Counter mismatch', block: 'none' };
+  const page = gauge({ attacks: [deferred] });
+  assert.match(page, /97% Model probability.*MODEL ALERT.*Block Deferred for this sample.*Counter mismatch/);
+  assert.doesNotMatch(page, /RULE|No model decision|ATTACK BLOCKED/);
+  assert.match(gauge({ attacks: [attack, deferred] }), /ATTACK DETECTED.*1 more at the same time.*Deferred for this sample/);
+});
+
 test('a decision of a fixed limit does not show the probability of the model', () => {
   const page = gauge({ attacks: [{ ...attack, probability: 0.056, reason: 'Above the fixed limit of 50000 packets/s' }] });
   assert.match(page, /RULE No model decision/);
   assert.doesNotMatch(page, /6%/);
+});
+
+test('the selected destination and port do not imply an IP or a known sender', () => {
+  const selected = { ...attack, kind: 'port', target_scope: 'destination_mac', target_mac: '00:00:00:00:00:03',
+    switches: '3', ingress_port: 2, attacker_ip: null, attacker_mac: null, target_ip: null };
+  assert.match(gauge({ attacks: [selected] }), /Sender Unknown.*Rule MAC 00:00:00:00:00:03 · Switch 3, port 2/);
+  assert.match(gauge({ attacks: [{ ...selected, kind: 'overload', target_scope: 'switch_capacity', target_mac: null }] }),
+    /Switch capacity · Switch 3, port 2/);
+});
+
+test('a card policy alert does not identify the owner as an attacker', () => {
+  const card = { ...attack, kind: 'forged', card_policy: true, reason: 'Policy rule', attacker_ip: null, target_ip: null, probability: null };
+  const shown = gauge({ attacks: [card] });
+  assert.match(shown, /CARD POLICY VIOLATION.*Sender Unknown.*00:06/);
+  assert.doesNotMatch(shown, /ATTACK DETECTED|Forged IP/);
+  const map = renderToStaticMarkup(createElement(Map, { attacks: [card], trafficData: [] }));
+  assert.doesNotMatch(map, /text-red-400 font-bold">10\.0\.0\.6/);
+});
+
+test('a card policy block alone never becomes an attack after the alert fades', () => {
+  const status = { ...live, active_blocks: 1, active_card_blocks: 1 };
+  assert.match(gauge({ status }), /CARD POLICY ENFORCED/);
+  assert.doesNotMatch(gauge({ status }), /ATTACK BLOCKED/);
+  assert.match(gauge({ status: { ...status, active_blocks: 2 } }), /ATTACK BLOCKED/);
+  assert.doesNotMatch(gauge({ status, connected: false }), /CARD POLICY ENFORCED/);
+});
+
+test('a card policy alert and a simultaneous attack are both visible in either order', () => {
+  const card = { ...attack, event_id: 'card', kind: 'forged', card_policy: true, reason: 'Policy rule', attacker_ip: null, target_ip: null };
+  for (const attacks of [[card, attack], [attack, card]]) {
+    const page = gauge({ attacks });
+    assert.match(page, /ATTACK DETECTED/);
+    assert.match(page, /Card policy violation/);
+    assert.match(page, /10\.0\.0\.1/);
+  }
 });
 
 test('all attacks are listed, and the map marks the network cards that send them', () => {
