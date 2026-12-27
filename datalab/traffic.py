@@ -9,6 +9,7 @@ begin, end: seconds of time.monotonic(), which is the same clock in the whole la
 it has made in it, and how many of them were answered in time. A request belongs to the second in which it was made."""
 import asyncio
 from collections import defaultdict, deque
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,11 @@ import struct
 import sys
 import threading
 import time
+
+if __package__:
+    from .client_observation import CROWD_RNG, Observations, ReplyWindow
+else:  # Launched directly on a lab host
+    from client_observation import CROWD_RNG, Observations, ReplyWindow
 
 WEB, DNS, CACHE, VOICE, STREAM = 80, 53, 6379, 5004, 5005
 CHUNK = bytes(65536)
@@ -147,12 +153,13 @@ class Client:
         self.start = begin + job["start"]
         self.end = min(end, self.start + job["seconds"]) if job["seconds"] else end
         self.log, self.rng = Log(begin), random.Random(job["seed"])
+        self.observations = None
 
     def goes_on(self):
         return time.monotonic() < self.end
 
-    def pause(self, mean):
-        return asyncio.sleep(min(self.rng.expovariate(1 / mean), 5 * mean, max(0, self.end - time.monotonic())))
+    def pause(self, mean, rng=None):
+        return asyncio.sleep(min((rng or self.rng).expovariate(1 / mean), 5 * mean, max(0, self.end - time.monotonic())))
 
     async def request(self, size, connection=None, method=b"GET", progress=None):
         """One request of a browser. Returns the connection, so that it can be used again."""
@@ -180,15 +187,31 @@ class Client:
             writer.transport.abort()
             raise
 
-    async def fetch(self, size, connection=None, patience=PATIENCE):
+    async def fetch(self, size, connection=None, patience=PATIENCE, *, identity=None):
+        received = 0
+
+        def progress(count):
+            nonlocal received
+            received += count
+
         begin = time.monotonic()
+        status = "cutoff"
         try:
-            connection = await asyncio.wait_for(self.request(size, connection), patience)
-            self.log.add(begin, time.monotonic() - begin, size)
-            return connection
-        except (OSError, TimeoutError, asyncio.IncompleteReadError):
-            self.log.add(begin)
-            return None
+            work = self.request(size, connection, progress=progress if identity else None)
+            connection = await asyncio.wait_for(work, patience)
+            status = "ok"
+        except TimeoutError:
+            status = "timeout"
+        except (OSError, asyncio.IncompleteReadError):
+            status = "error"
+        finally:
+            observed = time.monotonic()
+            answered = status == "ok"
+            if status != "cutoff":
+                self.log.add(begin, observed - begin if answered else None, size if answered else 0)
+            if identity and self.observations:
+                self.observations.record(*identity, begin, begin + patience, observed, status, size, received, answered)
+        return connection if answered else None
 
     async def web(self):
         """Pages with several objects, over at most six connections at once, and time to read."""
@@ -212,14 +235,18 @@ class Client:
             await self.pause(s["think"])
 
     async def crowd(self):
-        async def user():
-            await self.pause(self.settings["think"])
+        async def user(number):
+            rng = random.Random(f"{self.job['seed']}/{CROWD_RNG}/{number}")
+            request = 0
+            await self.pause(self.settings["think"], rng)
             while self.goes_on():
-                known = await self.fetch(round(self.rng.lognormvariate(0, 0.8) * self.settings["size"]) + 100)
+                request += 1
+                size = round(rng.lognormvariate(0, 0.8) * self.settings["size"]) + 100
+                known = await self.fetch(size, identity=(number, request))
                 if known:
                     known[1].close()
-                await self.pause(self.settings["think"])
-        await asyncio.gather(*(user() for _ in range(self.settings["users"])))
+                await self.pause(self.settings["think"], rng)
+        await asyncio.gather(*(user(n + 1) for n in range(self.settings["users"])))
 
     async def segments(self):
         """A film in pieces of some seconds: honest pulses."""
@@ -311,32 +338,35 @@ class Client:
 
     async def voice(self):
         """Calls with 50 packets per second in both directions."""
-        waiting, loop, log = {}, asyncio.get_running_loop(), self.log
+        loop = asyncio.get_running_loop()
+        replies = ReplyWindow(self.log, self.observations, 1, self.settings["size"])
 
         class Link(asyncio.DatagramProtocol):
             def datagram_received(self, data, sender):
-                sent = waiting.pop(data[:8], None)
-                if sent:
-                    log.add(sent, time.monotonic() - sent, len(data))
+                replies.reply(data[:8], time.monotonic(), len(data))
 
             def error_received(self, error):
                 pass
-        links = [(await loop.create_datagram_endpoint(Link, remote_addr=(self.server, VOICE)))[0] for _ in range(self.settings["calls"])]
-        number, due = 0, time.monotonic()
-        while self.goes_on():
-            now = time.monotonic()
+        links = []
+        try:
+            for _ in range(self.settings["calls"]):
+                links.append((await loop.create_datagram_endpoint(Link, remote_addr=(self.server, VOICE)))[0])
+            number, due = 0, time.monotonic()
+            while self.goes_on():
+                now = time.monotonic()
+                for call, link in enumerate(links, 1):
+                    number += 1
+                    name = struct.pack("!Q", number)
+                    replies.sent(name, call, number, now)
+                    link.sendto(name + bytes(self.settings["size"] - 8))
+                replies.sweep(now)
+                due += 0.02
+                await asyncio.sleep(max(0, due - time.monotonic()))
+            await replies.drain()
+        finally:
             for link in links:
-                number += 1
-                name = struct.pack("!Q", number)
-                waiting[name] = now
-                link.sendto(name + bytes(self.settings["size"] - 8))
-            while waiting and now - next(iter(waiting.values())) > 1:  # Too late for a conversation
-                self.log.add(waiting.pop(next(iter(waiting))))
-            due += 0.02
-            await asyncio.sleep(max(0, due - time.monotonic()))
-        await asyncio.sleep(1)
-        for sent in waiting.values():
-            self.log.add(sent)
+                link.close()
+            replies.close()
 
     def _one_way(self):
         link = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -372,7 +402,8 @@ class Client:
             await self.pause(1 / self.settings["rate"])
 
     async def ping(self):
-        link, waiting, me = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP), {}, os.getpid() & 0xFFFF
+        link, me = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP), os.getpid() & 0xFFFF
+        replies = ReplyWindow(self.log, self.observations, 2, self.settings["size"])
         link.setblocking(False)
 
         def read():
@@ -381,28 +412,34 @@ class Client:
                     data = link.recv(2048)
                 except OSError:
                     return
+                if len(data) < 28:
+                    continue
                 kind, _, _, name, number = struct.unpack_from("!BBHHH", data, 20)
-                sent = waiting.pop(number, None) if kind == 0 and name == me else None
-                if sent:
-                    self.log.add(sent, time.monotonic() - sent, len(data))
-        asyncio.get_running_loop().add_reader(link, read)
-        number = 0
-        while self.goes_on():
-            number = (number + 1) & 0xFFFF
-            head = struct.pack("!BBHHH", 8, 0, 0, me, number) + bytes(self.settings["size"])
-            total = sum(struct.unpack(f"!{len(head) // 2}H", head))
-            total = (total >> 16) + (total & 0xFFFF)
-            waiting[number] = now = time.monotonic()
-            try:
-                link.sendto(head[:2] + struct.pack("!H", ~(total + (total >> 16)) & 0xFFFF) + head[4:], (self.server, 0))
-            except OSError:
-                pass
-            for old in [old for old, sent in waiting.items() if now - sent > 2]:
-                self.log.add(waiting.pop(old))
-            await asyncio.sleep(self.settings["every"])
-        await asyncio.sleep(1)
-        for sent in waiting.values():
-            self.log.add(sent)
+                if kind == 0 and name == me:
+                    replies.reply(number, time.monotonic(), len(data), headers=28)
+        loop = asyncio.get_running_loop()
+        loop.add_reader(link, read)
+        request = 0
+        try:
+            while self.goes_on():
+                request += 1
+                number = request & 0xFFFF
+                head = struct.pack("!BBHHH", 8, 0, 0, me, number) + bytes(self.settings["size"])
+                total = sum(struct.unpack(f"!{len(head) // 2}H", head))
+                total = (total >> 16) + (total & 0xFFFF)
+                now = time.monotonic()
+                replies.sent(number, 1, request, now)
+                try:
+                    link.sendto(head[:2] + struct.pack("!H", ~(total + (total >> 16)) & 0xFFFF) + head[4:], (self.server, 0))
+                except OSError:
+                    replies.send_error(number, time.monotonic())
+                replies.sweep(now)
+                await asyncio.sleep(self.settings["every"])
+            await replies.drain()
+        finally:
+            loop.remove_reader(link)
+            link.close()
+            replies.close()
 
     def cache(self):
         """Many small questions over a few connections that stay open. Threads, because asyncio is too slow for this."""
@@ -452,13 +489,18 @@ class Client:
         def stop(*_):
             raise SystemExit
         signal.signal(signal.SIGTERM, stop)
-        try:
-            time.sleep(max(0, self.start - time.monotonic()))
-            work = getattr(self, self.job["profile"])()
-            if work is not None:
-                asyncio.run(work)
-        finally:
-            self.log.write(path)
+        with ExitStack() as stack:
+            if self.job["profile"] in ("crowd", "voice", "ping"):
+                output = path.with_name(f"observation-{self.job['id']}.csv")
+                file = stack.enter_context(output.open("x", encoding="ascii", newline=""))
+                self.observations = Observations(file, self.log.begin, self.job)
+            try:
+                time.sleep(max(0, self.start - time.monotonic()))
+                work = getattr(self, self.job["profile"])()
+                if work is not None:
+                    asyncio.run(work)
+            finally:
+                self.log.write(path)
 
 
 def main():

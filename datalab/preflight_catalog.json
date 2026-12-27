@@ -1,0 +1,1600 @@
+{
+  "version": "PF1",
+  "mitigation": "monitor",
+  "table_version": "1.4.0",
+  "feature_version": "1.2.1",
+  "seconds": 600,
+  "sessions": [
+    {
+      "id": "pf1-tree-calm-1",
+      "network": "tree",
+      "mix": "calm",
+      "family": "pf1-tree-calm",
+      "repeat": 1,
+      "seconds": 600,
+      "split": "preflight",
+      "seed": 29001,
+      "plan_sha256": "f8213a5930d41dce0cabee251a67990991a35a49df4352ad03c4a622c0f682d1",
+      "job_ids": [
+        "c1",
+        "c2",
+        "c3",
+        "c4",
+        "c5",
+        "c6",
+        "c7",
+        "c8",
+        "c9",
+        "c10",
+        "c11",
+        "c12",
+        "c13",
+        "c14",
+        "c15",
+        "c16",
+        "c17",
+        "c18",
+        "c19"
+      ],
+      "status": "ordinary_plan"
+    },
+    {
+      "id": "pf1-chain-mixed",
+      "network": "chain",
+      "mix": "mixed",
+      "family": "pf1-chain-mixed",
+      "repeat": null,
+      "seconds": 600,
+      "split": "preflight",
+      "seed": 29002,
+      "plan_sha256": "88400c92633d9e245ff40731f22a050bbb9c7a3fe8fa414203ec158d6d997e9a",
+      "job_ids": [
+        "c1",
+        "c2",
+        "c3",
+        "c4",
+        "c5",
+        "c6",
+        "c7",
+        "c8",
+        "c9",
+        "c10",
+        "c11",
+        "c12",
+        "c13",
+        "c14",
+        "c15",
+        "c16",
+        "c17",
+        "c18",
+        "c19",
+        "c20",
+        "c21"
+      ],
+      "status": "evidence_only"
+    },
+    {
+      "id": "pf1-single-calm-1",
+      "network": "single",
+      "mix": "calm",
+      "family": "pf1-single-calm",
+      "repeat": 1,
+      "seconds": 600,
+      "split": "preflight",
+      "seed": 29003,
+      "plan_sha256": "0cb3120e134eb8b41336eea070caad9ff3d7a7b8adab8807325d7d38f5a8b3cd",
+      "job_ids": [
+        "c1",
+        "c2",
+        "c3",
+        "c4",
+        "c5",
+        "c6",
+        "c7",
+        "c8",
+        "c9",
+        "c10",
+        "c11",
+        "c12",
+        "c13",
+        "c14",
+        "c15",
+        "c16",
+        "c17",
+        "c18",
+        "c19"
+      ],
+      "status": "ordinary_plan"
+    },
+    {
+      "id": "pf1-routed-calm-1",
+      "network": "routed",
+      "mix": "calm",
+      "family": "pf1-routed-calm",
+      "repeat": 1,
+      "seconds": 600,
+      "split": "preflight",
+      "seed": 29004,
+      "plan_sha256": "1cd5a7efebaaed5ca4487cd15aae33c982e92fd61e1f4f7aca06323155376127",
+      "job_ids": [
+        "c1",
+        "c2",
+        "c3",
+        "c4",
+        "c5",
+        "c6",
+        "c7",
+        "c8",
+        "c9",
+        "c10",
+        "c11",
+        "c12",
+        "c13",
+        "c14",
+        "c15",
+        "c16",
+        "c17",
+        "c18",
+        "c19",
+        "c20",
+        "c21",
+        "c22",
+        "c23",
+        "c24"
+      ],
+      "status": "ordinary_plan"
+    },
+    {
+      "id": "pf1-chain-calm-1",
+      "network": "chain",
+      "mix": "calm",
+      "family": "pf1-chain-calm",
+      "repeat": 1,
+      "seconds": 600,
+      "split": "preflight",
+      "seed": 29002,
+      "plan_sha256": "3806d750102c2ce0631e4d8285aa50b6bd1b65094f0621088733a20dfb3e734b",
+      "job_ids": [
+        "c1",
+        "c2",
+        "c3",
+        "c4",
+        "c5",
+        "c6",
+        "c7",
+        "c8",
+        "c9",
+        "c10",
+        "c11",
+        "c12",
+        "c13",
+        "c14",
+        "c15",
+        "c16",
+        "c17",
+        "c18",
+        "c19",
+        "c20",
+        "c21"
+      ],
+      "status": "ordinary_plan"
+    },
+    {
+      "id": "pf1-routed-mixed",
+      "network": "routed",
+      "mix": "mixed",
+      "family": "pf1-routed-mixed",
+      "repeat": null,
+      "seconds": 600,
+      "split": "preflight",
+      "seed": 29004,
+      "plan_sha256": "9854c65f46a211af96ce1e449c45e550730936f0fa0da3c88702959a149c27c4",
+      "job_ids": [
+        "c1",
+        "c2",
+        "c3",
+        "c4",
+        "c5",
+        "c6",
+        "c7",
+        "c8",
+        "c9",
+        "c10",
+        "c11",
+        "c12",
+        "c13",
+        "c14",
+        "c15",
+        "c16",
+        "c17",
+        "c18",
+        "c19",
+        "c20",
+        "c21",
+        "c22",
+        "c23",
+        "c24"
+      ],
+      "status": "evidence_only"
+    },
+    {
+      "id": "pf1-tree-mixed",
+      "network": "tree",
+      "mix": "mixed",
+      "family": "pf1-tree-mixed",
+      "repeat": null,
+      "seconds": 600,
+      "split": "preflight",
+      "seed": 29001,
+      "plan_sha256": "169a64e4e2acf4283366fa7c4e2f01cfb2bf8af447397a1365dcdc1e5cd92ef3",
+      "job_ids": [
+        "c1",
+        "c2",
+        "c3",
+        "c4",
+        "c5",
+        "c6",
+        "c7",
+        "c8",
+        "c9",
+        "c10",
+        "c11",
+        "c12",
+        "c13",
+        "c14",
+        "c15",
+        "c16",
+        "c17",
+        "c18",
+        "c19"
+      ],
+      "status": "evidence_only"
+    },
+    {
+      "id": "pf1-single-calm-2",
+      "network": "single",
+      "mix": "calm",
+      "family": "pf1-single-calm",
+      "repeat": 2,
+      "seconds": 600,
+      "split": "preflight",
+      "seed": 29003,
+      "plan_sha256": "0cb3120e134eb8b41336eea070caad9ff3d7a7b8adab8807325d7d38f5a8b3cd",
+      "job_ids": [
+        "c1",
+        "c2",
+        "c3",
+        "c4",
+        "c5",
+        "c6",
+        "c7",
+        "c8",
+        "c9",
+        "c10",
+        "c11",
+        "c12",
+        "c13",
+        "c14",
+        "c15",
+        "c16",
+        "c17",
+        "c18",
+        "c19"
+      ],
+      "status": "ordinary_plan"
+    },
+    {
+      "id": "pf1-routed-calm-2",
+      "network": "routed",
+      "mix": "calm",
+      "family": "pf1-routed-calm",
+      "repeat": 2,
+      "seconds": 600,
+      "split": "preflight",
+      "seed": 29004,
+      "plan_sha256": "1cd5a7efebaaed5ca4487cd15aae33c982e92fd61e1f4f7aca06323155376127",
+      "job_ids": [
+        "c1",
+        "c2",
+        "c3",
+        "c4",
+        "c5",
+        "c6",
+        "c7",
+        "c8",
+        "c9",
+        "c10",
+        "c11",
+        "c12",
+        "c13",
+        "c14",
+        "c15",
+        "c16",
+        "c17",
+        "c18",
+        "c19",
+        "c20",
+        "c21",
+        "c22",
+        "c23",
+        "c24"
+      ],
+      "status": "ordinary_plan"
+    },
+    {
+      "id": "pf1-single-mixed",
+      "network": "single",
+      "mix": "mixed",
+      "family": "pf1-single-mixed",
+      "repeat": null,
+      "seconds": 600,
+      "split": "preflight",
+      "seed": 29003,
+      "plan_sha256": "4c1c353f294e15a6d7392781bb4819ffc15a218bde40adfdc92e1c70d7192e95",
+      "job_ids": [
+        "c1",
+        "c2",
+        "c3",
+        "c4",
+        "c5",
+        "c6",
+        "c7",
+        "c8",
+        "c9",
+        "c10",
+        "c11",
+        "c12",
+        "c13",
+        "c14",
+        "c15",
+        "c16",
+        "c17",
+        "c18",
+        "c19"
+      ],
+      "status": "evidence_only"
+    },
+    {
+      "id": "pf1-chain-calm-2",
+      "network": "chain",
+      "mix": "calm",
+      "family": "pf1-chain-calm",
+      "repeat": 2,
+      "seconds": 600,
+      "split": "preflight",
+      "seed": 29002,
+      "plan_sha256": "3806d750102c2ce0631e4d8285aa50b6bd1b65094f0621088733a20dfb3e734b",
+      "job_ids": [
+        "c1",
+        "c2",
+        "c3",
+        "c4",
+        "c5",
+        "c6",
+        "c7",
+        "c8",
+        "c9",
+        "c10",
+        "c11",
+        "c12",
+        "c13",
+        "c14",
+        "c15",
+        "c16",
+        "c17",
+        "c18",
+        "c19",
+        "c20",
+        "c21"
+      ],
+      "status": "ordinary_plan"
+    },
+    {
+      "id": "pf1-tree-calm-2",
+      "network": "tree",
+      "mix": "calm",
+      "family": "pf1-tree-calm",
+      "repeat": 2,
+      "seconds": 600,
+      "split": "preflight",
+      "seed": 29001,
+      "plan_sha256": "f8213a5930d41dce0cabee251a67990991a35a49df4352ad03c4a622c0f682d1",
+      "job_ids": [
+        "c1",
+        "c2",
+        "c3",
+        "c4",
+        "c5",
+        "c6",
+        "c7",
+        "c8",
+        "c9",
+        "c10",
+        "c11",
+        "c12",
+        "c13",
+        "c14",
+        "c15",
+        "c16",
+        "c17",
+        "c18",
+        "c19"
+      ],
+      "status": "ordinary_plan"
+    }
+  ],
+  "ordinary_plans": {
+    "tree": {
+      "plan_version": 1,
+      "scenario": "tree/calm",
+      "seed": 29001,
+      "network": "tree",
+      "mix": "calm",
+      "seconds": 600,
+      "conditions": {
+        "bandwidth": 100,
+        "delay": 1,
+        "loss": 0
+      },
+      "has_nat": false,
+      "servers": [
+        "h2",
+        "h3"
+      ],
+      "clients": [
+        "h1",
+        "h4",
+        "h5",
+        "h6",
+        "h7",
+        "h8"
+      ],
+      "jobs": [
+        {
+          "host": "h1",
+          "profile": "web",
+          "server": "h2",
+          "start": 5.1,
+          "seconds": null,
+          "settings": {
+            "think": 3.47,
+            "objects": 8,
+            "size": 3210,
+            "keep_alive": false
+          },
+          "id": "c1"
+        },
+        {
+          "host": "h4",
+          "profile": "download",
+          "server": "h3",
+          "start": 7.2,
+          "seconds": null,
+          "settings": {
+            "size": 23198558,
+            "pause": 2.2
+          },
+          "id": "c2"
+        },
+        {
+          "host": "h5",
+          "profile": "upload",
+          "server": "h2",
+          "start": 1.5,
+          "seconds": null,
+          "settings": {
+            "size": 16517320,
+            "pause": 8.4
+          },
+          "id": "c3"
+        },
+        {
+          "host": "h6",
+          "profile": "dns",
+          "server": "h3",
+          "start": 4.4,
+          "seconds": null,
+          "settings": {
+            "rate": 5.2,
+            "size": 35
+          },
+          "id": "c4"
+        },
+        {
+          "host": "h7",
+          "profile": "resolver",
+          "server": "h2",
+          "start": 341.8,
+          "seconds": null,
+          "settings": {
+            "rate": 1176,
+            "size": 60
+          },
+          "id": "c5"
+        },
+        {
+          "host": "h8",
+          "profile": "stream",
+          "server": "h3",
+          "start": 1.3,
+          "seconds": null,
+          "settings": {
+            "bitrate": 6.44,
+            "size": 958,
+            "fps": 60,
+            "from_server": true
+          },
+          "id": "c6"
+        },
+        {
+          "host": "h1",
+          "profile": "segments",
+          "server": "h2",
+          "start": 379.4,
+          "seconds": null,
+          "settings": {
+            "bitrate": 0.99,
+            "every": 6
+          },
+          "id": "c7"
+        },
+        {
+          "host": "h4",
+          "profile": "voice",
+          "server": "h3",
+          "start": 5.5,
+          "seconds": null,
+          "settings": {
+            "calls": 1,
+            "size": 160
+          },
+          "id": "c8"
+        },
+        {
+          "host": "h5",
+          "profile": "cache",
+          "server": "h2",
+          "start": 7.1,
+          "seconds": null,
+          "settings": {
+            "rate": 611,
+            "size": 40,
+            "answer": 38,
+            "connections": 1
+          },
+          "id": "c9"
+        },
+        {
+          "host": "h6",
+          "profile": "ping",
+          "server": "h3",
+          "start": 3.2,
+          "seconds": null,
+          "settings": {
+            "every": 1,
+            "size": 56
+          },
+          "id": "c10"
+        },
+        {
+          "host": "h7",
+          "profile": "syslog",
+          "server": "h2",
+          "start": 374.1,
+          "seconds": null,
+          "settings": {
+            "rate": 9.1,
+            "size": 400
+          },
+          "id": "c11"
+        },
+        {
+          "host": "h8",
+          "profile": "backup",
+          "server": "h2",
+          "start": 191.1,
+          "seconds": 30,
+          "settings": {},
+          "id": "c12"
+        },
+        {
+          "host": "h1",
+          "profile": "ping",
+          "server": "h3",
+          "start": 379.6,
+          "seconds": null,
+          "settings": {
+            "every": 0.2,
+            "size": 120
+          },
+          "id": "c13"
+        },
+        {
+          "host": "h1",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 492.0,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c14"
+        },
+        {
+          "host": "h4",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 492.5,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c15"
+        },
+        {
+          "host": "h5",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 491.1,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c16"
+        },
+        {
+          "host": "h6",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 490.0,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c17"
+        },
+        {
+          "host": "h7",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 492.1,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c18"
+        },
+        {
+          "host": "h8",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 493.0,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c19"
+        }
+      ],
+      "attacks": [],
+      "failures": [],
+      "client_seed": "pf1-tree"
+    },
+    "chain": {
+      "plan_version": 1,
+      "scenario": "chain/calm",
+      "seed": 29002,
+      "network": "chain",
+      "mix": "calm",
+      "seconds": 600,
+      "conditions": {
+        "bandwidth": 100,
+        "delay": 1,
+        "loss": 0
+      },
+      "has_nat": false,
+      "servers": [
+        "h2",
+        "h3"
+      ],
+      "clients": [
+        "h1",
+        "h4",
+        "h5",
+        "h6",
+        "h7",
+        "h8",
+        "h9",
+        "h10"
+      ],
+      "jobs": [
+        {
+          "host": "h1",
+          "profile": "web",
+          "server": "h2",
+          "start": 6.4,
+          "seconds": null,
+          "settings": {
+            "think": 0.75,
+            "objects": 8,
+            "size": 9656,
+            "keep_alive": true
+          },
+          "id": "c1"
+        },
+        {
+          "host": "h4",
+          "profile": "download",
+          "server": "h3",
+          "start": 4.4,
+          "seconds": null,
+          "settings": {
+            "size": 26804529,
+            "pause": 1.7
+          },
+          "id": "c2"
+        },
+        {
+          "host": "h5",
+          "profile": "upload",
+          "server": "h2",
+          "start": 3.9,
+          "seconds": null,
+          "settings": {
+            "size": 10544288,
+            "pause": 1.1
+          },
+          "id": "c3"
+        },
+        {
+          "host": "h6",
+          "profile": "dns",
+          "server": "h3",
+          "start": 2.5,
+          "seconds": null,
+          "settings": {
+            "rate": 1.0,
+            "size": 57
+          },
+          "id": "c4"
+        },
+        {
+          "host": "h7",
+          "profile": "resolver",
+          "server": "h2",
+          "start": 406.0,
+          "seconds": null,
+          "settings": {
+            "rate": 268,
+            "size": 33
+          },
+          "id": "c5"
+        },
+        {
+          "host": "h8",
+          "profile": "stream",
+          "server": "h3",
+          "start": 3.7,
+          "seconds": null,
+          "settings": {
+            "bitrate": 2.1,
+            "size": 1371,
+            "fps": 30,
+            "from_server": false
+          },
+          "id": "c6"
+        },
+        {
+          "host": "h9",
+          "profile": "segments",
+          "server": "h2",
+          "start": 353.1,
+          "seconds": null,
+          "settings": {
+            "bitrate": 3.61,
+            "every": 4
+          },
+          "id": "c7"
+        },
+        {
+          "host": "h10",
+          "profile": "voice",
+          "server": "h3",
+          "start": 3.2,
+          "seconds": null,
+          "settings": {
+            "calls": 1,
+            "size": 200
+          },
+          "id": "c8"
+        },
+        {
+          "host": "h1",
+          "profile": "cache",
+          "server": "h2",
+          "start": 3.5,
+          "seconds": null,
+          "settings": {
+            "rate": 1285,
+            "size": 54,
+            "answer": 25,
+            "connections": 5
+          },
+          "id": "c9"
+        },
+        {
+          "host": "h4",
+          "profile": "ping",
+          "server": "h3",
+          "start": 5.6,
+          "seconds": null,
+          "settings": {
+            "every": 0.2,
+            "size": 1000
+          },
+          "id": "c10"
+        },
+        {
+          "host": "h5",
+          "profile": "syslog",
+          "server": "h2",
+          "start": 441.1,
+          "seconds": null,
+          "settings": {
+            "rate": 0.9,
+            "size": 121
+          },
+          "id": "c11"
+        },
+        {
+          "host": "h10",
+          "profile": "backup",
+          "server": "h2",
+          "start": 191.0,
+          "seconds": 30,
+          "settings": {},
+          "id": "c12"
+        },
+        {
+          "host": "h1",
+          "profile": "ping",
+          "server": "h3",
+          "start": 371.9,
+          "seconds": null,
+          "settings": {
+            "every": 0.5,
+            "size": 1000
+          },
+          "id": "c13"
+        },
+        {
+          "host": "h1",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 492.2,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c14"
+        },
+        {
+          "host": "h4",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 492.1,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c15"
+        },
+        {
+          "host": "h5",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 491.4,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c16"
+        },
+        {
+          "host": "h6",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 492.4,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c17"
+        },
+        {
+          "host": "h7",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 490.1,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c18"
+        },
+        {
+          "host": "h8",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 490.4,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c19"
+        },
+        {
+          "host": "h9",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 491.4,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c20"
+        },
+        {
+          "host": "h10",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 491.8,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c21"
+        }
+      ],
+      "attacks": [],
+      "failures": [],
+      "client_seed": "pf1-chain"
+    },
+    "single": {
+      "plan_version": 1,
+      "scenario": "single/calm",
+      "seed": 29003,
+      "network": "single",
+      "mix": "calm",
+      "seconds": 600,
+      "conditions": {
+        "bandwidth": 100,
+        "delay": 1,
+        "loss": 0
+      },
+      "has_nat": false,
+      "servers": [
+        "h2",
+        "h3"
+      ],
+      "clients": [
+        "h1",
+        "h4",
+        "h5",
+        "h6",
+        "h7",
+        "h8"
+      ],
+      "jobs": [
+        {
+          "host": "h1",
+          "profile": "web",
+          "server": "h2",
+          "start": 0.2,
+          "seconds": null,
+          "settings": {
+            "think": 1.7,
+            "objects": 11,
+            "size": 4018,
+            "keep_alive": true
+          },
+          "id": "c1"
+        },
+        {
+          "host": "h4",
+          "profile": "download",
+          "server": "h3",
+          "start": 1.8,
+          "seconds": null,
+          "settings": {
+            "size": 30000000,
+            "pause": 2.2
+          },
+          "id": "c2"
+        },
+        {
+          "host": "h5",
+          "profile": "upload",
+          "server": "h2",
+          "start": 3.3,
+          "seconds": null,
+          "settings": {
+            "size": 20000000,
+            "pause": 1.5
+          },
+          "id": "c3"
+        },
+        {
+          "host": "h6",
+          "profile": "dns",
+          "server": "h3",
+          "start": 7.8,
+          "seconds": null,
+          "settings": {
+            "rate": 37.9,
+            "size": 58
+          },
+          "id": "c4"
+        },
+        {
+          "host": "h7",
+          "profile": "resolver",
+          "server": "h2",
+          "start": 334.2,
+          "seconds": null,
+          "settings": {
+            "rate": 1858,
+            "size": 39
+          },
+          "id": "c5"
+        },
+        {
+          "host": "h8",
+          "profile": "stream",
+          "server": "h3",
+          "start": 4.8,
+          "seconds": null,
+          "settings": {
+            "bitrate": 2.08,
+            "size": 1067,
+            "fps": 60,
+            "from_server": false
+          },
+          "id": "c6"
+        },
+        {
+          "host": "h1",
+          "profile": "segments",
+          "server": "h2",
+          "start": 354.1,
+          "seconds": null,
+          "settings": {
+            "bitrate": 0.9,
+            "every": 4
+          },
+          "id": "c7"
+        },
+        {
+          "host": "h4",
+          "profile": "voice",
+          "server": "h3",
+          "start": 7.4,
+          "seconds": null,
+          "settings": {
+            "calls": 1,
+            "size": 200
+          },
+          "id": "c8"
+        },
+        {
+          "host": "h5",
+          "profile": "cache",
+          "server": "h2",
+          "start": 7.4,
+          "seconds": null,
+          "settings": {
+            "rate": 784,
+            "size": 26,
+            "answer": 62,
+            "connections": 6
+          },
+          "id": "c9"
+        },
+        {
+          "host": "h6",
+          "profile": "ping",
+          "server": "h3",
+          "start": 5.4,
+          "seconds": null,
+          "settings": {
+            "every": 0.5,
+            "size": 56
+          },
+          "id": "c10"
+        },
+        {
+          "host": "h7",
+          "profile": "syslog",
+          "server": "h2",
+          "start": 349.9,
+          "seconds": null,
+          "settings": {
+            "rate": 2.5,
+            "size": 80
+          },
+          "id": "c11"
+        },
+        {
+          "host": "h8",
+          "profile": "backup",
+          "server": "h2",
+          "start": 214.2,
+          "seconds": 30,
+          "settings": {},
+          "id": "c12"
+        },
+        {
+          "host": "h1",
+          "profile": "ping",
+          "server": "h3",
+          "start": 397.0,
+          "seconds": null,
+          "settings": {
+            "every": 0.2,
+            "size": 1000
+          },
+          "id": "c13"
+        },
+        {
+          "host": "h1",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 490.2,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c14"
+        },
+        {
+          "host": "h4",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 491.0,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c15"
+        },
+        {
+          "host": "h5",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 490.4,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c16"
+        },
+        {
+          "host": "h6",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 490.6,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c17"
+        },
+        {
+          "host": "h7",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 492.2,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c18"
+        },
+        {
+          "host": "h8",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 492.8,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c19"
+        }
+      ],
+      "attacks": [],
+      "failures": [],
+      "client_seed": "pf1-single"
+    },
+    "routed": {
+      "plan_version": 1,
+      "scenario": "routed/calm",
+      "seed": 29004,
+      "network": "routed",
+      "mix": "calm",
+      "seconds": 600,
+      "conditions": {
+        "bandwidth": 100,
+        "delay": 1,
+        "loss": 0
+      },
+      "has_nat": false,
+      "servers": [
+        "h2",
+        "h3"
+      ],
+      "clients": [
+        "h1",
+        "h4",
+        "h5",
+        "u1",
+        "u2",
+        "u3",
+        "u4",
+        "u5",
+        "u6",
+        "u7",
+        "u8"
+      ],
+      "jobs": [
+        {
+          "host": "h1",
+          "profile": "web",
+          "server": "h2",
+          "start": 2.4,
+          "seconds": null,
+          "settings": {
+            "think": 0.52,
+            "objects": 5,
+            "size": 4794,
+            "keep_alive": false
+          },
+          "id": "c1"
+        },
+        {
+          "host": "h4",
+          "profile": "download",
+          "server": "h3",
+          "start": 1.6,
+          "seconds": null,
+          "settings": {
+            "size": 24817369,
+            "pause": 10.7
+          },
+          "id": "c2"
+        },
+        {
+          "host": "h5",
+          "profile": "upload",
+          "server": "h2",
+          "start": 6.6,
+          "seconds": null,
+          "settings": {
+            "size": 10645190,
+            "pause": 1.4
+          },
+          "id": "c3"
+        },
+        {
+          "host": "u1",
+          "profile": "dns",
+          "server": "h3",
+          "start": 1.4,
+          "seconds": null,
+          "settings": {
+            "rate": 1.6,
+            "size": 41
+          },
+          "id": "c4"
+        },
+        {
+          "host": "u2",
+          "profile": "resolver",
+          "server": "h2",
+          "start": 391.4,
+          "seconds": null,
+          "settings": {
+            "rate": 1591,
+            "size": 52
+          },
+          "id": "c5"
+        },
+        {
+          "host": "u3",
+          "profile": "stream",
+          "server": "h3",
+          "start": 3.0,
+          "seconds": null,
+          "settings": {
+            "bitrate": 3.07,
+            "size": 1015,
+            "fps": 25,
+            "from_server": true
+          },
+          "id": "c6"
+        },
+        {
+          "host": "u4",
+          "profile": "segments",
+          "server": "h2",
+          "start": 402.5,
+          "seconds": null,
+          "settings": {
+            "bitrate": 5.44,
+            "every": 6
+          },
+          "id": "c7"
+        },
+        {
+          "host": "u5",
+          "profile": "voice",
+          "server": "h3",
+          "start": 4.8,
+          "seconds": null,
+          "settings": {
+            "calls": 4,
+            "size": 160
+          },
+          "id": "c8"
+        },
+        {
+          "host": "u6",
+          "profile": "cache",
+          "server": "h2",
+          "start": 8.0,
+          "seconds": null,
+          "settings": {
+            "rate": 605,
+            "size": 27,
+            "answer": 127,
+            "connections": 6
+          },
+          "id": "c9"
+        },
+        {
+          "host": "u7",
+          "profile": "ping",
+          "server": "h3",
+          "start": 5.2,
+          "seconds": null,
+          "settings": {
+            "every": 0.2,
+            "size": 56
+          },
+          "id": "c10"
+        },
+        {
+          "host": "u8",
+          "profile": "syslog",
+          "server": "h2",
+          "start": 438.3,
+          "seconds": null,
+          "settings": {
+            "rate": 41.9,
+            "size": 310
+          },
+          "id": "c11"
+        },
+        {
+          "host": "u8",
+          "profile": "backup",
+          "server": "h2",
+          "start": 223.6,
+          "seconds": 30,
+          "settings": {},
+          "id": "c12"
+        },
+        {
+          "host": "h1",
+          "profile": "ping",
+          "server": "h3",
+          "start": 457.1,
+          "seconds": null,
+          "settings": {
+            "every": 1,
+            "size": 56
+          },
+          "id": "c13"
+        },
+        {
+          "host": "h1",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 491.4,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c14"
+        },
+        {
+          "host": "h4",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 492.5,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c15"
+        },
+        {
+          "host": "h5",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 491.6,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c16"
+        },
+        {
+          "host": "u1",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 492.6,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c17"
+        },
+        {
+          "host": "u2",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 490.3,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c18"
+        },
+        {
+          "host": "u3",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 492.9,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c19"
+        },
+        {
+          "host": "u4",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 492.2,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c20"
+        },
+        {
+          "host": "u5",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 490.2,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c21"
+        },
+        {
+          "host": "u6",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 491.3,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c22"
+        },
+        {
+          "host": "u7",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 492.4,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c23"
+        },
+        {
+          "host": "u8",
+          "profile": "crowd",
+          "server": "h3",
+          "start": 491.4,
+          "seconds": 30,
+          "settings": {
+            "users": 4,
+            "think": 0.6,
+            "size": 5000
+          },
+          "id": "c24"
+        }
+      ],
+      "attacks": [],
+      "failures": [],
+      "client_seed": "pf1-routed"
+    }
+  },
+  "collection_started": false,
+  "g1": "open"
+}

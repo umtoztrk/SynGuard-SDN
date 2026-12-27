@@ -60,7 +60,8 @@ def backup_comparison(roots):
                 valid = (len(rows) > 0 and rows.profile.eq("backup").all() and rows.host.eq(job["host"]).all()
                          and rows.server.eq(job["server"]).all() and second.is_unique
                          and all(s.notna().all() and (s.ge(0) & s.mod(1).eq(0)).all() for s in (volume, second)))
-                key = (design, about["mitigation"], job["id"])
+                # A shared RNG and independent user streams imply different offered work.
+                key = (design, about["mitigation"], about.get("crowd_rng"), job["id"])
                 groups[key].append(dict(run=root.name, session=about["session"], job=job["id"],
                                         seconds=len(rows), bytes=sum(map(int, volume)) if valid else None))
     results = []

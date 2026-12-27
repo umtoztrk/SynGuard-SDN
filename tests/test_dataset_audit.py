@@ -36,19 +36,22 @@ class Diagnostics(unittest.TestCase):
     def test_only_identical_accepted_plans_and_other_runs_form_the_baseline(self):
         with TemporaryDirectory() as tmp:
             roots = []
-            for n, volume in enumerate((51, 100, 102, 999, 200, None)):
+            for n, volume in enumerate((51, 100, 102, 999, 200, None, 67)):
                 root = Path(tmp) / str(n)
                 roots.append(root)
                 path = root / "s"
                 path.mkdir(parents=True)
                 job = dict(profile="backup", id="test", host="h1", server="h4")
                 about = dict(session="s", mitigation="monitor", plan=dict(jobs=[job], seed=2 if n == 4 else 1))
+                if n == 6:
+                    about["crowd_rng"] = "crowd-v1"
                 (path / "session.json").write_text(json.dumps(about))
                 (path / "quality_report.json").write_text(json.dumps(dict(accepted=n != 3, session="s")))
                 (path / "clients.csv").write_text("job,host,server,profile,second,bytes\n"
                                                   + (f"test,h1,h4,backup,1,{volume}\n" if volume else ""))
             rows = {r["run"]: r for r in backup_comparison([*roots, roots[0]])}
             self.assertEqual(rows["0"]["peer_median_bytes"], 101)
+            self.assertEqual(rows["6"]["peers"], 0)
             self.assertEqual(rows["0"]["status"], "review_low_volume")
             self.assertEqual(rows["1"]["status"], "no_low_volume_signal")
             self.assertNotIn("3", rows)

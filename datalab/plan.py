@@ -169,6 +169,9 @@ def pilot():
 
 def plan_of(name):
     """The plan of a session of the pilot, or of any other name such as chain-mixed-7."""
+    if name.startswith("pf1-"):
+        from datalab.preflight import ordinary_session
+        return ordinary_session(name)
     plans = pilot()
     if name in plans:
         return plans[name]

@@ -27,7 +27,7 @@ import pyarrow as pa
 import pyarrow.csv
 import pyarrow.parquet as pq
 
-from datalab import coverage, labels, quality
+from datalab import coverage, diagnostics, labels, quality
 from datalab.networks import NETWORKS
 from telemetry import frames, openflow, schema
 from telemetry.counters import FLAGS, SYN, Counter, Sample, counts
@@ -350,9 +350,15 @@ def build(folder):
     checks += quality.attack_rates(attack_rows) + quality.honest_answers(clients, is_quiet(run, attacks)) + quality.labels_and_counters(attack_rows)
     checks += quality.everybody_worked(plan["jobs"], clients, end - run["begin"])
     checks += quality.values(windows, schema.FEATURES, {"completed_share"})
+    observation = diagnostics.summarize(folder, run, clients)
+    if observation is not None:
+        checks.append(quality.check("service observations complete", len(observation["incomplete"]), 0,
+                                    not observation["incomplete"], ", ".join(observation["incomplete"]), is_required=False))
     accepted = quality.is_accepted(checks)
     load = read_csv(folder / "load.csv")
     (folder / "session.json").write_text(json.dumps({
+        **({"observation_version": observation["version"], "elapsed_monotonic": observation["monotonic_seconds"],
+            "crowd_rng": observation["crowd_rng"]} if observation is not None else {}),
         "session": plan["session"], "scenario": plan["scenario"], "seed": plan["seed"], "table_version": TABLE_VERSION, "feature_version": schema.FEATURE_VERSION,
         "feature_fingerprint": schema.fingerprint(), "commit": run["commit"], "code_was_changed": bool(run["is_changed"]), "clock_at_start": run["begin"], "started": run["started"], "ended": run["ended"],
         "mitigation": start["mitigation"], "telemetry": start["telemetry"], "policy": start["policy"], "plan": plan, "happened": run["happened"], "sessions_at_the_same_time": run["parallel"],

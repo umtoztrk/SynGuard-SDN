@@ -19,7 +19,8 @@ def digest(path):
 def manifest(folder):
     """The digest of every table, by its path in the data set."""
     folder = Path(folder)
-    return {path.relative_to(folder).as_posix(): digest(path) for path in sorted(folder.glob("*/*")) if path.name in TABLES}
+    return {path.relative_to(folder).as_posix(): digest(path) for path in sorted(folder.glob("*/*"))
+            if path.name in TABLES or path.match("observation-*.csv") or path.name == "observation-summary.json"}
 
 
 def differences(folder, lines):

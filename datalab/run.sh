@@ -11,7 +11,37 @@ set -euo pipefail
 export MSYS_NO_PATHCONV=1
 [ $# -gt 0 ] || { sed -n 2,9p "$0"; exit 1; }
 path() { if command -v cygpath >/dev/null; then cygpath -m "$1"; else echo "$1"; fi; }
-ROOT="$(path "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)")"; mkdir -p "${OUTPUT:=$ROOT/datasets/pilot}"; OUTPUT="$(path "$(cd "$OUTPUT" && pwd)")"
+ROOT="$(path "$(git -C "$(dirname "$0")" rev-parse --show-toplevel)")"
+# PF1 is kept out of the pilot and may never replace an earlier observation.
+check_pf1=0
+if [[ $1 == --check-preflight ]]; then check_pf1=1; shift; fi
+pf1=0
+for name in "$@"; do
+  if [[ $name == pf1-* ]]; then pf1=1; fi
+done
+if ((pf1)); then
+  [[ ${PARALLEL-1} == 1 && ${MITIGATION-monitor} == monitor && ${SECONDS_OF_SESSION-600} == 600 &&
+     ${TELEMETRY-counters,record,features} == counters,record,features && ${SWITCH_SETTINGS-on} == on ]] ||
+    { echo "PF1 requires serial monitor observations with the frozen settings" >&2; exit 2; }
+  OUTPUT="${OUTPUT:-$ROOT/datasets/preflight}"
+  declare -A requested=()
+  for name in "$@"; do
+    [[ $name =~ ^pf1-(tree|chain|single|routed)-calm-[12]$ ]] ||
+      { echo "PF1 accepts only its ordinary IDs" >&2; exit 2; }
+    [[ -z ${requested[$name]+x} && ! -e $OUTPUT/$name && ! -L $OUTPUT/$name ]] ||
+      { echo "Duplicate PF1 observation: $name" >&2; exit 2; }
+    requested[$name]=1
+  done
+  if [[ $OUTPUT == "$ROOT/datasets/pilot" || ( -d $OUTPUT && $OUTPUT -ef "$ROOT/datasets/pilot" ) ]]; then
+    echo "PF1 requires a separate output directory" >&2; exit 2
+  fi
+fi
+if ((check_pf1)); then
+  ((pf1)) || { echo "Expected PF1 ordinary IDs" >&2; exit 2; }
+  echo "PF1 argument check only. No containers or recordings started."
+  exit 0
+fi
+mkdir -p "${OUTPUT:=$ROOT/datasets/pilot}"; OUTPUT="$(path "$(cd "$OUTPUT" && pwd)")"
 SRC="$(path "$(mktemp -d)")"; trap 'rm -rf "${SRC:?}"' EXIT
 COMMIT="$(git -C "$ROOT" rev-parse HEAD)"; IS_CHANGED="$(git -C "$ROOT" status --porcelain -- '*.py' datalab telemetry | head -c 1)"; export COMMIT IS_CHANGED="${IS_CHANGED:+yes}"
 mkdir "$SRC/image" "$SRC/lab"
@@ -35,7 +65,12 @@ record() {
   local status=0
   docker exec "$lab" /usr/bin/python3 -m datalab.session "$name" "/tmp/$name" >"$SRC/$name.log" 2>&1 || status=$?
   docker exec "$lab" python -m datalab.build "/tmp/$name" >>"$SRC/$name.log" 2>&1 || status=$?
-  rm -rf "${OUTPUT:?}/$name"; docker cp -q "$lab:/tmp/$name" "$OUTPUT/$name"
+  if ((pf1)); then
+    mkdir "$OUTPUT/$name"
+    docker cp -q "$lab:/tmp/$name/." "$OUTPUT/$name/"
+  else
+    rm -rf "${OUTPUT:?}/$name"; docker cp -q "$lab:/tmp/$name" "$OUTPUT/$name"
+  fi
   cp "$SRC/$name.log" "$OUTPUT/$name/session.log"
   docker rm -f "$lab" "$ai" >/dev/null
   echo "$name: $([ $status = 0 ] && tail -1 "$SRC/$name.log" || echo "FAILED, see $OUTPUT/$name/session.log")"

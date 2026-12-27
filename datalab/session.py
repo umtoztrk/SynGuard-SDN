@@ -20,7 +20,7 @@ from mininet.link import TCLink
 from mininet.net import VERSION, Mininet
 from mininet.node import Node, OVSBridge, OVSSwitch, RemoteController
 
-from datalab import attacks, plan as plans
+from datalab import attacks, diagnostics, plan as plans
 from datalab.networks import INSIDE, NETWORKS, PLAIN, ROUTER
 import switch_settings
 
@@ -60,9 +60,13 @@ class Dashboard(BaseHTTPRequestHandler):
 
 class Observer:
     """Counts at the network cards of the computers, without the switches and the controller, and watches the load."""
-    def __init__(self, folder, computers, programs):
+    def __init__(self, folder, computers, programs, interfaces):
         self.folder, self.computers, self.programs, self.is_done = folder, computers, programs, threading.Event()
         self.threads = [threading.Thread(target=work, daemon=True) for work in (self.links, self.load)]
+        self.threads.extend([
+            threading.Thread(target=diagnostics.record_clock, args=(folder, self.every(0.25)), daemon=True),
+            threading.Thread(target=diagnostics.record_queues, args=(folder, interfaces, self.every(1)), daemon=True),
+        ])
         for thread in self.threads:
             thread.start()
 
@@ -203,7 +207,8 @@ class Session:
     def client(self, job, end):
         net, server = self.net.names, job["server"]
         host, other = (server, job["host"]) if job["settings"].get("from_server") else (job["host"], server)
-        content = job | {"address": net[other].ip, "seed": f"{self.plan['session']}/{job['id']}"}
+        from datalab.preflight import client_seed
+        content = job | {"address": net[other].ip, "seed": client_seed(self.plan, job)}
         self.run_in(host, PYTHON, HERE / "datalab/traffic.py", "client", self.begin, end, self.folder, json.dumps(content))
 
     def attack(self, one):
@@ -246,7 +251,8 @@ class Session:
         time.sleep(3)
         self.content = build(plan)
         programs = (lambda: self.controller.pid, lambda: child_of(self.controller, "telemetry.worker"), lambda: int(Path("/var/run/openvswitch/ovs-vswitchd.pid").read_text(encoding="ascii")))
-        self.observer = Observer(self.folder, {host.name: host.pid for host in self.content.hosts}, programs)
+        computers = {host.name: host.pid for host in self.content.hosts}
+        self.observer = Observer(self.folder, computers, programs, diagnostics.return_interfaces(self.content, computers))
         if not self.content.waitConnected(timeout=20):
             raise RuntimeError("The switches have not connected to the controller")
         length = float(os.environ.get("SECONDS_OF_SESSION", plan["seconds"]))
@@ -306,9 +312,12 @@ def version(*command):
 def main():
     check_isolation()
     plan, folder = plans.plan_of(sys.argv[1]), Path(sys.argv[2])
+    if plan["session"].startswith("pf1-"):
+        from datalab.preflight import check_environment
+        check_environment(os.environ)
     folder.mkdir(parents=True, exist_ok=True)
     session, error = Session(plan, folder), ""
-    started = time.time()
+    started, monotonic_start = time.time(), time.monotonic()
     try:
         session.run()
     except Exception as e:  # The session is not used, but what there is helps to find the reason
@@ -322,6 +331,7 @@ def main():
     with open(folder / "run.json", "w", encoding="utf-8") as file:
         json.dump({
             "plan": plan, "begin": session.begin, "started": started, "ended": time.time(), "happened": session.happened, "error": error, "problems": problems,
+            "observation_version": 1, "elapsed_monotonic": time.monotonic() - monotonic_start,
             "commit": os.environ.get("COMMIT", ""), "is_changed": os.environ.get("IS_CHANGED", ""), "parallel": int(os.environ.get("PARALLEL", 1)),
             "versions": {"kernel": platform.release(), "python": version("/usr/local/bin/python", "--version"), "python_of_the_lab": platform.python_version(),
                          "open_vswitch": version("ovs-vswitchd", "--version"), "mininet": VERSION, "hping3": version("sh", "-c", "hping3 --version 2>&1"),
