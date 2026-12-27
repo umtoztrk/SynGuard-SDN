@@ -32,6 +32,7 @@ from mitigation import Mitigation
 from network_policy import DEFAULTS, load_policy
 from reporting import Reporting
 from telemetry.counter_consistency import MARGIN as COUNTER_MARGIN
+from telemetry.poll_timing import PollTiming
 import switch_rules
 from switch_rules import (
     ARP, CARD_PRIORITY, COUNT, FORGED_PRIORITY, FORWARD, FORWARD_COOKIE, FORWARD_PRIORITY, IPV4, IPV6,
@@ -176,6 +177,8 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.loads = {}  # Per switch: when measured, and per target the small packets per second of each sender there.
         self.suspects = keep(3 * STATS_TIMEOUT_SECONDS)  # Per flow: how many small answers it seems to cause at another switch, its rate there, and when.
         self.icmp_replies = keep(3 * STATS_TIMEOUT_SECONDS)  # Per switch: connection, directly matched pairs in the last sample, time.
+        self.burst_samples = keep(3 * STATS_TIMEOUT_SECONDS)  # One bounded snapshot per switch, advisory only.
+        self.burst_silence = keep(3 * STATS_TIMEOUT_SECONDS)  # Rules present with unchanged byte and packet counters.
         self.xid_lock = threading.Lock()  # For the numbers of messages, which three threads take
         # Per switch, port and pair of IP addresses: its connection attempts and refusals, when, and all of its packets.
         self.exact_flags = {}
@@ -209,10 +212,13 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.answers = {}  # Per switch: the parts that have arrived for each request (transaction ID).
         self.asked = {}  # Per switch: when each of these requests was sent.
         self.port_polls = {}  # One outstanding port request per switch.
+        self.poll_timing = PollTiming()
         self.port_samples = {}  # Immutable snapshots of the latest four replies.
         self.deferred_at = keep(BLOCK_SECONDS, when=0)
-        self.check_ingress = not self.monitor_only and (self.policy.other_ports.kind == "host"
-                                                      or any(p.kind == "host" for p in self.policy.ports.values()))
+        # Only local host ports can trigger the model's ingress cross-check.
+        # A default of "host" also covers ports not yet announced by a switch.
+        self.host_switches = frozenset(dpid for (dpid, _), p in self.policy.ports.items() if p.kind == "host")
+        self.check_ingress = not self.monitor_only and (self.policy.other_ports.kind == "host" or bool(self.host_switches))
         self.ai_session = self._ai_session(key)  # Reuses one connection to the AI API.
         self.ai_works = True
         self.ai_pause_ends = 0
@@ -409,6 +415,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             self.answers.pop(dpid, None)
             self.asked.pop(dpid, None)
             self.port_polls.pop(dpid, None)
+            self.poll_timing.close(dpid)
             self.port_samples.pop(dpid, None)
         # The rules may be gone, so they have to be sent again
         self.limited_ports = {key for key in self.limited_ports if key[0] != dpid}
@@ -1001,6 +1008,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
 
     # Function requesting Flow statistics from the switch.
     def _request_stats(self, datapath):
+        check_here = self.check_ingress and (datapath.id in self.host_switches or self.policy.other_ports.kind == "host")
         # Half an answer is useless: the missing flows would look finished. A late answer that has
         # not started yet is still welcome, otherwise a slow switch would never be measured.
         request = datapath.ofproto_parser.OFPFlowStatsRequest(datapath)
@@ -1011,18 +1019,21 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             self.answers[datapath.id] = {xid: [] for xid in (*late, request.xid)}
             asked = self.asked.get(datapath.id, {}) | {request.xid: time.monotonic()}
             self.asked[datapath.id] = {xid: asked.get(xid, 0) for xid in self.answers[datapath.id]}
+            if check_here:
+                self.poll_timing.begin(datapath, request.xid, asked[request.xid])
         datapath.send_msg(request)
         if any(block.meter and block.dpid == datapath.id for block in list(self.rules.values())):
             datapath.send_msg(datapath.ofproto_parser.OFPMeterStatsRequest(datapath, 0, datapath.ofproto.OFPM_ALL))
-        if self.check_ingress or self.telemetry and self.telemetry.asks_for_more:
+        if check_here or self.telemetry and self.telemetry.asks_for_more:
             ports = datapath.ofproto_parser.OFPPortStatsRequest(datapath, 0, datapath.ofproto.OFPP_ANY)
-            if self.check_ingress:
+            if check_here:
                 with self.xid_lock:
                     datapath.set_xid(ports)
                 with self.stats_lock:
                     if self.datapaths.get(datapath.id) is not datapath:
                         return
                     self.port_polls[datapath.id] = ports.xid, asked[request.xid]
+                    self.poll_timing.sent(datapath, request.xid, ports.xid, time.monotonic())
             datapath.send_msg(ports)
 
     @set_ev_cls(ofp_event.EventOFPPortStatsReply, MAIN_DISPATCHER)
@@ -1042,13 +1053,34 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
                 # Incomplete or split answers cannot corroborate a decision.
                 if (not getattr(msg, "body", None) or msg.flags & msg.datapath.ofproto.OFPMPF_REPLY_MORE
                         or now - poll[1] > COUNTER_MARGIN * self.intervals.get(dpid, 1)):
+                    self.poll_timing.reply(msg.datapath, msg.xid, now, False)
                     self.port_samples.pop(dpid, None)
                     return
                 counts = {p.port_no: p.rx_packets for p in msg.body}
                 if len(counts) != len(msg.body):
+                    self.poll_timing.reply(msg.datapath, msg.xid, now, False)
                     self.port_samples.pop(dpid, None)
                     return
                 self.port_samples[dpid] = self.port_samples.get(dpid, ())[-3:] + ((now, counts),)
+                self.poll_timing.reply(msg.datapath, msg.xid, now, True, self.port_samples[dpid], time.monotonic())
+
+    def _decision_snapshot(self, datapath, received, *, stale=False):
+        # The cutoff is when the first eligible cross-check reads the data
+        # or rejects it because the time budget has already elapsed.
+        locked = self.stats_lock.acquire(blocking=False)
+        try:
+            if self.datapaths.get(datapath.id) is not datapath:
+                return ()
+            r = self.poll_timing.active.get(datapath.id)
+            if not r or r.switch is not datapath or r.flow != received:
+                return ()
+            samples = r.samples
+            if locked:
+                self.poll_timing.decision(datapath, received, time.monotonic(), stale=stale)
+            return () if stale else samples
+        finally:
+            if locked:
+                self.stats_lock.release()
 
     # ==========================================
     # 6. AI COMMUNICATION AND FEATURE EXTRACTION
@@ -1070,7 +1102,9 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             del self.answers[msg.datapath.id]
             requested = self.asked.get(msg.datapath.id, {}).get(msg.xid, 0)
             self.stats_requested[msg.datapath.id] = EVALUATING
-        self.stats_queue.put((msg.datapath, [stat for body, _ in parts for stat in body], requested, [message for _, message in parts], time.monotonic()))
+            received = time.monotonic()
+            self.poll_timing.flow(msg.datapath, msg.xid, received, self.port_samples.get(msg.datapath.id, ()))
+        self.stats_queue.put((msg.datapath, [stat for body, _ in parts for stat in body], requested, [message for _, message in parts], received))
 
     def _evaluate_next(self):
         datapath, stats, requested, messages, received = self.stats_queue.get()

@@ -9,6 +9,7 @@ const KINDS = {
     new_hosts: { type: 'MAC Address Flood', severity: 'CRITICAL' },
     port: { type: 'Repeated Floods from a Port', severity: 'CRITICAL' },
     overload: { type: 'Controller Overload', severity: 'CRITICAL' },
+    burst_candidate: { type: 'Possible Short Burst', severity: 'INFO' },
     // Traffic of a victim that looks like an attack. Stored, so that nothing is hidden silently.
     reply: { type: 'Reply to a Flood', severity: 'INFO' },
     echo: { type: 'Echo of a Flood', severity: 'INFO' },

@@ -137,6 +137,20 @@ test('the answers of a victim are stored, but never shown as an attack', async (
     assert.equal((await latestIncident()).attack_type, 'Echo of a Flood');
 });
 
+test('a possible burst is visible in the terminal and archive without naming an attacker', async () => {
+    const { socket, seen } = await connect(adminToken);
+    const changed = next(socket, 'incidents-changed');
+    const event = await detect({ kind: 'burst_candidate', block: 'none', probability: null, src_ip: null,
+        src_mac: null, dst_ip: null, packets_per_second: null, reason: 'Possible short burst on switch 1, port 7' });
+    await changed;
+    const row = (await server.request('GET', '/api/incidents', { token: adminToken })).json.find((r) => r.event_id === event.event_id);
+    assert.deepEqual([row.attack_type, row.severity, row.block], ['Possible Short Burst', 'INFO', 'none']);
+    assert.ok(seen['terminal-events'].flat().some((line) => !line.important && line.text.includes(event.reason)));
+    assert.ok(!seen.attacks.flat().some((a) => a.event_id === event.event_id));
+    assert.equal((await server.report({ events: [{ ...event, block: 'installed' }] })).status, 400);
+    socket.close();
+});
+
 test('a page that is opened during an attack shows it at once', async () => {
     const event = await detect();
     const { seen } = await connect(adminToken);

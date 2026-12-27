@@ -31,7 +31,7 @@ from switch_rules import IPV4, SLOW_PRIORITY, SYN_PRIORITY
 class DescribedPorts:
     """The part of the controller that judges described ports. It uses the attributes of DDoSDetectionController."""
     # flows: those that enter here. groups: of small packets, with the decision of the model like the flows
-    def _judge_described(self, datapath, seen, flows, groups):
+    def _judge_described(self, datapath, seen, direct_ratings, groups):
         floods = Floods(self, datapath, seen)
         possible_replies = {}
         direct_drops = set()
@@ -46,7 +46,9 @@ class DescribedPorts:
                 if direct and flow.key[4] == 1:
                     direct_drops.add(flow.id)
 
-        for flow, decision in flows:
+        flows = []
+        for flow, decision in direct_ratings:
+            flows.append((flow, decision))
             reason = self._why_too_much(seen, flow, decision)
             if reason:
                 is_refused = reason.startswith("The target refuses")  # Then it is no answer to anybody
@@ -628,11 +630,17 @@ class Floods:
                 or c.policy.port(self.dpid, port).kind != "host"):
             return False
         interval = c.intervals.get(self.dpid, 0)
-        if (interval <= 0 or abs(flow.measured_seconds - interval) > interval * MARGIN
-                or time.monotonic() - c.clock > interval * MARGIN):
+        if interval <= 0 or abs(flow.measured_seconds - interval) > interval * MARGIN:
+            return False
+        if time.monotonic() - c.clock > interval * MARGIN:
+            if self.suspect is None:
+                c._decision_snapshot(self.datapath, c.clock, stale=True)
+                self.suspect = {}
             return False
         if self.suspect is None:
-            self.suspect = suspect_ports(c.port_samples.get(self.dpid, ()), self.seen.flows, c.clock, interval)
+            self.requests = c.asked.get(self.dpid)
+            self.samples = c._decision_snapshot(self.datapath, c.clock)
+            self.suspect = suspect_ports(self.samples, self.seen.flows, c.clock, interval)
         ingress = self.suspect.get(port)
         if ingress is None or flow.rate <= ingress * (1 + EXCESS) + 2 / interval:
             return False
@@ -640,7 +648,16 @@ class Floods:
         if (c.clock - c.deferred_at.get(here, (-BLOCK_SECONDS,))[0] < BLOCK_SECONDS
                 or c._was_just_blocked(self.dpid, flow)):
             return False
-        c.deferred_at[here] = (c.clock,)
+        # A calculation or a reconnect can outlive the original snapshot.
+        if not c.stats_lock.acquire(blocking=False):
+            return False
+        try:
+            if (c.datapaths.get(self.dpid) is not self.datapath or c.asked.get(self.dpid) is not self.requests
+                    or c.port_samples.get(self.dpid) is not self.samples or time.monotonic() - c.clock > interval * MARGIN):
+                return False
+            c.deferred_at[here] = (c.clock,)
+        finally:
+            c.stats_lock.release()
         # A later confirmed incident must not inherit this diagnostic or its state.
         event = c._event("flood", ("unconfirmed", *flow.rule), {self.dpid: "none"},
                          counter_deferred=True,

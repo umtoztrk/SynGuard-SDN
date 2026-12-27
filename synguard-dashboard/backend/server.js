@@ -322,6 +322,10 @@ app.post('/api/traffic-log', async (req, res) => {
     const lines = report.measurements.map((m) => ({ text: `[${time}] switch ${m.switch} | ${m.src_ip} -> ${m.dst_ip} | `
         + `${m.packets_per_second} packets/s | ${m.result}${typeof m.probability === 'number' ? ` | model ${(m.probability * 100).toFixed(1)}%` : ''}` }));
     for (const e of current) {
+        if (e.kind === 'burst_candidate') {
+            lines.push({ important: false, text: `[${time}] INFO | ${e.reason}` });
+            continue;
+        }
         const type = isCardPolicy(e) ? 'CARD POLICY' : e.kind.toUpperCase();
         const target = e.dst_ip ?? e.dst_mac ?? (e.target_scope === 'switch_capacity' ? 'switch capacity'
             : e.target_scope === 'ingress_port' ? 'ingress port ' + e.ingress_port : 'any');

@@ -65,7 +65,7 @@ function validTarget(e) {
 }
 const EVENT = {
     event_id: (value) => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value),
-    kind: isOneOf('flood', 'distributed', 'forged', 'port', 'new_hosts', 'overload', 'reply', 'echo'),
+    kind: isOneOf('flood', 'distributed', 'forged', 'port', 'new_hosts', 'overload', 'reply', 'echo', 'burst_candidate'),
     revision: optional(isNumber(1e12)),
     reason: isPlainText(200),
     age: isNumber(1e9),
@@ -81,7 +81,19 @@ const EVENT = {
     block: isOneOf('pending', 'installed', 'dropping', 'expired', 'failed', 'missing', 'monitor', 'limited', 'none'),
     switches: isList(1000, isSwitch),
 };
+const count = (n) => Number.isSafeInteger(n) && n >= 0;
+const isPollTiming = isRecord({
+    total: count, pending: count, ready: count, late: count, missing: count, invalid: count, unmeasured: count,
+    stale: optional(count),
+    last: optional(isRecord({
+        sequence: count, switch: isSwitch, flow_xid: count, port_xid: count, requested: isNumber(1e12),
+        port_sent_ms: isNumber(1e12), flow_ms: isNumber(1e12), port_ms: optional(isNumber(1e12)),
+        paired_ms: optional(isNumber(1e12)),
+        cutoff_ms: isNumber(1e12), outcome: isOneOf('ready', 'late', 'missing', 'invalid', 'stale'),
+    })),
+});
 const CONTROLLER = {
+    port_timing: optional(isPollTiming),
     switches: isNumber(1e6),
     oldest_measurement: isNumber(1e9),
     ai_works: isOneOf(true, false),
@@ -122,6 +134,8 @@ function checkReport({ measurements, events, controller }) {
         || measurements.reduce((problem, m) => problem || problemIn('measurement', MEASUREMENT, m), null)
         || events.reduce((problem, e) => problem || problemIn('event', EVENT, e), null)
         || (events.some((e) => !validTarget(e)) ? 'Invalid decision target.' : null)
+        || (events.some((e) => e.kind === 'burst_candidate' && (e.block !== 'none' || e.probability != null))
+            ? 'A burst candidate is only an observation.' : null)
         || (events.some((e) => e.counter_deferred !== undefined && (e.counter_deferred !== true
             || e.kind !== 'flood' || e.block !== 'none' || typeof e.probability !== 'number'))
             ? 'event.counter_deferred is not valid.' : null)

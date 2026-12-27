@@ -3,6 +3,8 @@
 described.py decides about ports that the network policy describes, and guessing.py about all others."""
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from functools import cached_property
+from itertools import islice
 import time
 
 import requests
@@ -19,6 +21,9 @@ from switch_rules import COUNT_COOKIE, FORWARD_PRIORITY, IPV4, IPV6, SLOW_PRIORI
 from telemetry import counters
 
 
+PRIORITY_BATCH = 32
+
+
 @dataclass
 class Flow:
     """What one conversation did on one switch since the last measurement."""
@@ -32,6 +37,7 @@ class Flow:
     is_part: bool = False  # Of a flood that consists of several flows. It may be too slow to be blocked itself.
     members: list = None  # The flows that this one stands for, if they are added up
     measured_seconds: float = 0  # Only between two readings of an uninterrupted rule.
+    after_silence: bool = False  # For advisories only. Never changes eligibility for deferring a block.
 
     @property
     def opposite(self):
@@ -67,17 +73,30 @@ class Seen:
         self.dpid, self.flows, self.is_same_port = dpid, flows, is_same_port
         self.by_key = {flow.key: flow for flow in reversed(flows)}  # The fastest one, if somebody copies an identity
         self.receivers = defaultdict(list)  # Per pair of IP addresses and protocol: who sends there, with any network card
-        self.between = Counter()  # Per pair of network cards: all packets, for flows that stand for many addresses
-        volume = Counter()
+        # Only small packets can be confirmations. Count every reverse flow,
+        # including duplicates, but keep byte totals only for keys we query.
+        small = [flow for flow in flows if flow.is_small]
+        volume = dict.fromkeys((flow.opposite for flow in small), 0)
+        need_wide = any(flow.is_wide for flow in small)
         for flow in flows:
             self.receivers[flow.key[2:]].append(flow)
-            volume[flow.key] += flow.rate * flow.size
-            self.between[flow.key[:2]] += flow.rate
-            if not flow.is_wide:
-                volume[(*flow.key[:2], None, None, None)] += flow.rate * flow.size
+            if flow.key in volume:
+                volume[flow.key] += flow.rate * flow.size
+            if need_wide and not flow.is_wide:
+                key = (flow.key[0], flow.key[1], None, None, None)
+                if key in volume:
+                    volume[key] += flow.rate * flow.size
         # The flows that only confirm what the other side sends, such as those of a download
-        self.confirmations = {flow.key for flow in flows if flow.is_small and volume[flow.opposite] >= flow.rate * MIN_BYTES_PER_CONFIRMATION}
+        self.confirmations = {flow.key for flow in small if volume[flow.opposite] >= flow.rate * MIN_BYTES_PER_CONFIRMATION}
         self.answers, self.roles = {}, {}  # Filled by described.py
+
+    @cached_property
+    def between(self):
+        # Only wide rules need packet totals per pair of network cards.
+        totals = Counter()
+        for flow in self.flows:
+            totals[flow.key[:2]] += flow.rate
+        return totals
 
     def answer(self, flow):
         return self.by_key.get(flow.opposite)
@@ -111,6 +130,11 @@ class Detection(DescribedPorts, UnknownPorts):
         dpid = datapath.id
         previous = self.flow_stats.get(dpid, {})
         old_connection, old_received = self.measured.get(dpid, (datapath, received))
+        quiet, quiet_at = self.burst_silence.get(dpid, ((), None))
+        adjacent = old_connection is datapath and 0.9 <= received - old_received <= 1.1
+        if not adjacent or quiet_at != old_received:
+            quiet = ()
+        silent = set()
         current, is_first = {}, dpid not in self.flow_stats
         if not is_first:
             self.intervals[dpid] = received - old_received
@@ -170,17 +194,28 @@ class Detection(DescribedPorts, UnknownPorts):
             counts[port] += 1
             delta = since_last((key, port), stat)
             if delta is None:
+                # No positive delta can also mean missing, reset or unusable counters.
+                # Retain only a real, uninterrupted zero, never a zero-rate model input.
+                if adjacent and not is_wide and protocol in (6, 17) and len(silent) < self.policy.max_rules:
+                    before = previous.get((key, port))
+                    if (before and before[1] == stat.packet_count and before[0] == stat.byte_count
+                            and 0.9 <= current[key, port][2] - before[2] <= 1.1
+                            and self.policy.port(dpid, port).kind == "host"):
+                        silent.add((key, port))
                 continue
             # Create flow ID (From A to B on this switch)
             name = f"{dpid}:{src_mac}-{dst_mac}:{src_ip}-{dst_ip}/{protocol}@{port}"
             before = previous.get((key, port))
             continuous = (before and old_connection is datapath and before[1] > 0 and before[1] <= stat.packet_count
                           and before[0] <= stat.byte_count and before[2] < current[key, port][2])
+            after_silence = ((key, port) in quiet and before and stat.byte_count > before[0]
+                             and stat.packet_count > before[1] and 0.9 <= current[key, port][2] - before[2] <= 1.1)
             flows.append(Flow(key, name, delta[0] / delta[2], delta[1] / delta[0], port, is_history=is_history(stat),
-                              measured_seconds=delta[2] if continuous else 0))
+                              measured_seconds=delta[2] if continuous else 0, after_silence=after_silence))
             self._goes_on(dpid, port, key, received, is_first)
 
         # Only flows that still exist are kept, so forged addresses cannot fill the memory
+        self.burst_silence[dpid] = (silent, received)
         self.flow_stats[dpid] = current
         self._count_rules(dpid, active, counts, requested)
         self.measured[dpid] = (datapath, received)
@@ -261,13 +296,70 @@ class Detection(DescribedPorts, UnknownPorts):
                 unknown.append(flow)
         self._note_shared_addresses(seen)
         groups = self._groups(seen, described)
-        decisions = self._ask_ai(described + groups + unknown)
-        rated = list(zip(described + groups + unknown, decisions))
+        ordered = described + groups + unknown
+        rated = []
+
+        def ratings():
+            # Only the direct pass streams. All later passes see the entire
+            # original batch, including every group and potential responder.
+            first = self._priority_count(datapath, described)
+            if first:
+                rated.extend(zip(ordered[:first], self._ask_ai(ordered[:first])))
+                yield from rated
+            rest = ordered[first:]
+            rated.extend(zip(rest, self._ask_ai(rest, fixed_only=bool(first and not self.ai_works))))
+            yield from rated[first:]
+
+        stream = ratings()
         if described:
-            self._judge_described(datapath, seen, rated[:len(described)], rated[len(described):len(described) + len(groups)])
+            self._judge_described(datapath, seen, islice(stream, len(described)), islice(stream, len(groups)))
         if unknown:
-            self._judge_unknown(datapath, seen, rated[len(described) + len(groups):], received)
+            self._judge_unknown(datapath, seen, list(stream), received)
+        self._note_short_bursts(datapath, seen, described, received)
         self._chart(datapath, [(flow, decision) for flow, decision in rated if not flow.is_wide and not flow.members])
+
+    def _note_short_bursts(self, datapath, seen, flows, received):
+        """Two adjacent one-second bins can hide a brief rise. They cannot establish its peak or cause."""
+        switch = datapath.id
+        connection, previous, when = self.burst_samples.get(switch, (None, {}, 0))
+        if connection is not datapath or not 0.9 <= received - when <= 1.1:
+            previous = {}
+        current = {}
+        threshold = SMALL_FLOOD_PKTS_PER_S
+        for flow in flows:
+            if (not flow.is_small or flow.result != "ALLOW" or flow.is_part or flow.key[4] not in (6, 17)
+                    or not (flow.after_silence or 0.9 <= flow.measured_seconds <= 1.1) or flow.rate > threshold
+                    or self.policy.port(switch, flow.port).kind != "host" or seen.is_served(flow)
+                    or flow.key in seen.confirmations or self._service(flow)):
+                continue
+            # Keep only the preceding quiet rate and the first elevated reading.
+            # A steady busy flow has no quiet baseline and cannot trigger this.
+            if flow.rate <= threshold / 4:
+                if len(current) < self.policy.max_rules:
+                    current[flow.id] = (flow.rate, None)
+                continue
+            if flow.after_silence:
+                baseline, first = 0, None
+            elif flow.id in previous:
+                baseline, first = previous[flow.id]
+            else:
+                continue
+            if first is None:
+                if len(current) < self.policy.max_rules:
+                    current[flow.id] = (baseline, flow.rate)
+                continue
+            # Compare the excess over two bins to one nominal second's budget.
+            # Never feed a summed rate into the model or any mitigation rule.
+            if first + flow.rate - 2 * baseline <= threshold:
+                continue
+            event = self._event("burst_candidate", (switch, flow.port),
+                                reason=f"Possible short burst on switch {switch}, port {flow.port}: "
+                                       f"{round(first)} and {round(flow.rate)} packets/s after {round(baseline)}. "
+                                       "Unconfirmed, no action taken.")
+            if not event.states:  # One informational observation per port per event lifetime.
+                event.states[switch] = "none"
+                self._report(event)
+        self.burst_samples[switch] = (datapath, current, received)
 
     # The connection attempts and refusals per second of a port, or None if nobody has counted all of its packets, or too long ago
     def _flags(self, here, seconds=None):
@@ -337,13 +429,24 @@ class Detection(DescribedPorts, UnknownPorts):
                 "packets_per_second": min(round(flow.rate), MAX_REPORTED_RATE), "probability": decision["probability"],
             } for flow, decision in sorted(rated, key=lambda pair: pair[0].rate, reverse=True)[:CHARTED_FLOWS]])
 
-    # Returns one decision per flow. All flows of a switch go into one request. With one request per
+    def _priority_count(self, datapath, flows):
+        # At most one extra request. Skip small batches and cold histories.
+        if (not self.check_ingress or self.monitor_only or len(flows) <= 4 * PRIORITY_BATCH
+                or len(self.port_samples.get(datapath.id, ())) < 3):
+            return 0
+        for flow in flows[:PRIORITY_BATCH]:
+            if (flow.is_small and flow.key[4] == 6 and SMALL_FLOOD_PKTS_PER_S < flow.rate < MAX_NORMAL_PKTS_PER_S
+                    and self.policy.port(datapath.id, flow.port).kind == "host"):
+                return PRIORITY_BATCH
+        return 0
+
+    # Returns one decision per flow. With one request per
     # flow, a host that talked to 500 addresses held up the detection for everyone by 14 seconds.
-    def _ask_ai(self, flows):
+    def _ask_ai(self, flows, *, fixed_only=False):
         decisions = []
         for i in range(0, len(flows), FLOWS_PER_REQUEST):
             part = flows[i:i + FLOWS_PER_REQUEST]
-            answer = self._predict(part) if time.monotonic() >= self.ai_pause_ends else None
+            answer = self._predict(part) if not fixed_only and time.monotonic() >= self.ai_pause_ends else None
             self.ai_works = answer is not None
             if answer is None:  # Do not wait for the AI again for every part
                 break

@@ -97,12 +97,25 @@ describe('the state of the system', () => {
     test('details of the system need a login', async () => {
         assert.equal((await server.request('GET', '/api/system')).status, 401);
         const health = {
+            port_timing: { total: 4, pending: 0, ready: 1, late: 0, missing: 0, invalid: 0, unmeasured: 3,
+                last: { sequence: 4, switch: '1', flow_xid: 7, port_xid: 8, requested: 12, port_sent_ms: 0.1,
+                    flow_ms: 1, port_ms: 1.823, cutoff_ms: 3, outcome: 'ready' } },
             uptime: 12, memory_mb: 80.5, packets_per_second: 3.5, queue: { waiting: 4, lost: 2, refused: 0, on_disk: true },
             blocks: { installed: 2, dropping: 1 }, rules: 40, max_rules: 10000, ipv6: 'forward', policy: 'lab.json', problems: ['Switch 3 does not support TCP flags'],
         };
         assert.equal((await server.report({ events: [attack({ block: 'dropping', dropped_packets: 5 })], controller: { ...CONTROLLER, ...health } })).status, 200);
         const { json } = await server.request('GET', '/api/system', { token: await server.tokenFor(ADMIN) });
         assert.deepEqual(json.detection.health, { oldest_measurement: 0.8, ...health });
+        const port_timing = { ...health.port_timing, ready: 0, stale: 1,
+            last: { ...health.port_timing.last, outcome: 'stale', paired_ms: 1.9, cutoff_ms: 81 } };
+        assert.equal((await server.report({ controller: { ...CONTROLLER, port_timing } })).status, 200);
+        const updated = await server.request('GET', '/api/system', { token: await server.tokenFor(ADMIN) });
+        assert.deepEqual(updated.json.detection.health.port_timing, port_timing);
+        const invalid = { ...port_timing, last: { ...port_timing.last, paired_ms: -1 } };
+        await server.report({ controller: { ...CONTROLLER, port_timing: invalid } });
+        const rejected = await server.request('GET', '/api/system', { token: await server.tokenFor(ADMIN) });
+        assert.equal(rejected.json.detection.health.port_timing, undefined);
+        assert.match(rejected.json.detection.health.problems[0], /port_timing/);
         assert.deepEqual([json.detection.state, json.detection.active_blocks, json.archive.incidents, json.archive.max_incidents], ['live', 1, 1, 100000]);
         assert.equal(json.archive.waiting_audit_entries, 0);
     });
@@ -111,7 +124,8 @@ describe('the state of the system', () => {
         const token = await server.tokenFor(ADMIN);
         const health = async () => (await server.request('GET', '/api/system', { token })).json.detection.health;
         for (const change of [{ policy: 'a\u011f-politikas\u0131.json' }, { problems: Array(11).fill('x') }, { problems: ['x'.repeat(201)] }, { queue: { waiting: 1 } },
-            { queue: { waiting: 1, lost: 0, refused: 0, on_disk: 'yes' } }, { ipv6: 'maybe' }, { blocks: 3 }, { memory_mb: -1 }]) {
+            { queue: { waiting: 1, lost: 0, refused: 0, on_disk: 'yes' } }, { ipv6: 'maybe' }, { blocks: 3 }, { memory_mb: -1 },
+            { port_timing: { ready: -1 } }]) {
             const event = attack();
             const [name] = Object.keys(change);
             assert.equal((await server.report({ events: [event], controller: { ...CONTROLLER, ...change } })).status, 200, JSON.stringify(change));

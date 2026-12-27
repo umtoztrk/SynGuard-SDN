@@ -106,7 +106,7 @@ class Reporting:
         rows = []
         for event in events.values():
             event.revision += 1
-            rows.append((event.id, event.revision, event.kind not in ("reply", "echo"), self.unsent.epoch + event.started,
+            rows.append((event.id, event.revision, event.kind not in ("reply", "echo", "burst_candidate"), self.unsent.epoch + event.started,
                          self.unsent.epoch + event.last_seen, event.as_report()))
         if rows:
             self.unsent.put(rows)
@@ -170,7 +170,10 @@ class Reporting:
             problems.append("The computer is busy: the switches are measured less often than every second, so floods are found later")
         if self.unsent.problem:
             problems.append("Waiting incidents are not on the disk: " + self.unsent.problem)
+        with self.stats_lock:
+            timing = self.poll_timing.summary() if self.poll_timing.total else None
         return {
+            **({"port_timing": timing} if timing else {}),
             "switches": len(ages), "oldest_measurement": round(max(ages, default=0), 1),
             "ai_works": self.ai_works, "mitigation": "monitor" if self.monitor_only else "block",
             "uptime": round(now - self.started), "memory_mb": memory_in_use(),
