@@ -4,7 +4,7 @@
 #
 # Usage: datalab/run.sh <session> [<session> ...]       for example: datalab/run.sh tree-calm-101 chain-calm-104
 #   PARALLEL  how many sessions at the same time (default 1)
-#   OUTPUT    where the sessions go (default: datasets/pilot, which Git ignores)
+#   OUTPUT    provisioned primary archive, ARCHIVE_BACKUP is the separate backup
 #   SWITCH_SETTINGS=off  records with Open vSwitch as it is, without switch_settings.py
 #   LEAST_FREE_GB  does not start another session below this free space (default 20)
 set -euo pipefail
@@ -24,6 +24,7 @@ if ((pf1)); then
      ${TELEMETRY-counters,record,features} == counters,record,features && ${SWITCH_SETTINGS-on} == on ]] ||
     { echo "PF1 requires serial monitor observations with the frozen settings" >&2; exit 2; }
   OUTPUT="${OUTPUT:-$ROOT/datasets/preflight}"
+  if ((!check_pf1)) && [[ $OUTPUT == "$ROOT/datasets/preflight" ]]; then echo "Use a dedicated archive" >&2; exit 2; fi
   declare -A requested=()
   for name in "$@"; do
     [[ $name =~ ^pf1-(tree|chain|single|routed)-calm-[12]$ ]] ||
@@ -41,46 +42,27 @@ if ((check_pf1)); then
   echo "PF1 argument check only. No containers or recordings started."
   exit 0
 fi
-mkdir -p "${OUTPUT:=$ROOT/datasets/pilot}"; OUTPUT="$(path "$(cd "$OUTPUT" && pwd)")"
+# No Docker operations before admission. Source staging never contains evidence.
+: "${OUTPUT:?Set OUTPUT to a provisioned archive}" "${ARCHIVE_BACKUP:?Set ARCHIVE_BACKUP}"
+export OUTPUT="$(path "$OUTPUT")" ARCHIVE_BACKUP="$(path "$ARCHIVE_BACKUP")"
+export PARALLEL="${PARALLEL:-1}" PYTHONDONTWRITEBYTECODE=1
+cd "$ROOT"
+python -B -m datalab.launch --check "$@"
 SRC="$(path "$(mktemp -d)")"; trap 'rm -rf "${SRC:?}"' EXIT
-COMMIT="$(git -C "$ROOT" rev-parse HEAD)"; IS_CHANGED="$(git -C "$ROOT" status --porcelain -- '*.py' datalab telemetry | head -c 1)"; export COMMIT IS_CHANGED="${IS_CHANGED:+yes}"
-mkdir "$SRC/image" "$SRC/lab"
+COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
+mkdir "$SRC/image" "$SRC/ai" "$SRC/lab" "$SRC/lab/telemetry" "$SRC/lab/datalab"
 cp "$ROOT"/{constraints.txt,requirements-dataset.txt} "$ROOT/datalab/Dockerfile" "$SRC/image/"
-docker build -q -t synguard-datalab "$SRC/image" >/dev/null
-docker build -q -t synguard-datalab-ai "$ROOT" >/dev/null
-cp "$ROOT"/*.py "$SRC/lab/"; cp -r "$ROOT/telemetry" "$ROOT/datalab" "$SRC/lab/"; rm -rf "$SRC"/lab/*/__pycache__
-export PARALLEL="${PARALLEL:-1}"
-
-record() {
-  local name="$1" ai="datalab-$1-ai" lab="datalab-$1" key
-  key="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
-  export CONTROLLER_API_KEY="c$key" SERVICE_API_KEY="s$key"
-  docker rm -f "$lab" "$ai" >/dev/null 2>&1 || true
-  docker run -d --name "$ai" --network none -e SERVICE_API_KEY -e CONTROLLER_API_KEY -e DASHBOARD_URL=http://127.0.0.1:3001 synguard-datalab-ai >/dev/null
-  docker run -d --name "$lab" --privileged --network "container:$ai" -v /lib/modules:/lib/modules:ro -v "$SRC/lab:/lab:ro" -e CONTROLLER_API_KEY -e COMMIT -e IS_CHANGED -e PARALLEL \
-    ${KEEP_RAW+-e KEEP_RAW} ${TELEMETRY+-e TELEMETRY} ${MITIGATION+-e MITIGATION} ${SECONDS_OF_SESSION+-e SECONDS_OF_SESSION} -e PYTHONDONTWRITEBYTECODE=1 synguard-datalab sleep infinity >/dev/null
-  docker exec "$lab" sh -c 'modprobe -a openvswitch sch_htb sch_netem nf_nat xt_MASQUERADE; mkdir -p /var/run/openvswitch' >/dev/null 2>&1
-  if [ "${SWITCH_SETTINGS:-on}" = off ]; then docker exec "$lab" /usr/share/openvswitch/scripts/ovs-ctl --system-id=random start
-  else docker exec -e MALLOC_ARENA_MAX=1 "$lab" /usr/share/openvswitch/scripts/ovs-ctl --system-id=random start; docker exec "$lab" python switch_settings.py on; fi >/dev/null 2>&1
-  local status=0
-  docker exec "$lab" /usr/bin/python3 -m datalab.session "$name" "/tmp/$name" >"$SRC/$name.log" 2>&1 || status=$?
-  docker exec "$lab" python -m datalab.build "/tmp/$name" >>"$SRC/$name.log" 2>&1 || status=$?
-  if ((pf1)); then
-    mkdir "$OUTPUT/$name"
-    docker cp -q "$lab:/tmp/$name/." "$OUTPUT/$name/"
-  else
-    rm -rf "${OUTPUT:?}/$name"; docker cp -q "$lab:/tmp/$name" "$OUTPUT/$name"
-  fi
-  cp "$SRC/$name.log" "$OUTPUT/$name/session.log"
-  docker rm -f "$lab" "$ai" >/dev/null
-  echo "$name: $([ $status = 0 ] && tail -1 "$SRC/$name.log" || echo "FAILED, see $OUTPUT/$name/session.log")"
-}
-
-for name in "$@"; do
-  free="$(df -Pk "$OUTPUT" | awk 'NR==2 {print int($4 / 1048576)}')"
-  [ "$free" -ge "${LEAST_FREE_GB:-20}" ] || { echo "Only $free GB are free. Not started: $name"; continue; }
-  while [ "$(jobs -rp | wc -l)" -ge "$PARALLEL" ]; do sleep 1; done
-  record "$name" &
-  sleep 2
-done
-wait
+cp "$ROOT"/{Dockerfile,constraints.txt,requirements.txt,api_server_xgboost.py,inference_api.py,control_channel.py,xgboost_model.json} "$SRC/ai/"
+cp "$ROOT"/*.py "$SRC/lab/"
+cp "$ROOT"/telemetry/*.py "$SRC/lab/telemetry/"
+cp "$ROOT"/datalab/{*.py,preflight_catalog.json,run.sh} "$SRC/lab/datalab/"
+IS_CHANGED="$(git -C "$ROOT" status --porcelain -- '*.py' datalab telemetry Dockerfile constraints.txt requirements.txt requirements-dataset.txt xgboost_model.json)"
+[[ "$COMMIT" == "$(git -C "$ROOT" rev-parse HEAD)" ]] || { echo "Commit changed during staging" >&2; exit 2; }
+export COMMIT IS_CHANGED="${IS_CHANGED:+yes}"
+# Run the supervisor from the same snapshot as the lab and bind immutable image IDs.
+(cd "$SRC/lab"
+SYNGUARD_STAGE_SHA256="$(python -B -m datalab.versions "$SRC/lab")"
+docker build -q --iidfile "$SRC/lab.id" "$SRC/image" >/dev/null
+docker build -q --iidfile "$SRC/ai.id" "$SRC/ai" >/dev/null
+export SYNGUARD_STAGE_SHA256 SYNGUARD_LAB_IMAGE="$(<"$SRC/lab.id")" SYNGUARD_AI_IMAGE="$(<"$SRC/ai.id")"
+python -B -m datalab.launch "$SRC/lab" "$@")

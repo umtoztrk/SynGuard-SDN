@@ -43,9 +43,11 @@ class Channels(unittest.TestCase):
 
     def test_no_tc_is_unknown_not_zero(self):
         for problem in (FileNotFoundError(), subprocess.TimeoutExpired("tc", 0.5)):
+            folder = self.folder / type(problem).__name__
+            folder.mkdir()
             with patch.object(obs.subprocess, "run", side_effect=problem):
-                obs.record_queues(self.folder, {}, range(2))
-            samples = list(obs.read_rows(self.folder / obs.QUEUE))
+                obs.record_queues(folder, {}, range(2))
+            samples = list(obs.read_rows(folder / obs.QUEUE))
             self.assertEqual([r["status"] for r in samples], ["unavailable"] * 2)
             self.assertEqual(obs.context(obs.queue_intervals(samples, 0), "h4", 0, 1), ("unknown", None))
 
@@ -86,7 +88,9 @@ class Channels(unittest.TestCase):
         self.assertEqual([r["status"] for r in rows], ["late", "unseen"])
         self.assertTrue(all("s1-eth4" in r["return_queue"] for r in rows))
         self.assertEqual(len(manifest.manifest(self.folder.parent)), 4)
-        self.assertIn("c8", obs.summarize(self.folder, run, [])["incomplete"])
+        other = self.folder / "second-analysis"
+        other.mkdir()
+        self.assertIn("c8", obs.summarize(self.folder, run, [], output=other)["incomplete"])
 
     def test_legacy(self):
         self.assertIsNone(obs.summarize(self.folder, {}, []))

@@ -420,15 +420,22 @@ class Tables(unittest.TestCase):
             self.assertEqual(rows[0]["label"], expected)
             self.assertEqual(math.isnan(rows[0]["attack_share"]), expected == labels.UNCERTAIN)
 
-    def test_what_the_attackers_have_sent_is_kept(self):
-        from datalab import build
-        with tempfile.TemporaryDirectory() as folder:
-            folder = Path(folder)
-            names = "controller.log", "run.json", "worker.json", "recording.gz", "features.csv.gz", "links.csv", "policy.json", "client-h1.csv", "attack-a1-h3.json"
-            for name in names:
-                (folder / name).write_text(name)
-            build.tidy(folder, is_all_right=True)
-            self.assertEqual(sorted(path.name for path in folder.rglob("*") if path.is_file()), ["attack-a1-h3.json", "controller.log", "run.json", "worker.json"])
+    def test_build_keeps_all_originals_even_on_failure(self):
+        from datalab import build, manifest
+        from telemetry.archive_paths import new_session
+        from uuid import uuid4
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "derived").mkdir()
+            token = str(uuid4())
+            raw = new_session(root / "raw", token)
+            for name in ("controller.log", "run.json", "worker.json", "recording.gz", "features.csv.gz",
+                         "links.csv", "policy.json", "client-h1.csv", "attack-a1-h3.json", "events.db"):
+                (raw / name).write_bytes(name.encode())
+            expected = manifest.seal(raw)
+            with mock.patch.dict(os.environ, SYNGUARD_ATTEMPT_ID=token), self.assertRaises(OSError):
+                build.build(raw, root / "derived" / str(uuid4()), expected)
+            manifest.verify(raw, expected)
 
     def test_the_tables_hold_everything_that_the_features_need(self):
         from datalab import build
@@ -438,8 +445,12 @@ class Tables(unittest.TestCase):
         self.addCleanup(case.doCleanups)
         stream = b"".join(case.scenario(True).controller.telemetry.frames)
         with tempfile.TemporaryDirectory() as folder:
-            folder = Path(folder)
-            result = worker.work(io.BytesIO(stream), folder, True, True)
+            from telemetry.archive_paths import new_session
+            from uuid import uuid4
+            token = str(uuid4())
+            folder = new_session(Path(folder) / "raw", token)
+            with mock.patch.dict(os.environ, SYNGUARD_ATTEMPT_ID=token):
+                result = worker.work(io.BytesIO(stream), folder, True, True)
             start, counters, ports, decisions, lost = build.counters_table(folder / "recording.gz")
             build.write(counters, folder / "counters.parquet")
             windows, answers = build.features(folder / "counters.parquet", start, ports)
@@ -478,8 +489,12 @@ class Tables(unittest.TestCase):
             ports = b"".join(openflow.PORT.pack(port, NOT_COUNTED if (n, port) == (5, 1) else 100 * n + (20 * n if port == 2 else 0), *[0] * 11, n + 1, 0) for port in (1, 2))
             stream.append(frames.pack_answer(frames.PORTS, frames.Answer(1, 1, n + 0.01, n + 0.01, [as_message(ofp.OFPMP_PORT_STATS, ports)])))
         with tempfile.TemporaryDirectory() as folder:
-            folder = Path(folder)
-            result = worker.work(io.BytesIO(b"".join(stream)), folder, True, True)
+            from telemetry.archive_paths import new_session
+            from uuid import uuid4
+            token = str(uuid4())
+            folder = new_session(Path(folder) / "raw", token)
+            with mock.patch.dict(os.environ, SYNGUARD_ATTEMPT_ID=token):
+                result = worker.work(io.BytesIO(b"".join(stream)), folder, True, True)
             self.assertEqual(result["errors"], 0)
             start, counters, ports, _, _ = build.counters_table(folder / "recording.gz")
             build.write(counters, folder / "counters.parquet")

@@ -1,6 +1,6 @@
-"""Makes the tables of the data set from what session.py has recorded, checks them, and removes what is not needed any more.
+"""Build a fresh derivative from a sealed, read-only raw directory.
 
-    python -m datalab.build <folder of the session>            KEEP_RAW=1 keeps the original recording
+    python -m datalab.build <raw> <new build directory> <raw manifest digest>
 
 session.json         who, when, with which plan, conditions, programs and versions
 counters.parquet     every rule in every answer of every switch. Everything else about the switches can be calculated from it
@@ -27,33 +27,64 @@ import pyarrow as pa
 import pyarrow.csv
 import pyarrow.parquet as pq
 
-from datalab import coverage, diagnostics, labels, quality
+from datalab import archive, coverage, diagnostics, labels, manifest, quality, versions
+from telemetry.archive_paths import check_directory, exclusive_json
 from datalab.networks import NETWORKS
-from telemetry import frames, openflow, schema
+from telemetry import frames, openflow, recording as protocol, schema
 from telemetry.counters import FLAGS, SYN, Counter, Sample, counts
 from telemetry.worker import Calculator
 
-TABLE_VERSION = "1.4.0"                # Of the files and their columns. The features have a version of their own
+TABLE_VERSION = versions.TABLE_VERSION                # Of the files and their columns. The features have a version of their own
 OUTSIDE = "10.0.0.250"                 # See session.py
 EMPTY = "empty"                        # A switch without any rule has answered as well
 NAMES = pa.dictionary(pa.int32(), pa.string())
+U64, U32, U8 = pa.uint64(), pa.uint32(), pa.uint8()
+POLL_KEY = [("switch_id", U64), ("connection_id", U64), ("poll_id", U64), ("xid", U32), ("request_kind", U8)]
+PART_COLUMNS = pa.schema([*POLL_KEY, ("frame_seq", U64), ("part_index", U32)])
+POLL_COLUMNS = pa.schema([*POLL_KEY, ("poll_seq", U64), ("frame_seq", U64), ("requested_ns", U64),
+                          ("first_reply_ns", U64), ("first_reply_ns_reason", U8), ("last_reply_ns", U64),
+                          ("last_reply_ns_reason", U8), ("part_count", U32), ("reply_status", U8)])
+V2_ONLY = ("poll_id", "xid", "frame_seq", "requested_ns", "first_reply_ns", "last_reply_ns")
+ANSWER_COLUMNS = [*POLL_KEY, ("frame_seq", U64), ("requested_ns", U64), ("first_reply_ns", U64),
+                  ("last_reply_ns", U64), ("part_index", U32), *((name + "_reason", U8) for name in V2_ONLY)]
 COUNTER_COLUMNS = pa.schema([
-    ("answer", pa.int32()), ("switch", pa.int64()), ("connection", pa.int32()), ("requested", pa.float64()), ("received", pa.float64()),
+    ("answer", pa.int32()), ("switch", U64), ("connection", U64), ("requested", pa.float64()), ("received", pa.float64()),
     ("table", pa.int16()), ("priority", pa.int32()), ("cookie", pa.uint64()), ("kind", NAMES), ("port", pa.int64()), ("eth_src", NAMES), ("eth_dst", NAMES),
     ("ipv4_src", NAMES), ("ipv4_dst", NAMES), ("ip_proto", pa.int16()), ("tcp_flags", NAMES), ("packets", pa.uint64()), ("bytes", pa.uint64()),
-    ("age", pa.float64()), ("idle_timeout", pa.int32()), ("hard_timeout", pa.int32())])
+    ("age", pa.float64()), ("idle_timeout", pa.int32()), ("hard_timeout", pa.int32()), *ANSWER_COLUMNS])
 
 
 def ports_table(rows):
     """A counter that the switch does not support is the largest number of 64 bits, so the columns need the full range."""
-    return pa.Table.from_pylist(rows, pa.schema([(name, pa.float64() if name == "at" else pa.int64() if name in ("switch", "port") else pa.uint64()) for name in rows[0]]))
+    types = dict(ANSWER_COLUMNS, at=pa.float64(), requested=pa.float64())
+    return pa.Table.from_pylist(rows, pa.schema([(name, types.get(name, U64)) for name in rows[0]]))
+
+
+def _correlation(answer, request_kind):
+    # The v1 port request field was a duplicate of reception, not a timestamp.
+    info = dict(getattr(answer, "meta", {}), switch_id=answer.switch,
+                connection_id=answer.connection, request_kind=request_kind)
+    info.update({name + "_reason": 0 if name in info else 6 for name in V2_ONLY})
+    return info
+
+
+def _poll_row(content):
+    row = dict(content, request_kind=protocol.KINDS.index(content["request_kind"]))
+    if "reply_status" in content:
+        status = content["reply_status"]
+        row["reply_status"] = protocol.STATUS.index(status)
+        reason = {"complete": 0, "partial": 5, "timeout": 3, "reset": 4, "send_error": 2}[status]
+        for name in ("first_reply_ns", "last_reply_ns"):
+            row[name + "_reason"] = reason if row[name] is None else 0
+    return row
 
 
 def write(table, path):
-    pq.write_table(table, path, compression="zstd", compression_level=9)
+    with path.open("xb") as output:
+        pq.write_table(table, output, compression="zstd", compression_level=9)
 
 
-def counters_table(recording):
+def counters_table(recording, *, polls=None, parts=None):
     """Reads the recording. Returns its first frame, all rules, the counters of the ports, and the decisions of the controller."""
     start, columns, ports, decisions = None, {name: [] for name in COUNTER_COLUMNS.names}, [], []
     answer = lost = 0
@@ -64,11 +95,22 @@ def counters_table(recording):
             decisions.append(content)
         elif kind == frames.LOST:
             lost += content["frames"]
+        elif kind == frames.POLL_END and polls is not None:
+            polls.append(_poll_row(content))
+        elif kind == frames.PART and parts is not None:
+            parts.append(_poll_row(content))
         elif kind == frames.PORTS:
-            ports += [{"at": content.received, "switch": content.switch, **port} for message in content.messages for port in openflow.ports(message)]
+            identity = _correlation(content, 1)
+            for index, message in enumerate(content.messages):
+                for port in openflow.ports(message):
+                    ports.append(dict(at=content.received, switch=content.switch, connection=content.connection,
+                                      requested=content.requested if hasattr(content, "meta") else None,
+                                      **{name: identity.get(name) for name, _ in ANSWER_COLUMNS if name != "part_index"},
+                                      part_index=index, **port))
         elif kind == frames.COUNTERS:
-            rules = openflow.rules(content.messages)
-            for rule in rules or [None]:
+            identity = _correlation(content, 0)
+            rules = [(i, rule) for i, message in enumerate(content.messages) for rule in openflow.rules([message])]
+            for index, rule in rules or [(0, None)]:
                 values = answer, content.switch, content.connection, content.requested, content.received
                 if rule is None:
                     values += (0, 0, 0, EMPTY, *[None] * 7, 0, 0, 0.0, 0, 0)
@@ -79,23 +121,29 @@ def counters_table(recording):
                                target[0] if isinstance(target, tuple) else target, match.get("ipv4_src"), match.get("ipv4_dst"), match.get("ip_proto"),
                                f"{flags[0]}/{flags[1]}" if isinstance(flags, tuple) else None, rule.packet_count, rule.byte_count,
                                rule.duration_sec + rule.duration_nsec / 1e9, rule.idle_timeout, rule.hard_timeout)
+                identity["part_index"] = index
+                values += tuple(identity.get(name) for name, _ in ANSWER_COLUMNS)
                 for name, value in zip(COUNTER_COLUMNS.names, values, strict=True):
                     columns[name].append(value)
             answer += 1
     return start, pa.table({name: pa.array(values, COUNTER_COLUMNS.field(name).type) for name, values in columns.items()}, COUNTER_COLUMNS), ports, decisions, lost
 
 
-def samples(path):
+def samples(path, *, with_seq=False):
     """The answers of the switches in counters.parquet, as the features need them. This is all that somebody needs to calculate new ones."""
     names = ["answer", "switch", "connection", "requested", "received", "table", "priority", "kind", "port", "eth_src", "eth_dst", "ipv4_src", "ipv4_dst", "ip_proto", "packets", "bytes", "age"]
-    current, rows, head = None, [], None
+    current, rows, head, seq = None, [], None, None
+    if with_seq:
+        names.append("frame_seq")
     used = {openflow.FLOW, openflow.WIDE, openflow.UNMEASURED, openflow.LIMITED, openflow.DEFAULT, *FLAGS}
     for batch in pq.ParquetFile(path).iter_batches(columns=names):
-        for number, switch, connection, requested, received, table, priority, kind, port, source_card, target_card, source, target, protocol, packets, size, age in zip(
+        for number, switch, connection, requested, received, table, priority, kind, port, source_card, target_card, source, target, protocol, packets, size, age, *order in zip(
                 *(batch.column(name).to_pylist() for name in names)):
             if number != current:
                 if head:
-                    yield Sample(*head, rows, counts(rows))
+                    result = Sample(*head, rows, counts(rows))
+                    yield (seq, result) if with_seq else result
+                seq = order[0] if with_seq else None
                 current, rows, head = number, [], (switch, connection, requested, received)
             if kind == openflow.OTHER:  # Tables before version 1.1.0
                 kind = openflow.kind_of_rest(table, priority, port)
@@ -107,7 +155,8 @@ def samples(path):
                     key = source, target
                 rows.append(Counter(kind, port, key, packets, size, age))
     if head:
-        yield Sample(*head, rows, counts(rows))
+        result = Sample(*head, rows, counts(rows))
+        yield (seq, result) if with_seq else result
 
 
 def readings(ports):
@@ -120,13 +169,28 @@ def features(path, start, ports=()):
     """ports: rows of ports.parquet. Returns the windows, and for each answer when it was requested and received, the interval, and the connection attempts per port."""
     calculator, windows, answers = Calculator(), [], []
     calculator.start(start)
-    waiting = deque(readings(ports))
-    for sample in samples(path):
-        while waiting and waiting[0][1] <= sample.received:  # As in the live system: what comes later is not known yet
-            calculator.ports_of(*waiting.popleft())
-        if not sample.is_counting:  # As in Calculator.rows_of
+    # v2 must respect arrival order, even for equal clocks or a late port.
+    # In v1 only the order of the recorded monotonic times was available.
+    v2 = start.get("recording_version") == 2
+    if v2:
+        waiting = deque()
+        for seq, group in groupby(sorted(ports, key=lambda row: row["frame_seq"]), key=lambda row: row["frame_seq"]):
+            first, *rest = group
+            values = {row["port"]: (row["rx_packets"], row["duration_sec"] + row["duration_nsec"] / 1e9)
+                      for row in (first, *rest)}
+            if len(values) != len(rest) + 1:
+                raise ValueError("Duplicate port in one answer")
+            waiting.append((seq, first["switch"], first["at"], values, first["connection_id"]))
+        ordered = samples(path, with_seq=True)
+    else:
+        waiting = deque((at, switch, at, values) for switch, at, values in readings(ports))
+        ordered = ((item.received, item) for item in samples(path))
+    for position, sample in ordered:
+        while waiting and waiting[0][0] <= position:
+            calculator.ports_of(*waiting.popleft()[1:])
+        if not sample.is_counting:
             continue
-        measured = calculator.meter.read(sample)
+        measured = calculator.measure(sample)
         windows += calculator.windows.add(measured)
         answers.append({"switch": sample.switch, "requested": sample.requested, "received": sample.received, "interval": measured.interval,
                         "syn": {port: rate for (kind, port), rate in measured.flags.items() if kind == SYN}})
@@ -167,7 +231,7 @@ def write_decisions(path, decisions, windows, ports):
 
 
 def write_csv(path, rows, names):
-    with open(path, "w", encoding="utf-8", newline="") as file:
+    with open(path, "x", encoding="utf-8", newline="") as file:
         writer = csv.DictWriter(file, names, extrasaction="ignore", lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
@@ -316,58 +380,91 @@ def is_quiet(run, attacks):
     return quiet if begin else lambda *_: False
 
 
-def build(folder):
-    run = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+def build(raw, folder, expected):
+    from uuid import UUID
+    raw = check_directory(raw)
+    check_directory(folder.parent)
+    if (raw.name != "raw" or folder.parent.name != "derived" or
+            any(os.path.lexists(parent / "manifest.jsonl") for parent in folder.absolute().parents) or
+            str(UUID(folder.name)) != folder.name or folder.absolute().is_relative_to(raw)):
+        raise ValueError("Expected a separate, new derived/<UUID> directory")
+    manifest.verify(raw, expected)
+    context = archive.validate_raw(raw, os.environ["SYNGUARD_ATTEMPT_ID"])
+    builder = versions.build_metadata(Path(__file__).resolve().parents[1])
+    folder.mkdir(mode=0o700)
+    exclusive_json(folder / "source.json", {"raw_manifest": expected, "build_id": folder.name,
+                                              "recorded": versions.validate(context), "builder": builder})
+    accepted = _tables(raw, folder)
+    manifest.verify(raw, expected)
+    return accepted
+
+
+def _tables(raw, folder):
+    run = json.loads((raw / "run.json").read_text(encoding="utf-8"))
     plan, net = run["plan"], NETWORKS[run["plan"]["network"]]
-    end = run["begin"] + float(os.environ.get("SECONDS_OF_SESSION", plan["seconds"]))
-    start, counters, ports, decisions, lost = counters_table(folder / "recording.gz")
+    end = run["begin"] + plan["seconds"]
+    polls, parts = [], []
+    start, counters, ports, decisions, lost = counters_table(raw / "recording.gz", polls=polls, parts=parts)
+    identity = {"attempt_id": start["attempt_id"], "clock_id": start["clock_id"], "table_version": TABLE_VERSION,
+                "telemetry_version": start["telemetry_version"], "request_kind": ",".join(protocol.KINDS),
+                "reply_status": ",".join(protocol.STATUS)}
+    write(pa.Table.from_pylist(polls, POLL_COLUMNS.with_metadata(identity)), folder / "polls.parquet")
+    write(pa.Table.from_pylist(parts, PART_COLUMNS.with_metadata(identity)), folder / "poll_parts.parquet")
+    counters = counters.replace_schema_metadata(identity)
     write(counters, folder / "counters.parquet")
     if ports:
-        write(ports_table(ports), folder / "ports.parquet")
+        write(ports_table(ports).replace_schema_metadata(identity), folder / "ports.parquet")
     windows, answers = features(folder / "counters.parquet", start, ports)
-    compared, different = differences(windows, folder / "features.csv.gz")
-    attacks, links, clients = attacks_of(folder, run, net), read_csv(folder / "links.csv"), clients_table(folder, run)
+    compared, different = differences(windows, raw / "features.csv.gz")
+    attacks, links, clients = attacks_of(raw, run, net), read_csv(raw / "links.csv"), clients_table(raw, run)
     label_all(windows, answers, attacks, run, net, end - run["begin"], coverage.missing_packets(folder / "counters.parquet"))
     write(windows_table(windows), folder / "windows.parquet")
     attack_rows = labels_table(run, attacks, windows, answers, links)
     write_csv(folder / "labels.csv", attack_rows, ["attack", "kind", "tool", "group", "host", "switch", "port", "target_host", "target", "target_port", "sources", "size", "planned_start", "planned_seconds",
               "planned_rate", "peak_rate", "start", "end", "sent", "sent_rate", "seen", "extra", "usual_rate", "unseen_seconds", "counted", "in_windows", "windows", "is_alone"])
     write_csv(folder / "clients.csv", clients, ["job", "host", "profile", "server", "second", "asked", "answered", "bytes", "median_ms", "p95_ms", "expected"])
-    write(pyarrow.csv.read_csv(folder / "links.csv"), folder / "links.parquet")
+    write(pyarrow.csv.read_csv(raw / "links.csv"), folder / "links.parquet")
     write_decisions(folder / "decisions.csv", decisions, windows, ports)
-    worker = json.loads((folder / "worker.json").read_text(encoding="utf-8"))
-    log = (folder / "controller.log").read_text(encoding="utf-8", errors="replace")
+    worker = json.loads((raw / "worker.json").read_text(encoding="utf-8"))
+    log = (raw / "controller.log").read_text(encoding="utf-8", errors="replace")
 
     checks = [quality.check("recorded without an error", run["error"] or run["problems"] or "", "", not run["error"] and not run["problems"]),
               quality.check("the controller has worked without an error", log.count("[!]") + log.count("Traceback"), 0, "[!]" not in log and "Traceback" not in log,
                             "; ".join([line for line in log.splitlines() if "[!]" in line or "Error" in line][:5]))]
     checks += quality.answers(answers, run["begin"], end, net.switches)
     checks += [quality.check("live and recorded features are the same", len(different), 0, not different, f"{compared} values compared. {different[:3] if different else ''}"),
-               quality.check("nothing was lost on the way to the recording", lost + worker["lost_frames"] + worker["errors"], 0, not (lost or worker["lost_frames"] or worker["errors"] or worker["stopped"]), worker["stopped"])]
+               quality.recording_loss(lost, worker, archive.read(raw / "producer.json"))]
     spans = [(attack.record.first - run["begin"], attack.record.last - run["begin"]) for attack in attacks if isinstance(attack, labels.Attack)]
     # A pause of the copies lasts ten seconds, so it can go on after the flood that has caused it
     checks += quality.unmeasured(windows, lambda offset: offset > 0 and not any(start <= offset <= end + 12 for start, end in spans))
     checks += quality.attack_rates(attack_rows) + quality.honest_answers(clients, is_quiet(run, attacks)) + quality.labels_and_counters(attack_rows)
     checks += quality.everybody_worked(plan["jobs"], clients, end - run["begin"])
     checks += quality.values(windows, schema.FEATURES, {"completed_share"})
-    observation = diagnostics.summarize(folder, run, clients)
+    observation = diagnostics.summarize(raw, run, clients, output=folder)
     if observation is not None:
         checks.append(quality.check("service observations complete", len(observation["incomplete"]), 0,
                                     not observation["incomplete"], ", ".join(observation["incomplete"]), is_required=False))
     accepted = quality.is_accepted(checks)
-    load = read_csv(folder / "load.csv")
-    (folder / "session.json").write_text(json.dumps({
+    load = read_csv(raw / "load.csv")
+    exclusive_json(folder / "session.json", {
+        "attempt_id": run["attempt_id"], "versions_recorded": versions.validate(start),
+        "clock_id": start["clock_id"], "start_mono_ns": start["start_mono_ns"], "start_utc_ns": start["start_utc_ns"],
         **({"observation_version": observation["version"], "elapsed_monotonic": observation["monotonic_seconds"],
             "crowd_rng": observation["crowd_rng"]} if observation is not None else {}),
         "session": plan["session"], "scenario": plan["scenario"], "seed": plan["seed"], "table_version": TABLE_VERSION, "feature_version": schema.FEATURE_VERSION,
         "feature_fingerprint": schema.fingerprint(), "commit": run["commit"], "code_was_changed": bool(run["is_changed"]), "clock_at_start": run["begin"], "started": run["started"], "ended": run["ended"],
         "mitigation": start["mitigation"], "telemetry": start["telemetry"], "policy": start["policy"], "plan": plan, "happened": run["happened"], "sessions_at_the_same_time": run["parallel"],
-        "versions": run["versions"], "computer": run["computer"], "switch_settings": run.get("switch_settings", {}), "worker": worker, "processor_share": processor_share(load)}, indent=1), encoding="utf-8")
-    (folder / "quality_report.json").write_text(json.dumps({"session": plan["session"], "accepted": accepted, "checks": checks}, indent=1), encoding="utf-8")
-    tidy(folder, is_all_right=not different)
+        "versions": run["versions"], "computer": run["computer"], "switch_settings": run.get("switch_settings", {}), "worker": worker, "processor_share": processor_share(load)})
+    exclusive_json(folder / "quality_report.json", {"session": plan["session"], "accepted": accepted, "checks": checks})
+    # Preserve the existing tabular interface without moving any source files.
+    import shutil
+    for source in [raw / "load.csv", *raw.glob("observation-*.csv")]:
+        with source.open("rb") as src, (folder / source.name).open("xb") as dst:
+            shutil.copyfileobj(src, dst)
     size = sum(path.stat().st_size for path in folder.iterdir() if path.is_file())
     failed = [one["check"] for one in checks if one["required"] and not one["passed"]]
     print(f"{'accepted' if accepted else 'REJECTED: ' + '; '.join(failed)}. {len(windows)} windows, {counters.num_rows} counters, {size / 2 ** 20:.1f} MB")
+    return accepted
 
 
 def processor_share(load):
@@ -377,21 +474,5 @@ def processor_share(load):
     return {"median": round(shares[len(shares) // 2], 3), "p95": round(shares[int(len(shares) * 0.95)], 3), "most": round(shares[-1], 3)} if shares else {}
 
 
-def tidy(folder, is_all_right):
-    """Everything of the deleted files is in the tables. The logs stay, and what the attackers have sent, to make the labels again."""
-    logs = folder / "logs"
-    logs.mkdir(exist_ok=True)
-    for name in ("controller.log", "run.json", "worker.json", *(path.name for path in folder.glob("attack-*.json"))):
-        (folder / name).replace(logs / name)
-    for path in (*folder.glob("client-*.csv"), *folder.glob("sink-*.csv"), *folder.glob("ready-*"), *folder.glob("events.db*"),
-                 folder / "links.csv", folder / "policy.json"):
-        path.unlink()
-    for name in ("recording.gz", "features.csv.gz"):
-        if is_all_right and not os.environ.get("KEEP_RAW"):
-            (folder / name).unlink()
-        else:
-            (folder / name).replace(logs / name)
-
-
 if __name__ == "__main__":
-    build(Path(sys.argv[1]))
+    sys.exit(0 if build(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]) else 3)

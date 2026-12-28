@@ -28,7 +28,7 @@ def clock_sample(previous=None):
 
 
 def record_clock(folder, ticks):
-    with (folder / CLOCK).open("w", encoding="ascii", newline="") as stream:
+    with (folder / CLOCK).open("x", encoding="ascii", newline="") as stream:
         out = csv.writer(stream)
         out.writerow(("mono_ns", "unix_ns", "read_span_ns", "offset_change_ns", "step"))
         previous = None
@@ -77,7 +77,7 @@ def queue_sample(interfaces):
 
 
 def record_queues(folder, interfaces, ticks):
-    with (folder / QUEUE).open("w", encoding="ascii", newline="") as stream:
+    with (folder / QUEUE).open("x", encoding="ascii", newline="") as stream:
         out = csv.writer(stream)
         out.writerow(("at", "query_ms", "status", "host", "device", "kind", "handle",
                       "parent", "drops", "qlen", "backlog_bytes", "overlimits", "packets"))
@@ -184,8 +184,9 @@ def queue_summary(rows):
     return result
 
 
-def summarize(folder, run, clients):
+def summarize(folder, run, clients, *, output=None):
     """Post-processing only. Old recordings have no timing or queue evidence."""
+    output = folder if output is None else output
     if "observation_version" not in run:
         return None
     from datalab.client_observation import CROWD_RNG, FIELDS
@@ -200,7 +201,7 @@ def summarize(folder, run, clients):
     expected = defaultdict(Counter)
     for row in clients:
         expected[row["job"]].update(asked=row["asked"], answered=row["answered"])
-    with (folder / CONTEXT).open("w", newline="", encoding="utf8") as stream:
+    with (output / CONTEXT).open("x", newline="", encoding="utf8") as stream:
         writer = csv.writer(stream)
         writer.writerow((*FIELDS, "host", "return_queue", "sampled_peak_qlen"))
         for job in run["plan"]["jobs"]:
@@ -228,5 +229,6 @@ def summarize(folder, run, clients):
                        for q in result["queues"].get(host, {}).values()):
                 result["incomplete"].append(f"{key}.return_queue")
             result["jobs"][key] = dict(profile=job["profile"], host=host, users=dict(users))
-    (folder / SUMMARY).write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf8")
+    with (output / SUMMARY).open("x", encoding="utf8") as stream:
+        json.dump(result, stream, indent=2, allow_nan=False)
     return result

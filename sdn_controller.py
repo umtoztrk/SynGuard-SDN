@@ -33,6 +33,7 @@ from network_policy import DEFAULTS, load_policy
 from reporting import Reporting
 from telemetry.counter_consistency import MARGIN as COUNTER_MARGIN
 from telemetry.poll_timing import PollTiming
+from telemetry.poll_trace import PollTrace
 import switch_rules
 from switch_rules import (
     ARP, CARD_PRIORITY, COUNT, FORGED_PRIORITY, FORWARD, FORWARD_COOKIE, FORWARD_PRIORITY, IPV4, IPV6,
@@ -213,6 +214,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.asked = {}  # Per switch: when each of these requests was sent.
         self.port_polls = {}  # One outstanding port request per switch.
         self.poll_timing = PollTiming()
+        self.poll_trace = PollTrace()
         self.port_samples = {}  # Immutable snapshots of the latest four replies.
         self.deferred_at = keep(BLOCK_SECONDS, when=0)
         # Only local host ports can trigger the model's ingress cross-check.
@@ -238,6 +240,10 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.uncounted = set()  # Switches that cannot count packets.
         self.report_session = self._ai_session(key)
         self.telemetry = self._start_telemetry(os.environ)  # None, unless somebody records a data set
+        if self.telemetry and self.telemetry.records_polls and os.environ.get("SYNGUARD_DRAIN") == "1":
+            from telemetry.shutdown import drain
+            threading.Thread(target=drain, args=(self, sys.stdin.buffer, say),
+                             name="telemetry-shutdown", daemon=True).start()
 
         # Starts the background threads to collect and evaluate intelligence upon controller startup.
         self.monitor_thread = hub.spawn(self._forever, self._monitor)
@@ -368,9 +374,8 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
                 # OS-Ken ends the threads of a lost connection only when something is sent. Nobody would do that any
                 # more, so with every interruption two threads would wait for ever.
                 hub.spawn(old.send, b"", True)
-            self.datapaths[datapath.id] = datapath
             self.connected[datapath.id] = time.monotonic()
-            self._forget_requests(datapath.id)  # Forget what the old connection still owed us
+            self._replace_connection(datapath.id, datapath)
             # The switch may have lost its rules, so do not rely on what was installed before
             for notes in (self.installed, self.sources, self.new_hosts, self.blocked_hosts, self.without_rule, self.exact_since, self.exact_flags):
                 for key in [key for key in list(notes) if key[0] == datapath.id]:  # The evaluation can add to them meanwhile
@@ -384,8 +389,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         # Only remove it if it is still the current connection, or nobody watches the switch.
         elif ev.state == DEAD_DISPATCHER:
             if self.datapaths.get(datapath.id) is datapath:
-                del self.datapaths[datapath.id]
-                self._forget_requests(datapath.id)
+                self._replace_connection(datapath.id, None)
 
     # Whoever was connected there may appear somewhere else. The old rules would keep sending to this port
     # for as long as somebody uses them.
@@ -409,8 +413,16 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
                 for homes in self.home_ports.values():
                     homes.pop(mac, None)
 
-    def _forget_requests(self, dpid):
+    def _replace_connection(self, dpid, current):
         with self.stats_lock:
+            # Do not let the monitor start polling a new connection while we
+            # are still forgetting what the previous one owed us.
+            if self.datapaths.get(dpid) is not current:
+                self.poll_trace.disconnect(dpid)
+            if current is None:
+                self.datapaths.pop(dpid, None)
+            else:
+                self.datapaths[dpid] = current
             self.stats_requested.pop(dpid, None)
             self.answers.pop(dpid, None)
             self.asked.pop(dpid, None)
@@ -1000,11 +1012,36 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             # Nothing new is requested while the last answer is still being evaluated, so the
             # queue cannot grow. A busy system measures less often instead of falling behind.
             with self.stats_lock:
+                if self.datapaths.get(dp.id) is not dp:
+                    continue
                 is_due = time.monotonic() - self.stats_requested.get(dp.id, -EVALUATING) > STATS_TIMEOUT_SECONDS
                 if is_due:
                     self.stats_requested[dp.id] = time.monotonic()
+                else:
+                    self.poll_trace.expire(dp.id)
             if is_due:
                 self._request_stats(dp)  # Request counter data.
+
+    def _finish_poll_trace(self):
+        with self.stats_lock:
+            self.poll_trace.finish()
+
+    def _stats_xid(self, datapath, request, trace):
+        with self.xid_lock:
+            datapath.set_xid(request)
+            if trace:
+                trace.reserve(request)
+
+    def _send_stats(self, datapath, request, trace, meta):
+        # A send may yield to a reply, a disconnect or shutdown. The request
+        # is already registered and only that exact request can fail here.
+        sent = False
+        try:
+            sent = datapath.send_msg(request)
+        finally:
+            if sent is False and meta:
+                with self.stats_lock:
+                    trace.send_error(meta)
 
     # Function requesting Flow statistics from the switch.
     def _request_stats(self, datapath):
@@ -1012,29 +1049,35 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         # Half an answer is useless: the missing flows would look finished. A late answer that has
         # not started yet is still welcome, otherwise a slow switch would never be measured.
         request = datapath.ofproto_parser.OFPFlowStatsRequest(datapath)
-        with self.xid_lock:
-            datapath.set_xid(request)
         with self.stats_lock:
+            if self.datapaths.get(datapath.id) is not datapath:
+                return
+            trace = self.poll_trace.begin(datapath, self.telemetry)
+            self._stats_xid(datapath, request, trace)
             late = [xid for xid, parts in self.answers.get(datapath.id, {}).items() if not parts][-2:]
             self.answers[datapath.id] = {xid: [] for xid in (*late, request.xid)}
             asked = self.asked.get(datapath.id, {}) | {request.xid: time.monotonic()}
             self.asked[datapath.id] = {xid: asked.get(xid, 0) for xid in self.answers[datapath.id]}
             if check_here:
                 self.poll_timing.begin(datapath, request.xid, asked[request.xid])
-        datapath.send_msg(request)
+            flow = trace.request(request, "flow") if trace else None
+        self._send_stats(datapath, request, trace, flow)
         if any(block.meter and block.dpid == datapath.id for block in list(self.rules.values())):
             datapath.send_msg(datapath.ofproto_parser.OFPMeterStatsRequest(datapath, 0, datapath.ofproto.OFPM_ALL))
         if check_here or self.telemetry and self.telemetry.asks_for_more:
             ports = datapath.ofproto_parser.OFPPortStatsRequest(datapath, 0, datapath.ofproto.OFPP_ANY)
-            if check_here:
-                with self.xid_lock:
-                    datapath.set_xid(ports)
+            port = None
+            if check_here or trace:
                 with self.stats_lock:
                     if self.datapaths.get(datapath.id) is not datapath:
                         return
-                    self.port_polls[datapath.id] = ports.xid, asked[request.xid]
-                    self.poll_timing.sent(datapath, request.xid, ports.xid, time.monotonic())
-            datapath.send_msg(ports)
+                    self._stats_xid(datapath, ports, trace)
+                    if check_here:
+                        self.port_polls[datapath.id] = ports.xid, asked[request.xid]
+                        self.poll_timing.sent(datapath, request.xid, ports.xid, time.monotonic())
+                    if trace:
+                        port = trace.request(ports, "port", flow["poll_id"])
+            self._send_stats(datapath, ports, trace, port)
 
     @set_ev_cls(ofp_event.EventOFPPortStatsReply, MAIN_DISPATCHER)
     def _port_stats_reply_handler(self, ev):
@@ -1042,7 +1085,11 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         dpid = msg.datapath.id
         if self.datapaths.get(dpid) is not msg.datapath:
             return
-        if self.telemetry:
+        if getattr(self.telemetry, "records_polls", False):
+            received_ns = time.monotonic_ns()
+            with self.stats_lock:
+                self.poll_trace.reply(msg, "port", received_ns)
+        elif self.telemetry:
             self.telemetry.ports(msg.datapath, msg.buf, now)
         if self.check_ingress:
             with self.stats_lock:
@@ -1088,21 +1135,26 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
     @set_ev_cls(ofp_event.EventOFPFlowStatsReply, MAIN_DISPATCHER)
     def _flow_stats_reply_handler(self, ev):
         msg = ev.msg
-        if self.datapaths.get(msg.datapath.id) is not msg.datapath:
-            return  # Left over from a connection that has ended
+        trace = getattr(self.telemetry, "records_polls", False)
+        if trace:
+            received_ns = time.monotonic_ns()
         with self.stats_lock:
+            if self.datapaths.get(msg.datapath.id) is not msg.datapath:
+                return  # Left over from a connection that has ended
+            received = time.monotonic()  # Exclude any time spent copying the raw part.
+            if trace:
+                self.poll_trace.reply(msg, "flow", received_ns)
             parts = self.answers.get(msg.datapath.id, {}).get(msg.xid)
             if parts is None:
                 return  # The rest of an answer that was given up
-            parts.append((msg.body, msg.buf if self.telemetry else None))
+            parts.append((msg.body, msg.buf if self.telemetry and not trace else None))
             # A switch with many rules splits its answer into several messages
             if msg.flags & msg.datapath.ofproto.OFPMPF_REPLY_MORE:
-                self.stats_requested[msg.datapath.id] = time.monotonic()  # The next part has its own time limit
+                self.stats_requested[msg.datapath.id] = received  # The next part has its own time limit
                 return
             del self.answers[msg.datapath.id]
             requested = self.asked.get(msg.datapath.id, {}).get(msg.xid, 0)
             self.stats_requested[msg.datapath.id] = EVALUATING
-            received = time.monotonic()
             self.poll_timing.flow(msg.datapath, msg.xid, received, self.port_samples.get(msg.datapath.id, ()))
         self.stats_queue.put((msg.datapath, [stat for body, _ in parts for stat in body], requested, [message for _, message in parts], received))
 
@@ -1111,7 +1163,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         if self.datapaths.get(datapath.id) is not datapath:
             return  # The switch has reconnected since
         try:
-            if self.telemetry:
+            if self.telemetry and not getattr(self.telemetry, "records_polls", False):
                 self.telemetry.counters(datapath, messages, requested, received)
             self._check_blocks(datapath, stats, requested, received)
             self._judge(datapath, self._measure(datapath, stats, received, requested), received)

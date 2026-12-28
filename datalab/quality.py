@@ -22,6 +22,25 @@ def check(name, value, limit, is_passed, detail="", is_required=True):
     return {"check": name, "value": value, "limit": limit, "passed": bool(is_passed), "required": is_required, "detail": detail}
 
 
+def recording_loss(lost, worker, producer):
+    """One loss seen by several observers is still one loss. Never add their counts."""
+    def count(value):
+        if type(value) is not int or value < 0:
+            raise ValueError("Invalid recording count")
+        return value
+
+    attempted, enqueued, dropped, last = (count(producer[key]) for key in ("attempted", "enqueued", "dropped", "last_seq"))
+    persisted, observed, notified, errors, writes = (count(worker[key]) for key in
+                                                     ("persisted", "frames", "lost_frames", "errors", "write_errors"))
+    consistent = (attempted == last == enqueued + dropped and enqueued == observed == persisted
+                  and count(lost) == notified == dropped)
+    missing = max(attempted - persisted, dropped, notified, lost)
+    detail = (f"attempted={attempted} enqueued={enqueued} dropped={dropped} persisted={persisted} "
+              f"notified={notified} gaps={lost} errors={errors} write_errors={writes} stopped={worker['stopped']}")
+    return check("nothing was lost on the way to the recording", missing, 0,
+                 consistent and attempted > 0 and not (missing or worker["stopped"] or errors or writes), detail)
+
+
 def answers(rows, begin, end, switches):
     """rows: switch, requested, received and interval of each answer."""
     inside = [row for row in rows if row["interval"] is not None and begin <= row["received"] <= end]

@@ -20,7 +20,8 @@ from mininet.link import TCLink
 from mininet.net import VERSION, Mininet
 from mininet.node import Node, OVSBridge, OVSSwitch, RemoteController
 
-from datalab import attacks, diagnostics, plan as plans
+from datalab import attacks, diagnostics, plan as plans, versions
+from telemetry.shutdown import request_close
 from datalab.networks import INSIDE, NETWORKS, PLAIN, ROUTER
 import switch_settings
 
@@ -78,7 +79,7 @@ class Observer:
             self.is_done.wait(due - time.monotonic())
 
     def links(self):
-        with open(self.folder / "links.csv", "w", encoding="ascii") as file:
+        with open(self.folder / "links.csv", "x", encoding="ascii") as file:
             file.write("at,computer,rx_bytes,rx_packets,rx_dropped,tx_bytes,tx_packets,tx_dropped\n")
             for _ in self.every(LINK_SECONDS):
                 for name, pid in self.computers.items():
@@ -98,7 +99,7 @@ class Observer:
             fields = Path(f"/proc/{pid}/stat").read_text(encoding="ascii").rsplit(")", 1)[1].split()
             memory = re.search(r"VmRSS:\s+(\d+)", Path(f"/proc/{pid}/status").read_text(encoding="ascii"))
             return (int(fields[11]) + int(fields[12])) / tick, int(memory[1]) / 1024
-        with open(self.folder / "load.csv", "w", encoding="ascii") as file:
+        with open(self.folder / "load.csv", "x", encoding="ascii") as file:
             file.write("at,cpu_busy,cpu_count,memory_free_mb,load_1m,controller_cpu,controller_mb,worker_cpu,worker_mb,switches_cpu,switches_mb\n")
             for now in self.every(LOAD_SECONDS):
                 cpu = [int(value) for value in Path("/proc/stat").read_text(encoding="ascii").split("\n", 1)[0].split()[1:9]]
@@ -191,13 +192,16 @@ class Session:
 
     def start_controller(self):
         policy = self.folder / "policy.json"
-        policy.write_text(json.dumps(self.net.policy()), encoding="utf-8")
+        with policy.open("x", encoding="utf-8") as stream:
+            json.dump(self.net.policy(), stream)
         server = ThreadingHTTPServer(("127.0.0.1", 3001), Dashboard)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.controller = subprocess.Popen(
-            ["/usr/local/bin/python", "sdn_controller.py"], cwd=HERE, stdout=open(self.folder / "controller.log", "wb"), stderr=subprocess.STDOUT,
+            ["/usr/local/bin/python", "sdn_controller.py"], cwd=HERE, stdin=subprocess.PIPE,
+            stdout=open(self.folder / "controller.log", "xb"), stderr=subprocess.STDOUT,
             env=os.environ | {"NETWORK_POLICY": str(policy), "MITIGATION": os.environ.get("MITIGATION", "monitor"), "EVENT_STORE": str(self.folder / "events.db"),
-                              "TELEMETRY": os.environ.get("TELEMETRY", TELEMETRY), "TELEMETRY_FOLDER": str(self.folder), "PYTHONUNBUFFERED": "1"})
+                              "TELEMETRY": os.environ.get("TELEMETRY", TELEMETRY), "TELEMETRY_FOLDER": str(self.folder),
+                              "SYNGUARD_DRAIN": "1", "PYTHONUNBUFFERED": "1"})
 
     def run_in(self, host, *command, **options):
         process = self.content.get(host).popen(list(map(str, command)), cwd=str(HERE), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **options)
@@ -295,8 +299,13 @@ class Session:
             self.observer.stop()
         if self.controller:
             worker = child_of(self.controller, "telemetry.worker")
-            self.controller.terminate()
-            self.controller.wait(10)
+            try:
+                if not request_close(self.controller, self.folder, os.environ["SYNGUARD_ATTEMPT_ID"]):
+                    problems.append("Missing telemetry drain confirmation")
+            finally:
+                if self.controller.poll() is None:
+                    self.controller.terminate()
+                self.controller.wait(10)
             deadline = time.monotonic() + 30
             while worker and Path(f"/proc/{worker}").exists() and "zombie" not in Path(f"/proc/{worker}/status").read_text(encoding="ascii") and time.monotonic() < deadline:
                 time.sleep(0.1)
@@ -311,11 +320,24 @@ def version(*command):
 
 def main():
     check_isolation()
-    plan, folder = plans.plan_of(sys.argv[1]), Path(sys.argv[2])
+    plan, folder = versions.effective_plan(plans.plan_of(sys.argv[1]), os.environ), Path(sys.argv[2])
     if plan["session"].startswith("pf1-"):
         from datalab.preflight import check_environment
         check_environment(os.environ)
-    folder.mkdir(parents=True, exist_ok=True)
+    from telemetry.archive_paths import exclusive_json, new_session
+    attempt_id = os.environ["SYNGUARD_ATTEMPT_ID"]
+    if folder != Path("/attempt/raw"):
+        raise ValueError("Use the reserved attempt mount")
+    start = json.loads((folder.parent / "audit/start.json").read_text(encoding="utf-8"))
+    if start["attempt_id"] != attempt_id or start["session_id"] != plan["session"]:
+        raise ValueError("Session reservation mismatch")
+    versions.verify(start, plan, NETWORKS[plan["network"]].policy(), source=HERE)
+    if (start["mitigation_mode"] != versions.mitigation_mode(os.environ)
+            or start["source_commit"] != os.environ.get("COMMIT")
+            or start["source_dirty"] != bool(os.environ.get("IS_CHANGED"))):
+        raise ValueError("Runtime environment differs from the reservation")
+    new_session(folder, attempt_id)
+    exclusive_json(folder / "provenance.json", start)
     session, error = Session(plan, folder), ""
     started, monotonic_start = time.time(), time.monotonic()
     try:
@@ -323,13 +345,17 @@ def main():
     except Exception as e:  # The session is not used, but what there is helps to find the reason
         error = f"{type(e).__name__}: {e}"
         print(error, file=sys.stderr)
-    problems = session.stop()
+    try:
+        problems = session.stop()
+    except Exception as exc:
+        problems = [f"Shutdown failed: {type(exc).__name__}: {exc}"]
     try:  # Before the file is opened: without this, the rest is still worth having
         settings = switch_settings.status()
     except (OSError, subprocess.SubprocessError) as e:
         settings = {"error": f"{type(e).__name__}: {e}"}
-    with open(folder / "run.json", "w", encoding="utf-8") as file:
+    with open(folder / "run.json", "x", encoding="utf-8") as file:
         json.dump({
+            "attempt_id": attempt_id, "versions_recorded": versions.validate(start),
             "plan": plan, "begin": session.begin, "started": started, "ended": time.time(), "happened": session.happened, "error": error, "problems": problems,
             "observation_version": 1, "elapsed_monotonic": time.monotonic() - monotonic_start,
             "commit": os.environ.get("COMMIT", ""), "is_changed": os.environ.get("IS_CHANGED", ""), "parallel": int(os.environ.get("PARALLEL", 1)),
@@ -338,7 +364,7 @@ def main():
                          "os_ken": version("/usr/local/bin/python", "-c", "import importlib.metadata as m; print(m.version('os-ken'))")},
             "switch_settings": settings,
             "computer": {"processors": os.cpu_count(), "memory_mb": os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") >> 20}}, file, indent=1)
-    sys.exit(1 if error else 0)
+    sys.exit(1 if error or problems else 0)
 
 
 if __name__ == "__main__":

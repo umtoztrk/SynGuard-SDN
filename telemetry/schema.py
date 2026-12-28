@@ -13,7 +13,7 @@ import math
 from control_channel import SMALL_PACKET_BYTES
 
 FEATURE_VERSION = "1.2.1"
-RECORDING_VERSION = 1
+RECORDING_VERSION = 2
 
 
 @dataclass(frozen=True)

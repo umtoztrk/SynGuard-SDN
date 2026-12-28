@@ -7,15 +7,20 @@ counters   ask the switches for more: the counters of their ports, and how many 
 record     write all answers of the switches to a file, so that features can be calculated later
 features   calculate the features while the controller runs, and write them to a file
 
-TELEMETRY_FOLDER is where the files go. Recordings contain the addresses of the network, so keep them as safe as the incidents."""
+TELEMETRY_FOLDER must be the raw directory prepared for SYNGUARD_ATTEMPT_ID.
+Recordings contain the addresses of the network, so keep them as safe as the incidents."""
 from collections import deque
+import json
+import os
 from pathlib import Path
+from uuid import uuid4
 import subprocess
 import sys
 import threading
 import time
 
-from telemetry import frames
+from telemetry import frames, recording
+from telemetry.archive_paths import check_writer, exclusive_json
 from telemetry.schema import FEATURE_VERSION, RECORDING_VERSION, fingerprint
 
 PARTS = ("counters", "record", "features")
@@ -33,23 +38,60 @@ class Feed:
     """describe: what the recording has to know about this controller. say: prints a message."""
     def __init__(self, parts, folder, describe, say):
         self.say, self.asks_for_more = say, "counters" in parts
-        self.waiting, self.waiting_bytes, self.lost, self.lost_ever = deque(), 0, 0, 0
+        self.waiting, self.waiting_bytes = deque(), 0
+        self.attempted = self.enqueued = self.lost_ever = self.queue_peak_bytes = 0
+        self.records_polls = False
+        self.end = None
         self.change, self.is_working, self.is_closing = threading.Condition(), False, False
         self.connections = {}  # Per switch: the connection and its number
         self.process = None
         outputs = [f"--{part}" for part in ("record", "features") if part in parts]
         if not outputs:
             return
-        folder = Path(folder or Path(__file__).parent.parent / "controller_data" / "telemetry")
-        folder.mkdir(parents=True, exist_ok=True)
+        if not folder:
+            raise OSError("Recording requires an allocated TELEMETRY_FOLDER")
+        folder = Path(folder).absolute()
+        try:
+            check_writer(folder)
+        except ValueError as error:
+            # The controller catches OSError so it can continue protecting the network.
+            raise OSError(str(error)) from error
+        self.folder, self.attempt_id = folder, os.environ["SYNGUARD_ATTEMPT_ID"]
+        context = {}
+        if os.environ.get("SYNGUARD_DRAIN") == "1" or (folder / "provenance.json").is_file():
+            from datalab import versions
+            try:
+                origin = json.loads((folder / "provenance.json").read_text(encoding="utf-8"))
+                if origin["attempt_id"] != self.attempt_id:
+                    raise ValueError("Recording reservation mismatch")
+                context = versions.validate(origin)
+            except (ValueError, KeyError, TypeError) as exc:
+                raise OSError("Invalid recording provenance") from exc
+        self.records_polls = True
+        start = frames.pack_json(frames.START, {
+            **describe, **context, "frame_seq": 1, "attempt_id": self.attempt_id,
+            "recording_version": RECORDING_VERSION, "feature_version": FEATURE_VERSION, "fingerprint": fingerprint(),
+            "clock_id": str(uuid4()), "start_mono_ns": time.monotonic_ns(), "start_utc_ns": time.time_ns(),
+            "clock": time.monotonic(), "time": time.time(), "telemetry": sorted(parts)})
+        if len(start) > MOST_WAITING_BYTES:
+            raise OSError("Telemetry header exceeds queue capacity")
         self.process = subprocess.Popen([sys.executable, "-m", "telemetry.worker", "--folder", str(folder), *outputs],
                                         cwd=Path(__file__).parent.parent, stdin=subprocess.PIPE)
         self.is_working = True
-        self._put(frames.pack_json(frames.START, {
-            "recording_version": RECORDING_VERSION, "feature_version": FEATURE_VERSION, "fingerprint": fingerprint(),
-            "clock": time.monotonic(), "time": time.time(), "telemetry": sorted(parts), **describe}))
+        self._put(start)
         self.thread = threading.Thread(target=self._send, name="telemetry", daemon=True)
         self.thread.start()
+
+    def poll(self, meta):
+        self._hand_over(frames.pack_json, frames.POLL, meta)
+
+    def poll_part(self, meta, index, message):
+        self._hand_over(recording.pack_part, meta, index, message)
+
+    def poll_end(self, meta, first_reply_ns, last_reply_ns, part_count, reply_status):
+        self._hand_over(frames.pack_json, frames.POLL_END, dict(
+            meta, first_reply_ns=first_reply_ns, last_reply_ns=last_reply_ns,
+            part_count=part_count, reply_status=reply_status))
 
     def counters(self, datapath, messages, requested, received):
         self._hand_over(self._pack_answer, frames.COUNTERS, datapath, messages, requested, received)
@@ -62,25 +104,43 @@ class Feed:
         self._hand_over(self._pack_event, event)
 
     def close(self, seconds=10):
-        """Waits until everything is written."""
+        """Freeze on the shutdown thread only. No fsync, pipe wait or join in callbacks."""
+        if not self.process:
+            return
         with self.change:
+            if self.is_closing:
+                return
             self.is_closing = True
+            self.end = dict(attempt_id=self.attempt_id, attempted=self.attempted, enqueued=self.enqueued,
+                            dropped=self.lost_ever, last_seq=self.attempted, queue_peak_bytes=self.queue_peak_bytes)
             self.change.notify_all()
-        if self.process:
+        try:
+            deadline = time.monotonic() + seconds
             self.thread.join(seconds)
             try:
-                self.process.wait(seconds)
+                self.process.wait(max(0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
                 self.process.kill()
+                self.process.wait(timeout=2)
+            self.thread.join(1)
+        finally:
+            # The worker may still be claiming its exclusive files at close().
+            # Keep the independent totals even on an abnormal worker exit.
+            exclusive_json(self.folder / "producer.json", self.end)
 
-    # Whatever goes wrong here, the caller must not notice it: it is the detection
     def _hand_over(self, pack, *content):
-        if self.is_working:
-            try:
-                self._put(pack(*content))
-            except Exception as e:
+        if self.is_closing or not self.records_polls and not self.is_working:
+            return
+        try:
+            self._put(pack(*content) if self.is_working else None)
+        except Exception as e:
+            with self.change:
+                if self.is_closing:
+                    return
                 self.is_working = False
-                self.say(f"[!] The telemetry has stopped: {type(e).__name__}: {e}. The detection is not affected.")
+                self.attempted += 1
+                self.lost_ever += 1
+            self.say(f"[!] The telemetry has stopped: {type(e).__name__}: {e}. The detection is not affected.")
 
     @staticmethod
     def _pack_event(event):
@@ -94,20 +154,28 @@ class Feed:
         return frames.pack_answer(kind, frames.Answer(datapath.id, number, requested, received, messages))
 
     def _put(self, frame):
+        # Sequence assignment and queue admission must be one atomic operation.
+        # The writer generates LOST from gaps, including a trailing gap on close.
         with self.change:
-            if self.waiting_bytes + len(frame) > MOST_WAITING_BYTES:
-                self.lost += 1
+            if self.is_closing:
+                return
+            self.attempted += 1
+            size = (len(frame) if frame else 0) + (recording.ENVELOPE.size if self.attempted > 1 else 0)
+            if not self.is_working or not frame or self.waiting_bytes + size > MOST_WAITING_BYTES:
                 self.lost_ever += 1
                 return
-            if self.lost:
-                note, self.lost = frames.pack_json(frames.LOST, {"frames": self.lost}), 0
-                self.waiting.append(note)
-                self.waiting_bytes += len(note)
-            self.waiting.append(frame)
-            self.waiting_bytes += len(frame)
+            self.waiting.append((self.attempted, frame))
+            self.enqueued += 1
+            self.waiting_bytes += size
+            self.queue_peak_bytes = max(self.waiting_bytes, self.queue_peak_bytes)
             self.change.notify()
 
+    @staticmethod
+    def _gap(first, last):
+        return frames.pack_json(frames.LOST, dict(first_seq=first, last_seq=last, frames=last - first + 1))
+
     def _send(self):
+        following = 1
         try:
             with self.process.stdin as pipe:
                 while True:
@@ -115,11 +183,23 @@ class Feed:
                         while not self.waiting and not self.is_closing:
                             self.change.wait()
                         ready, self.waiting, self.waiting_bytes = self.waiting, deque(), 0
-                    if not ready:
-                        return
-                    data = b"".join(ready)  # Outside, because the controller waits for the lock
-                    pipe.write(data)  # Waits for the worker, but nobody else does
+                        end = self.end
+                    batch = []
+                    for seq, frame in ready:
+                        if seq > following:
+                            batch.append(self._gap(following, seq - 1))
+                        if seq != 1:
+                            batch.append(recording.envelope(seq, frame))
+                        batch.append(frame)
+                        following = seq + 1
+                    if end is not None:
+                        if following <= end["last_seq"]:
+                            batch.append(self._gap(following, end["last_seq"]))
+                        batch.append(frames.pack_json(frames.END, end))
+                    pipe.write(b"".join(batch))
                     pipe.flush()
+                    if end is not None:
+                        return
         except (OSError, ValueError) as e:
             self.say(f"[!] The telemetry has stopped: {type(e).__name__}. The detection is not affected.")
         finally:

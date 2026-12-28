@@ -1,4 +1,5 @@
 """The telemetry: right values, the same values as the controller, never the future, and no influence on the detection."""
+from contextlib import contextmanager
 import csv
 from dataclasses import replace
 import gzip
@@ -15,6 +16,7 @@ import threading
 import time
 import unittest
 from unittest import mock
+from uuid import uuid4
 
 sys.path.insert(0, os.path.dirname(__file__))
 
@@ -24,11 +26,19 @@ from limits import NOT_COUNTED
 from network_policy import load_policy, policy_from
 import switch_rules
 from telemetry import counters, feed, frames, openflow, schema, untracked, windows, worker
+from telemetry.archive_paths import new_session
 from telemetry.counters import ACCEPTED, DEFAULT, FINISHED, FLOW, LIMITED, UNMEASURED, Counter, Meter, Sample
 
 ROOT = Path(__file__).parent.parent
 KINDS = {(1, 1): "host", (1, 2): "host", (1, 3): "switch", (2, 1): "host", (2, 3): "switch", (3, 1): "router"}
 A, B, S, T = "10.0.0.1", "10.0.0.2", "10.0.0.9", "10.0.0.8"
+
+
+@contextmanager
+def recording_folder():
+    attempt = str(uuid4())
+    with tempfile.TemporaryDirectory() as parent, mock.patch.dict(os.environ, SYNGUARD_ATTEMPT_ID=attempt):
+        yield new_session(Path(parent) / "raw", attempt)
 
 
 def card(address):
@@ -627,7 +637,7 @@ class Recordings(unittest.TestCase):
 
     def test_a_full_disk_ends_the_recording_and_nothing_else(self):
         start, answer = frames.pack_json(frames.START, {"policy": {}}), frames.pack_answer(frames.COUNTERS, frames.Answer(1, 1, 0.0, 0.0, []))
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(worker.shutil, "disk_usage", return_value=mock.Mock(free=1000)), mock.patch("sys.stderr"):
+        with recording_folder() as folder, mock.patch.object(worker.shutil, "disk_usage", return_value=mock.Mock(free=1000)), mock.patch("sys.stderr"):
             result = worker.work(io.BytesIO(start + answer * 5), Path(folder), True, True)
             self.assertEqual(result["frames"], 6)
             self.assertIn("full", result["stopped"])
@@ -636,7 +646,7 @@ class Recordings(unittest.TestCase):
     def test_a_broken_answer_does_not_end_the_recording(self):
         start = frames.pack_json(frames.START, {"policy": {}})
         broken, right = (frames.pack_answer(frames.COUNTERS, frames.Answer(1, 1, 0.0, 0.0, [message])) for message in (b"nonsense!", as_message(ofp.OFPMP_FLOW, b"")))
-        with tempfile.TemporaryDirectory() as folder, mock.patch("sys.stderr"):
+        with recording_folder() as folder, mock.patch("sys.stderr"):
             result = worker.work(io.BytesIO(start + broken + right), Path(folder), True, True)
         self.assertEqual((result["errors"], result["answers"], result["frames"]), (1, 2, 3))
 
@@ -691,7 +701,7 @@ class InTheController(unittest.TestCase):
         return network
 
     def rows(self, stream, is_text=True):
-        with tempfile.TemporaryDirectory() as folder:
+        with recording_folder() as folder:
             result = worker.work(io.BytesIO(stream), Path(folder), True, True)
             with gzip.open(Path(folder) / "features.csv.gz", "rt", encoding="utf-8") as file:
                 live = list(csv.DictReader(file))
@@ -761,7 +771,7 @@ class InTheController(unittest.TestCase):
 class Independence(unittest.TestCase):
     """Whatever happens to the telemetry, nobody waits for it."""
     def answer(self, a_feed, size=1000):
-        a_feed.counters(mock.Mock(id=1), [bytes(size)], 0.0, 0.0)
+        a_feed._hand_over(frames.pack_json, frames.EVENT, {"body": "a" * size})
 
     def test_it_is_off_by_default(self):
         self.assertIsNone(Network(self).controller.telemetry)
@@ -787,7 +797,7 @@ class Independence(unittest.TestCase):
                 super().close()
         pipe = Pipe()
         with mock.patch.object(feed.subprocess, "Popen", return_value=mock.Mock(stdin=pipe)), mock.patch.object(feed, "MOST_WAITING_BYTES", 5000), \
-                tempfile.TemporaryDirectory() as folder:
+                recording_folder() as folder:
             a_feed = feed.Feed({"record"}, folder, {}, said.append)
             begin = time.perf_counter()
             for _ in range(200):
@@ -801,15 +811,20 @@ class Independence(unittest.TestCase):
                 time.sleep(0.01)
             self.answer(a_feed)
             a_feed.close()
-        content = [(kind, frames.unpack(kind, data)) for kind, data in frames.read(io.BytesIO(pipe.result))]
+        from telemetry.recording import Decoder
+        decoder = Decoder()
+        content = []
+        for kind, data in frames.read(io.BytesIO(pipe.result), strict=True):
+            content.extend(decoder.push(kind, data))
+        decoder.finish()
         self.assertEqual(sum(note["frames"] for kind, note in content if kind == frames.LOST), a_feed.lost_ever)
-        self.assertEqual(sum(kind == frames.COUNTERS for kind, _ in content), 201 - a_feed.lost_ever)
+        self.assertEqual(decoder.delivered - 1, 201 - a_feed.lost_ever)
         self.assertEqual(said, [])
 
     def test_a_worker_that_is_gone(self):
         said = []
         with mock.patch.object(feed.subprocess, "Popen", return_value=mock.Mock(stdin=mock.MagicMock(**{"__enter__.return_value.write.side_effect": BrokenPipeError}))), \
-                tempfile.TemporaryDirectory() as folder:
+                recording_folder() as folder:
             a_feed = feed.Feed({"record"}, folder, {}, said.append)
             a_feed.thread.join(10)
             self.answer(a_feed)  # Nothing happens
@@ -819,7 +834,7 @@ class Independence(unittest.TestCase):
 
     def test_an_error_in_it_is_not_one_of_the_detection(self):
         said = []
-        with mock.patch.object(feed.subprocess, "Popen", return_value=mock.Mock(stdin=mock.MagicMock())), tempfile.TemporaryDirectory() as folder:
+        with mock.patch.object(feed.subprocess, "Popen", return_value=mock.Mock(stdin=mock.MagicMock())), recording_folder() as folder:
             a_feed = feed.Feed({"record"}, folder, {}, said.append)
             a_feed.counters(mock.Mock(id="not a number"), [b""], 0.0, 0.0)
             self.assertFalse(a_feed.is_working)
@@ -827,17 +842,22 @@ class Independence(unittest.TestCase):
         self.assertEqual(len(said), 1)
 
     def test_the_real_worker(self):
-        with tempfile.TemporaryDirectory() as folder:
+        with recording_folder() as folder:
             a_feed = feed.Feed({"record", "features"}, folder, {"policy": {}}, self.fail)
             rule = mock.Mock(table_id=3, priority=10, cookie=switch_rules.FORWARD_COOKIE, packet_count=0, byte_count=0, duration_sec=0, duration_nsec=0, match={
                 "in_port": 1, "eth_type": 0x0800, "eth_src": card(A), "eth_dst": card(S), "ipv4_src": A, "ipv4_dst": S, "ip_proto": UDP})
             switch = mock.Mock(id=1)
             for second in range(1, 4):
                 rule.packet_count, rule.byte_count, rule.duration_sec = 100 * second, 6000 * second, second
-                a_feed.counters(switch, [as_message(ofp.OFPMP_FLOW, rule_as_bytes(rule))], 50.0 + second, 50.1 + second)
+                meta = dict(switch_id=switch.id, connection_id=1, requested_ns=(50 + second) * 10**9,
+                            poll_id=second, xid=second, request_kind="flow")
+                received = meta["requested_ns"] + 100_000_000
+                a_feed.poll(meta)
+                a_feed.poll_part(meta, 0, as_message(ofp.OFPMP_FLOW, rule_as_bytes(rule), xid=second))
+                a_feed.poll_end(meta, received, received, 1, "complete")
             a_feed.close(60)
             result = json.loads((Path(folder) / "worker.json").read_text(encoding="utf-8"))
-            self.assertEqual((result["frames"], result["answers"], result["rows"], result["errors"]), (4, 3, 2, 0))
+            self.assertEqual((result["frames"], result["answers"], result["rows"], result["errors"]), (10, 3, 2, 0))
             with gzip.open(Path(folder) / "features.csv.gz", "rt", encoding="utf-8") as file:
                 self.assertEqual([(row["rate"], row["mean_size"]) for row in csv.DictReader(file)], [("100.0", "60.0")] * 2)
 

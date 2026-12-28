@@ -15,6 +15,11 @@ COUNTERS = 2  # An answer with the counters of all rules
 PORTS = 3     # An answer with the counters of all ports
 EVENT = 4     # JSON: what the rules and the model of the controller have decided. Only for audits, never a label
 LOST = 5      # JSON: how many frames had to be dropped here, because the worker was too slow
+POLL = 6      # v2: one particular flow or port request
+POLL_END = 7  # v2: complete, partial, timeout, reset or send_error
+PART = 8      # v2: correlation header followed by one unmodified reply fragment
+DATA = 9      # v2 envelope: uint64 sequence and one intact inner frame
+END = 10      # v2: producer totals, required even if no data followed START
 ANSWER = struct.Struct("!QIddH")     # Switch, connection, when it was requested and received, number of messages
 SIZE = struct.Struct("!I")
 
@@ -58,26 +63,35 @@ def unpack(kind, data):
     return Answer(switch, connection, requested, received, messages)
 
 
-def read(stream):
-    """Yields kind and data of each frame. Ends without an error where the stream ends."""
+def read(stream, *, strict=False):
+    """Yield complete frames. In strict mode only EOF between frames is valid."""
     while True:
         head = stream.read(HEAD.size)
         if len(head) < HEAD.size:
+            if strict and head:
+                raise EOFError("Incomplete frame header")
             return
         kind, size = HEAD.unpack(head)
         if size > MOST_BYTES:
             raise ValueError("Not a recording")
         data = stream.read(size)
         if len(data) < size:
+            if strict:
+                raise EOFError("Incomplete frame payload")
             return
         yield kind, data
 
 
 def read_file(path):
-    """Yields kind and content of each frame in a file."""
+    """Read old recordings or a complete v2 stream. Only v1 allows prefix recovery."""
+    from telemetry.recording import Decoder
+    decoder = Decoder()
     with gzip.open(path, "rb") as file:
         try:
-            for kind, data in read(file):
-                yield kind, unpack(kind, data)
+            for kind, data in read(file, strict=True):
+                yield from decoder.push(kind, data)
+            decoder.finish()
         except (EOFError, zlib.error):
-            return  # The end is missing
+            if decoder.version == 2:
+                raise
+            return

@@ -2,6 +2,8 @@
 from collections import Counter
 from copy import deepcopy
 import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -27,6 +29,22 @@ class Preflight(unittest.TestCase):
         self.doc["ordinary_plans"]["tree"]["jobs"][0]["start"] += 1
         with self.assertRaises(ValueError):
             pf.validate_catalog(self.doc)
+
+    def test_legacy_design_readable_but_not_a_v2_recording(self):
+        from datalab import launch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "datalab").mkdir()
+            for name in ("xgboost_model.json", "constraints.txt", "requirements-dataset.txt", "Dockerfile",
+                         "datalab/Dockerfile", "datalab/run.sh", "datalab/preflight_catalog.json"):
+                (root / name).write_bytes(b"fixture")
+            report = pf.inventory(self.doc, root)
+        self.assertEqual(report["catalog_table_version"], "1.4.0")
+        self.assertEqual(report["writer_table_version"], "2.0.0")
+        self.assertFalse(report["writer_compatible"])
+        with patch.dict(launch.os.environ, clear=True), patch.object(launch, "roots", side_effect=AssertionError):
+            with self.assertRaisesRegex(ValueError, "frozen"):
+                launch.settings(["pf1-tree-calm-1"])
 
     def test_balanced_blocks(self):
         self.assertEqual(len({r["id"] for r in self.rows}), 12)

@@ -6,6 +6,7 @@ features.csv.gz     one row per window, in the order of schema.WINDOW_COLUMNS
 worker.json         how many frames and rows there were, and how long everything took
 """
 import argparse
+from contextlib import ExitStack
 import csv
 import gzip
 import json
@@ -17,7 +18,8 @@ import sys
 import time
 
 from network_policy import policy_from
-from telemetry import frames
+from telemetry import frames, recording as protocol
+from telemetry.archive_paths import check_directory, check_writer, exclusive_json
 from telemetry.counters import Meter, Sample
 from telemetry.schema import WINDOW_COLUMNS
 from telemetry.windows import Windows
@@ -33,6 +35,8 @@ class Calculator:
         self.meter, self.windows, self.policy = Meter(), None, None
 
     def start(self, start):
+        self.version = start.get("recording_version", 1)
+        self.connections = {}
         self.policy = policy_from(start["policy"] or {}, start.get("policy_name"))
         self.windows = Windows(lambda switch, port: self.policy.port(switch, port).kind)
 
@@ -43,22 +47,55 @@ class Calculator:
 
     def ports(self, answer):
         from telemetry import openflow
-        self.ports_of(answer.switch, answer.received, {port["port"]: (port["rx_packets"], port["duration_sec"] + port["duration_nsec"] / 1e9)
-                                                       for message in answer.messages for port in openflow.ports(message)})
+        ports = {}
+        for message in answer.messages:
+            for port in openflow.ports(message):
+                if self.version == 2 and port["port"] in ports:
+                    raise ValueError("Duplicate port in one answer")
+                ports[port["port"]] = port["rx_packets"], port["duration_sec"] + port["duration_nsec"] / 1e9
+        self.ports_of(answer.switch, answer.received, ports, answer.connection)
 
-    def ports_of(self, switch, received, ports):
+    def _connection(self, switch, connection):
+        if self.version != 2:
+            return  # Keep v1 replay semantics.
+        previous = self.connections.setdefault(switch, connection)
+        if previous == connection:
+            return
+        if connection < previous:
+            raise ValueError("Old connection")
+        self.connections[switch] = connection
+        self.meter.last.pop(switch, None)
+        w = self.windows
+        for state in (w.since, w.last, w.untracked.readings, w.untracked.totals):
+            state.pop(switch, None)
+        w.histories = {key: value for key, value in w.histories.items() if key.switch != switch}
+        w.homes = {key: value for key, value in w.homes.items() if value[0][0] != switch}
+        w.refused = {key: value for key, value in w.refused.items() if key[0] != switch}
+
+    def ports_of(self, switch, received, ports, connection=None):
+        self._connection(switch, connection)
         self.windows.untracked.add_ports(switch, received, ports)
 
+    def measure(self, sample):
+        self._connection(sample.switch, sample.connection)
+        return self.meter.read(sample)
+
     def rows_of(self, sample):
-        return self.windows.add(self.meter.read(sample)) if sample.is_counting else []
+        return self.windows.add(self.measure(sample)) if sample.is_counting else []
 
 
 class Output:
     """A compressed file that is on the disk up to the last flush, whatever happens to this program."""
     def __init__(self, path):
         # Only for the owner: it contains the addresses of the network
-        self.raw = os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600), "wb")
-        self.file = gzip.GzipFile(fileobj=self.raw, mode="wb", compresslevel=LEVEL, mtime=0)
+        check_directory(path.parent)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        self.raw = os.fdopen(os.open(path, flags, 0o600), "wb")
+        try:
+            self.file = gzip.GzipFile(fileobj=self.raw, mode="wb", compresslevel=LEVEL, mtime=0)
+        except BaseException:
+            self.raw.close()
+            raise
 
     def write(self, data):
         self.file.write(data)
@@ -68,8 +105,10 @@ class Output:
         self.raw.flush()
 
     def close(self):
-        self.file.close()
-        self.raw.close()
+        with self.raw:
+            self.file.close()
+            self.raw.flush()
+            os.fsync(self.raw.fileno())
 
 
 class Lines:
@@ -83,17 +122,52 @@ class Lines:
 
 def work(stream, folder, record, features, clock=time.monotonic):
     """Reads frames until the stream ends. Returns what happened."""
-    recording = Output(folder / "recording.gz") if record else None
-    table = Output(folder / "features.csv.gz") if features else None
+    if not (record or features):
+        raise ValueError("No telemetry output selected")
+    folder = check_writer(folder)
+    attempt_id = os.environ["SYNGUARD_ATTEMPT_ID"]
+    result = {"frames": 0, "persisted": 0, "write_errors": 0, "answers": 0, "rows": 0, "lost_frames": 0, "errors": 0, "stopped": "", "latest_seconds": 0.0, "mean_seconds": 0.0}
+    # The exclusive summary also claims the writer slot across all output modes.
+    with (folder / "worker.json").open("x", encoding="utf-8") as summary:
+        try:
+            with ExitStack() as files:
+                recording = Output(folder / "recording.gz") if record else None
+                if recording:
+                    files.callback(recording.close)
+                table = Output(folder / "features.csv.gz") if features else None
+                if table:
+                    files.callback(table.close)
+                _consume(stream, folder, recording, table, clock, result)
+            if recording and not result["stopped"]:
+                # Count persistence only after the gzip footer and fsync succeeded.
+                result["persisted"] = result["frames"]
+        except Exception as error:
+            if isinstance(error, OSError):
+                result["write_errors"] += 1
+            result["stopped"] = type(error).__name__
+            raise
+        finally:
+            json.dump(result | usage(), summary, indent=1, allow_nan=False)
+            summary.flush()
+            os.fsync(summary.fileno())
+    if recording and result["frames"] and not result["stopped"]:
+        check_directory(folder)
+        end = {"attempt_id": attempt_id, "frames": result["frames"]}
+        if result.get("recording_version") == 2:
+            end.update(persisted=result["persisted"], lost_frames=result["lost_frames"], write_errors=result["write_errors"])
+        exclusive_json(folder / "telemetry.end.json", end)
+    return result
+
+
+def _consume(stream, folder, recording, table, clock, result):
     names = [column.name for column in WINDOW_COLUMNS]
     writer = csv.writer(Lines(table), lineterminator="\n") if table else None
     if writer:
         writer.writerow(names)
-    calculator, checked = Calculator(), float("-inf")
-    result = {"frames": 0, "answers": 0, "rows": 0, "lost_frames": 0, "errors": 0, "stopped": "", "latest_seconds": 0.0, "mean_seconds": 0.0}
+    calculator, decoder, checked = Calculator(), protocol.Decoder(), float("-inf")
     late = 0.0
     try:
-        for kind, data in frames.read(stream):
+        for kind, data in frames.read(stream, strict=True):
             now = clock()
             if now - checked > CHECK_SECONDS and not result["stopped"]:
                 checked = now
@@ -102,43 +176,44 @@ def work(stream, folder, record, features, clock=time.monotonic):
                 if shutil.disk_usage(folder).free < LEAST_FREE_BYTES:
                     result["stopped"] = "The disk is almost full"
                     print("[!] The telemetry does not write any more: the disk is almost full", file=sys.stderr, flush=True)
-            result["frames"] += 1
             if recording and not result["stopped"]:
                 recording.write(frames.HEAD.pack(kind, len(data)))
                 recording.write(data)
-            if kind == frames.LOST:
-                result["lost_frames"] += json.loads(data)["frames"]
-            if kind == frames.START and writer:
-                calculator.start(json.loads(data))
-            if kind == frames.PORTS and writer and not result["stopped"]:
-                answer = frames.unpack(kind, data)
-                try:
-                    calculator.ports(answer)
-                except Exception as e:
-                    result["errors"] += 1
-                    print(f"[!] The telemetry cannot use the ports of switch {answer.switch}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-            if kind != frames.COUNTERS:
-                continue
-            result["answers"] += 1
-            if writer and not result["stopped"]:
-                answer = frames.unpack(kind, data)
-                try:
-                    rows = calculator.rows(answer)
-                except Exception as e:  # One broken answer must not end the recording
-                    result["errors"] += 1
-                    print(f"[!] The telemetry cannot use an answer of switch {answer.switch}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-                    continue
-                writer.writerows([row[name] for name in names] for row in rows)
-                result["rows"] += len(rows)
-                seconds = clock() - answer.received
-                late += seconds
-                result["latest_seconds"] = max(result["latest_seconds"], seconds)
+            records = decoder.push(kind, data)
+            if decoder.version == 1 or kind in (frames.START, frames.DATA):
+                result["frames"] += 1
+            for logical, content in records:
+                if logical == frames.START:
+                    result["recording_version"] = decoder.version
+                    if decoder.version == 2 and content["attempt_id"] != os.environ["SYNGUARD_ATTEMPT_ID"]:
+                        raise ValueError("Wrong recording attempt")
+                    if writer:
+                        calculator.start(content)
+                elif logical == frames.LOST:
+                    result["lost_frames"] += content["frames"]
+                elif logical in (frames.PORTS, frames.COUNTERS):
+                    if logical == frames.COUNTERS:
+                        result["answers"] += 1
+                    if not writer or result["stopped"]:
+                        continue
+                    try:
+                        if logical == frames.PORTS:
+                            calculator.ports(content)
+                            continue
+                        rows = calculator.rows(content)
+                    except Exception as error:
+                        result["errors"] += 1
+                        print(f"[!] Unusable telemetry for switch {content.switch}: {type(error).__name__}: {error}",
+                              file=sys.stderr, flush=True)
+                        continue
+                    writer.writerows([row[name] for name in names] for row in rows)
+                    result["rows"] += len(rows)
+                    seconds = clock() - content.received
+                    late += seconds
+                    result["latest_seconds"] = max(result["latest_seconds"], seconds)
+        decoder.finish()
     finally:
-        for output in filter(None, (recording, table)):
-            output.close()
         result["mean_seconds"] = late / max(1, result["answers"])
-        (folder / "worker.json").write_text(json.dumps(result | usage(), indent=1), encoding="utf-8")
-    return result
 
 
 def usage():

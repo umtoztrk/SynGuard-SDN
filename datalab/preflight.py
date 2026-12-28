@@ -106,11 +106,11 @@ def check_environment(env):
 
 def inventory(doc, root):
     """Check local inputs without starting any service or creating an output folder."""
-    from datalab.build import TABLE_VERSION
+    from datalab.versions import TABLE_VERSION
     from telemetry.schema import FEATURE_VERSION, fingerprint
     validate_catalog(doc)
-    if (TABLE_VERSION, FEATURE_VERSION) != (doc["table_version"], doc["feature_version"]):
-        raise ValueError("PF1 table or feature version mismatch")
+    if FEATURE_VERSION != doc["feature_version"]:
+        raise ValueError("PF1 feature version mismatch")
     folder = root / "datasets" / "preflight"
     occupied = [r["id"] for r in doc["sessions"]
                 if (folder / r["id"]).exists() or (folder / r["id"]).is_symlink()]
@@ -127,6 +127,8 @@ def inventory(doc, root):
     return dict(g1="open", session_count=len(doc["sessions"]), planned_seconds=sum(r["seconds"] for r in doc["sessions"]),
                 catalog_digest=digest(doc), feature_fingerprint=fingerprint(), hashes=hashes,
                 free_bytes=free, minimum_free_bytes=20 * 2**30, occupied=occupied,
+                catalog_table_version=doc["table_version"], writer_table_version=TABLE_VERSION,
+                writer_compatible=TABLE_VERSION == doc["table_version"],
                 runtime="not_checked", collection_started=False)
 
 
@@ -154,7 +156,7 @@ def main():
     if args.inventory:
         info = inventory(doc, Path(__file__).resolve().parents[1])
         print(json.dumps(info, indent=2))
-        if info["occupied"] or info["free_bytes"] < info["minimum_free_bytes"]:
+        if not info["writer_compatible"] or info["occupied"] or info["free_bytes"] < info["minimum_free_bytes"]:
             raise SystemExit(1)
         return
     from datalab.plan_quality import audit_catalog
