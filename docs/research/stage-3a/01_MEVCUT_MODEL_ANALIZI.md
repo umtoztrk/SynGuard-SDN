@@ -218,4 +218,4 @@ Son satır mimari bir gariplik: Yapay zekâ servisi bugün model olarak değil, 
 - XGBoost dosyası **karşılaştırma tabanı ve belge** olarak saklansın, geliştirilmesine zaman harcanmasın.
 - Bütün yeni modeller bu modelle değil, **ayarlanmış eşik kuralıyla** yarışsın.
 - LSTM servisi ve üç kopya model dosyası için kaldırma kararı 3D'de verilsin.
-- README'deki başarı tablosu düzeltilsin. Önerdiğim metin [yönetici özetinde](00_YONETICI_OZETI.md#senden-karar-bekleyen-konular).
+- README'deki başarı tablosu düzeltilsin. *24 Aralık 2026'da düzeltildi.*

@@ -7,7 +7,7 @@ switches.py <seconds> <conversations per second, 0: as many as possible> [conver
 Every conversation is a SYN packet from another address behind h4 to h2, over five switches with links between them. It is
 done when the switch gets the packet back. Meanwhile h1 looks for h5 with ARP ten times per second, which shows how long
 others have to wait. STEADY=<number> in the environment: so many honest conversations go on all the time at switch 7, where nobody else is, each
-to another target (steady_rules.py of docs/research/stage-3b/analysis has to lie beside this file). Start the controller with policies/benchmark.json next to this file. See run.sh.
+to another target (steady_rules.py has to lie beside this file). Start the controller with policies/benchmark.json next to this file. See run.sh.
 """
 import collections
 import os

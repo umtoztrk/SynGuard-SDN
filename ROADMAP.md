@@ -1,20 +1,16 @@
 # Roadmap
 
-The plan for branch `feature/platform-v2`. Reliability comes first, new features later. Every stage ends with tests, a report
-and local commits, and the next one starts only when the owner agrees. The starting point is the tag `checkpoint-2026-12-23`.
-
-Until stage 2, other models reviewed every stage. Since stage 2.5 this is no longer required, by decision of the owner of
-24 December 2026: changes are checked by the author, with tests and measurements in the lab.
+Reliability comes first, new features later. Every stage ends with tests and measurements in the lab.
 
 | Stage | Content | State |
 | --- | --- | --- |
-| 1 | Protect the current version, plan | Done, accepted by the owner on 23 December 2026 |
-| 2 | Reliability and correct blocking | Done, accepted by the owner on 24 December 2026 |
-| 2.5 | Reliability, performance and a solid architecture | Done on 24 December 2026, [report](docs/reports/ASAMA_2_5_RAPORU.md) waits for the owner |
-| 3A | AI research and training strategy | Done, accepted by the owner on 24 December 2026, [summary](docs/research/stage-3a/00_YONETICI_OZETI.md) |
-| 3B | Telemetry and data set | 3B-1 done. 3B-2 [pilot review](docs/research/stage-3b/00_YONETICI_OZETI.md) in progress. G1 open. 3B-3 (240 sessions) not started |
-| 3C | Training of new models | Planned |
-| 3D | Comparison of the models and integration | Planned |
+| 1 | Protect the current version, plan | Done, 23 December 2026 |
+| 2 | Reliability and correct blocking | Done, 24 December 2026 |
+| 2.5 | Reliability, performance and a solid architecture | Done, 24 December 2026, [results](docs/security/SECURITY_REVIEW.md#stage-25) |
+| 3A | AI research and training strategy | Done, 24 December 2026, [analysis of the present model](docs/research/stage-3a/01_MEVCUT_MODEL_ANALIZI.md) in Turkish |
+| 3B | Telemetry and data set | Telemetry, closed lab and pilot done. Not verified in long live runs |
+| 3C | Training of new models | Compared offline. No new model is activated |
+| 3D | Better rules, comparison with models, integration | Next |
 | 4 | Operator features and dashboard | Planned |
 | 5 | Complete tests and optimisation | Planned, grows with every stage |
 | 6 | Documents and academic report | Planned |
@@ -127,11 +123,11 @@ Moved to later, with the reason:
 5. **Architecture.** Notes have their lifetime where they are declared, the longest functions are split.
 6. **Tests.** Each of the seven protections that no test had noticed has a test of its own.
 
-The results are in the [security review](docs/security/SECURITY_REVIEW.md#stage-25) and, in Turkish, in the [stage report](docs/reports/ASAMA_2_5_RAPORU.md).
+The results are in the [security review](docs/security/SECURITY_REVIEW.md#stage-25).
 
 ## Stage 3: the model
 
-What stage 3A has found, in Turkish in [docs/research/stage-3a](docs/research/stage-3a/00_YONETICI_OZETI.md):
+What stage 3A has found, in Turkish in [the analysis](docs/research/stage-3a/01_MEVCUT_MODEL_ANALIZI.md):
 
 - **SG-A1 is explained.** For everything that the controller can send, the present model decides exactly like the rule "below 128 bytes and more than
   16,529 packets/s". All 195 cells of its trees were checked, not only samples. This rule is the baseline of every comparison (O2 F8, O3 F12, G2 F-08).
@@ -146,43 +142,22 @@ What stage 3A has found, in Turkish in [docs/research/stage-3a](docs/research/st
 - The present model files stay unchanged. No new model is activated without the approval of the owner.
 - Data sets stay out of Git.
 
-### 3A: research and strategy
-
-- First item: SG-A1. Examine the notebook and the data set: origin, licence, how the columns are calculated, duplicates, and whether rows of
-  one capture session are in both training and test data.
-- Compare public data sets and features. For each feature: can a switch or the controller measure it live, and at what cost?
-- Decide about methods, splits by capture session, measures, and what "better than the baseline" means.
-
-*Done when* the owner can decide with a written plan, and nothing has been trained.
-
 ### 3B: telemetry and data set
 
-The detailed proposal is in [11_UYGULAMA_YOL_HARITASI.md](docs/research/stage-3a/11_UYGULAMA_YOL_HARITASI.md). The owner has chosen strategy D.
-
-- **3B-1, done:** features and recordings in `telemetry/`, off by default, and the lab in `datalab/`. No decision of the detection has changed.
-- **3B-2, in progress.** All 12 recordings passed the 257 required checks. The coverage review moved 41 windows in session 111
-  and four in session 106 to the uncertain class. The thirteenth feature measures traffic absent from the windows at a port
-  (features 1.2.1, tables 1.2.0). Open vSwitch uses one memory pool. Four [archived controls](docs/research/stage-3b/04_PILOT_SONUCLARI.md)
-  were reprocessed. The [follow-up review](docs/research/stage-3b/11_G1_ETIKET_VE_PORT_DOGRULAMASI.md) found no additional
-  recorded event attributable to a separate port table once existing audit columns were included. In each mode two
-  clocks verified 15 minutes of ordinary forwarding alongside offline counter processing and delivery of archived
-  incidents. The [next checks](docs/research/stage-3b/12_G1_CANLI_KONTROLLER.md) confirmed ordinary forwarding on four
-  isolated topologies and ten new controller incidents in the dashboard in each of two 15-minute tests. Four fresh
-  mixed scenarios and a sustained 15-minute test with live mixed traffic remain open. The owner
-  decides [G1](docs/research/stage-3b/09_G1_DEGERLENDIRMESI.md).
-- **3B-3 requires separate approval.** The 240 sessions and the 60-minute endurance test (Y-1 of stage 2.5) have not started.
-
-Still open for this stage:
-
-- The values that 3A has chosen, measured in the controller, with their cost in the benchmark of stage 2.5.
-- Faster measurement, or samples of packets: SG-N1, SG-N2, SG-N5 and SG-H4 depend on it.
-- Sessions recorded in the lab as a second test set, because the columns of public data are calculated in another way than live
-  values. It is always reported separately.
+- **Done:** features and recordings in `telemetry/`, off by default, and the closed lab in `datalab/`. No decision of the detection has changed.
+- **Done:** a pilot of 12 labelled sessions with 20 attacks, and eight sessions with only honest traffic. All passed their required checks.
+- **What the pilot shows:** the rules find seven of the 20 attacks, five of them within ten seconds. One of the seven was only found because a
+  counter was wrong for a second. The 13 missed ones are mostly below the present limits (SG-H2).
+- **New, not yet tested in the lab:** every attempt has its own sealed archive, a verified copy, the versions of everything that made it, and
+  numbered requests, so that a lost packet of the recording is noticed. Unit tests cover it.
+- **Open:** a 60-minute run with the last version (Y-1 of stage 2.5), and faster measurement or samples of packets for SG-N1, SG-N2, SG-N5 and SG-H4.
 
 ### 3C: training
 
-- A repeatable script for training and evaluation, with splits by capture session instead of random rows.
-- The same sessions for all methods: rules, XGBoost, XGBoost with rules, Random Forest and LSTM.
+- **Done, offline only:** seven kinds of models were compared with a public SDN data set, with splits by address pair and time. None is
+  activated. The values and labels of that data set do not fit to what this controller measures: a model trained with it called three quarters of the honest
+  intervals of the lab an attack.
+- **Next:** better rules first, checked with the recordings above. A new model needs packet recordings from which the live features can be calculated.
 
 ### 3D: comparison and integration
 

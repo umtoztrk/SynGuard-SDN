@@ -226,7 +226,7 @@ Open a new terminal on your host machine and run the initialization script. This
 ./start.sh
 ```
 The script also starts Open vSwitch with one pool of memory (`MALLOC_ARENA_MAX=1`) instead of eight per processor. Otherwise a flood from
-random network cards can fill its memory (2.8 GB in 15 minutes, see [the measurements](docs/research/stage-3b/06_PERFORMANS_KARSILASTIRMASI.md)).
+random network cards can fill its memory (2.8 GB in 15 minutes, see [the measurements](docs/security/SECURITY_REVIEW.md#stage-3b-telemetry)).
 No rule of the defense changes. Open vSwitch has to be restarted for this, so the script only does it if there is no bridge. If there are
 bridges that are not from Mininet, it neither restarts Open vSwitch nor cleans up, because `mn -c` would delete them.
 
@@ -335,8 +335,7 @@ SYNGUARD/
 ├── .env.example                # Template for the required settings
 ├── .gitignore                  # Git ignore rules (protects DB & cache)
 ├── xgboost_model.json          # Compiled XGBoost model weights
-├── docs/reports/               # Stage reports in Turkish
-├── docs/research/              # Research about the model, in Turkish
+├── docs/research/              # Analysis of the present model and its data, in Turkish
 ├── docs/security/              # Security review, scan results, lab scenarios and benchmark
 └── synguard-dashboard/         # Full Stack Application
     ├── backend/                # Node.js Server & SQLite DB Logic

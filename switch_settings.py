@@ -1,5 +1,5 @@
 """Keeps the memory of Open vSwitch small while somebody floods with random network cards. Changes neither a rule nor a decision of
-the defense. The reasons and the measurements: docs/research/stage-3b/06_PERFORMANS_KARSILASTIRMASI.md
+the defense. The reasons and the measurements: docs/security/SECURITY_REVIEW.md, stage 3B
 
     sudo python3 switch_settings.py status
     sudo python3 switch_settings.py on [--restart] [--flow-limit 50000]
