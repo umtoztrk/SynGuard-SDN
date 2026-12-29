@@ -293,14 +293,22 @@ class Packets(unittest.TestCase):
         self.assertEqual([round(attacks.rate_at(ramp, second)) for second in (0, 5, 10)], [10, 100, 1000])
 
     def test_it_only_works_in_the_closed_lab(self):
-        attack = json.dumps(self.BASE | {"interface": "eth0", "kind": "syn"})
+        attack = self.BASE | {"interface": "eth0", "kind": "syn"}
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(attacks, "run") as run, mock.patch.object(attacks.os, "nice", create=True):
-            for mark, address in ((Path(folder) / "missing", "10.0.0.2"), (Path(folder), "192.0.2.1")):
-                with mock.patch.object(attacks, "MARK", mark), mock.patch.object(sys, "argv", ["attacks.py", "0", json.dumps(json.loads(attack) | {"address": address}), ""]), self.assertRaises(SystemExit):
+            here, missing = Path(folder), Path(folder) / "missing"
+
+            def start(mark=here, device=missing, **changes):
+                # Whether this computer has a real network card called eth0 must not decide the test
+                with mock.patch.object(attacks, "MARK", mark), mock.patch.object(sys, "argv", ["attacks.py", "0", json.dumps(attack | changes), ""]), \
+                        mock.patch.object(attacks, "Path", side_effect=lambda path: device if path == "/sys/class/net/eth0/device" else Path(path)):
                     attacks.main()
+
+            for reason, forbidden in (("no mark of the lab", {"mark": missing}), ("a target outside", {"address": "192.0.2.1"}),
+                                      ("a sender outside", {"own": "192.0.2.1"}), ("a real network card", {"device": here})):
+                with self.subTest(reason), self.assertRaises(SystemExit):
+                    start(**forbidden)
             run.assert_not_called()
-            with mock.patch.object(attacks, "MARK", Path(folder)), mock.patch.object(sys, "argv", ["attacks.py", "0", attack, ""]):
-                attacks.main()
+            start()
             run.assert_called_once()
 
 
