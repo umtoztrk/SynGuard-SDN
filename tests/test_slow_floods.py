@@ -269,6 +269,34 @@ class UnfinishedConnections(unittest.TestCase):
     def test_a_flood_does_not_become_usual(self):
         self.assertEqual(len(attempts(*[(150, 0, 0, tool(150))] * 600)), 599)
 
+    def test_content_in_the_attempts_does_not_hide_a_tool(self):
+        """hping3 can add some bytes to each attempt, for example 120 in the recordings of InSDN."""
+        for rate, size in ((150, 174), (900, 174), (150, 1500)):
+            self.assertEqual(attempts(*[(rate, 0, 0, tool(rate, size=size))] * 3), [1, 2])
+        forged = [part for number in range(150) for part in tool(1, f"x{number}", size=174)]
+        self.assertEqual(attempts(*[(150, 0, 0, forged)] * 3), [1, 2])
+
+    def test_refused_answers_do_not_hide_attempts_with_content(self):
+        """The system of the attacker refuses only some of the answers, because the others are lost."""
+        mixed = [tcp("a", "t", 550, 1, 141), tcp("t", "a", 150, 9, 58)]
+        self.assertEqual(attempts(*[(400, 0, 150, mixed)] * 3), [1, 2])
+
+    def test_a_crowd_that_uploads_is_no_flood(self):
+        """The server only confirms, and the connections stay open. Each one needs a second packet at the very least."""
+        for packets in (2, 3, 10):
+            crowd = [tcp("b", "t", 400 * packets, 1, 700), tcp("t", "b", 400, 9, 66)]
+            self.assertEqual(attempts(*[(400, 0, 0, crowd)] * 30), [])
+
+    def test_attempts_with_content_that_the_server_answers_are_no_flood(self):
+        """TCP Fast Open: the question comes with the attempt, and the answer has content too."""
+        self.assertEqual(attempts(*[(400, 0, 0, [tcp("b", "t", 450, 1, 500), tcp("t", "b", 450, 9, 900)])] * 30), [])
+
+    def test_packets_that_are_not_known_exactly_also_show_that_a_port_does_more(self):
+        """One rule for all addresses of a card knows neither the addresses nor the protocol."""
+        for others in (flow(None, None, 300, 1, 700, protocol=None, is_wide=True), tcp("b", "u", 300, 1, 700, is_history=True)):
+            self.assertEqual(attempts(*[(400, 0, 0, [*tool(400, size=174), others])] * 3), [])
+        self.assertEqual(attempts(*[(400, 0, 0, tool(400, size=174) + [tcp("b", "u", 300, 2, 700), flow("b", "u", 300, 1, 700)])] * 3), [1, 2], "Another port and UDP")
+
     def test_sending_ends_without_connections_first_does_not_help(self):
         self.assertTrue(attempts(*[(0, 5000, 0, [])] * 60, *[(500, 0, 0, tool(500))] * 3))
 
@@ -296,6 +324,11 @@ class Parties(unittest.TestCase):
         self.assertEqual(self.names(tool(900), tool(900, "c")), (None, "t"))
         self.assertEqual(self.names(tool(900), tool(900, target="u")), (None, None))
         self.assertEqual(self.names(tool(900), tool(100, "c")), ("a", "t"), "the other one is too slow")
+
+    def test_attempts_with_content(self):
+        """An honest neighbour that sends as many packets as the tool is neither the sender nor a reason to name anybody."""
+        self.assertEqual(self.names(tool(1000, size=174), download(100)), ("a", "t"))
+        self.assertEqual(self.names(tool(1000, size=174), [tcp("b", "t", 1000, 1, 1400), tcp("t", "b", 500, 9, 66)]), (None, None))
 
     def test_two_targets(self):
         self.assertEqual(self.names(tool(500), tool(500, target="u"), download(5000, target="v")), (None, None))

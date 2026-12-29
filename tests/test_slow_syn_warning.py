@@ -62,6 +62,16 @@ class SlowSynWarning(NetworkTest):
         [event] = self.network.events.values()
         self.assertEqual((event["kind"], event["src_ip"], event["dst_ip"]), ("slow_flood", None, None), "It could also be somebody else behind the port")
 
+    def test_attempts_with_content_are_found_and_uploads_are_not(self):
+        """Nobody refuses anything here, and the packets are too large for empty connections."""
+        self.start()
+        self.run_for(10, constant(self.h[4], 2, 150, flags=SYN, size=174))
+        [event] = self.network.events.values()
+        self.assertEqual((event["kind"], event["block"], event["src_ip"], event["dst_ip"]), ("slow_flood", "none", ip(4), ip(2)))
+        self.start()
+        self.run_for(20, constant(self.h[4], 2, 400, flags=SYN, size=74), constant(self.h[4], 2, 800, size=700), constant(self.h[2], 4, 400))
+        self.assertEqual(self.network.events, {})
+
     def test_ports_without_a_description_are_not_judged(self):
         """They can lead to another switch, and then the same connections would be counted again."""
         self.start(None)
