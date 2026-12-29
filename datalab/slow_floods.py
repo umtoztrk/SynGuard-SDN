@@ -52,25 +52,24 @@ def detections(answers, limits=Limits(), attempt_limits=AttemptLimits()):
     """Yields the time, switch, port, group, target, sender and rate of everything that the two rules find."""
     udp, tcp = Rule(limits), Attempts(attempt_limits)
     for answer in answers:
-        for (switch, port, target), _, rate in udp.add(answer.now, answer.windows):
-            yield answer.now, switch, port, "udp", target, None, rate
+        for (switch, port, target), _, rate, sender in udp.add(answer.now, answer.windows):
+            yield answer.now, switch, port, "udp", target, sender and sender.flow.key[2], rate
         for port, rate, flow, target in tcp.add(answer.now, answer.switch, answer.attempts, answer.tcp):
             yield answer.now, answer.switch, port, "tcp", target, flow and flow.key[2], rate
 
 
 def check(answers, attacks, **limits):
     """Returns the first detection of each attack at each of its ports, every one that no attack explains, and how often the target and
-    the sender of TCP attacks were named: right, wrong, forged (an address that the attacker has invented) or nobody."""
+    the sender were named: right, wrong, forged (an address that the attacker has invented) or nobody."""
     found, wrong, names = {}, [], Counter()
     for now, switch, port, group, target, sender, rate in detections(answers, **limits):
         for attack in attacks:
             if attack["group"] == group and (int(attack["switch"]), int(attack["port"])) == (switch, port) and (group == "tcp" or attack["target"] == target) \
                     and float(attack["start"]) - 0.5 <= now <= float(attack["end"]) + GRACE:
                 found.setdefault((attack["attack"], port), (round(now - float(attack["start"]), 1), round(rate)))
-                if group == "tcp":
-                    names["target", "nobody" if target is None else "right" if target == attack["target"] else "wrong"] += 1
-                    known = attack["sources"].split()  # With "and others" if the attacker has invented addresses
-                    names["sender", "nobody" if sender is None else "right" if sender in known else "forged" if "others" in known else "wrong"] += 1
+                names[group, "target", "nobody" if target is None else "right" if target == attack["target"] else "wrong"] += 1
+                known = attack["sources"].split()  # With "and others" if the attacker has invented addresses
+                names[group, "sender", "nobody" if sender is None else "right" if sender in known else "forged" if "others" in known else "wrong"] += 1
                 break
         else:
             wrong.append((round(now, 1), switch, port, group, target, round(rate)))
@@ -99,7 +98,7 @@ def main():
                       f"{first[0]} s, {first[1]} per second" if first else "not found")
     for group in sorted({group for group, _ in total}):
         print(f"{group}: {total[group, True]} of {total[group, True] + total[group, False]} found within 10 seconds")
-    print(f"Wrong detections: {errors}, in {len(folders)} recordings. Named in TCP attacks:", dict(sorted(names.items())))
+    print(f"Wrong detections: {errors}, in {len(folders)} recordings. Named:", dict(sorted(names.items())))
 
 
 if __name__ == "__main__":

@@ -328,10 +328,9 @@ class Detection(DescribedPorts, UnknownPorts):
         # What is stopped already needs no warning, and a service of the policy may be as fast as the policy says
         sent = {id(flow) for flow in flows if flow.key[4] == slow_floods.UDP and flow.result == "ALLOW" and not self._service(flow)}
         windows = slow_floods.windows_of(datapath.id, seen.flows, lambda flow: id(flow) in sent) if sent else {}
-        for name, sign, rate in self.slow_floods.add(received, windows):
-            (_, port, target), (flow, most) = name, windows[name].strongest
-            # If many addresses take part, none of them is named
-            self._warn(datapath.id, name, flow if most >= rate / 2 else None, target, rate, f"UDP flood from switch {datapath.id}, port {port}: {round(rate)} packets/s, {sign}")
+        for name, sign, rate, sender in self.slow_floods.add(received, windows):
+            _, port, target = name
+            self._warn(datapath.id, name, sender and sender.flow, target, rate, f"UDP flood from switch {datapath.id}, port {port}: {round(rate)} packets/s, {sign}")
         self._warn_of_unfinished_connections(datapath.id, seen, received)
 
     def _warn_of_unfinished_connections(self, dpid, seen, received):
