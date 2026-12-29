@@ -13,11 +13,38 @@ SYNGUARD is a software-defined networking project for detecting and mitigating L
 The backend, inference service, and dashboard use Docker Compose. Mininet and the SDN controller run on the host, so the complete simulation requires a compatible Linux environment.
 
 ## ✨ Key Features
-* **Real-Time Traffic Analysis:** Collects flow statistics for traffic classification and monitoring.
-* **AI-Powered Detection:** Uses XGBoost to classify network flow features as normal or DDoS traffic.
-* **Containerized Application Services:** Docker Compose runs the backend, inference service, and dashboard.
-* **Persistent Incident Logs:** A volume-backed SQLite database retains incident records across container restarts.
-* **Live Dashboard:** React/Vite-based modern UI with WebSocket integration for live attack visualization and management.
+* **Detection by rules and a model:** The controller reads the counters of the switches about once per second. Rules find floods, connection attempts and packets that nobody answers. An XGBoost model rates each flow as well, see [what it can and cannot do](#-model-performance).
+* **The attacker is blocked, not the victim:** The controller looks at the port, at who has started, and at what comes back. A victim that was blocked by mistake is released.
+* **Network policy:** A JSON file says where the switch ports lead. Copied and changing addresses are stopped at these ports.
+* **Monitor mode:** Try the detection in a network without blocking anybody.
+* **Confirmed blocks:** The dashboard shows whether a rule really drops packets, and how many.
+* **No lost incidents:** They are kept on disk until the dashboard has stored them, also after a restart.
+* **Live dashboard:** React with WebSocket: current attacks, traffic, topology, incident log and the real state of the detection.
+* **Authenticated services:** The controller, the AI service and the backend prove who they are with a key each, and users have to log in.
+
+## 🆕 What Has Improved
+
+Compared with the version of 18 December 2026:
+
+| | Before | Now |
+| --- | --- | --- |
+| One broken TCP packet | Could stop the controller | Is ignored. Only the headers that are needed are read |
+| Who gets blocked | The attacked server could be blocked instead of the attacker | The controller finds out who has started, and releases victims |
+| Attacks from `10.0.0.2` | Raised no alert | No address is exempt |
+| State on the dashboard | Always "System Online" | The real state, also if the AI service or the controller does not answer |
+| AI service | Accepted requests from every program on the computer | Only from the controller, with `CONTROLLER_API_KEY` |
+| Published accuracy | 99.6 % | Withdrawn, see [Model Performance](#-model-performance) |
+
+Measured in the isolated lab. "Before" is an earlier state of 23 or 24 December, which was already better than the version of 18 December:
+
+| | Before | Now |
+| --- | ---: | ---: |
+| New conversations per second, in the benchmark | about 320 | about 2,700 |
+| Fast download without an attack | 184 Mbit/s, cut off for 14 s | 2,494 Mbit/s, longest pause 0.01 s |
+| 5,000 connection attempts per second: seconds of 9 that arrive | 9.0 | 0.9 |
+| Answered questions of a client whose address somebody copies | 6.3 % | 100 % |
+
+The [security review](docs/security/SECURITY_REVIEW.md) has the evidence, and the [roadmap](ROADMAP.md) what comes next. The model file is still the same, and slower floods are still missed, see [Known limits](#known-limits).
 
 ## 🏗️ System Architecture
 
@@ -104,7 +131,7 @@ If your servers have IPv6 addresses, an attacker can use IPv6 to get around the 
 
 ### Known limits
 
-* **Slow floods.** The model recognises floods of small packets (below 128 bytes on average) from about 16,500 packets per second. At ports of the policy, more is found: small packets of one sender to one target are added up, TCP connection attempts from 2,000 per second if they are most of what a port sends (otherwise from 5,000, or 20,000 from a router), and large packets that nobody answers from 5,000 (TCP) or 20,000 (all others) per second. Slower floods are missed. So are floods of requests that a server really answers, for example web pages. This needs a better model.
+* **Slow floods.** The model recognises floods of small packets (below 128 bytes on average) from about 16,500 packets per second. At ports of the policy, more is found: small packets of one sender to one target are added up, TCP connection attempts from 2,000 per second if they are most of what a port sends (otherwise from 5,000, or 20,000 from a router), and large packets that nobody answers from 5,000 (TCP) or 20,000 (all others) per second. Slower floods are missed. So are floods of requests that a server really answers, for example web pages. In a pilot with 20 recorded attacks, most of them below these limits, the rules found seven, one of them only because of a wrong counter. This needs better rules or a better model.
 * **Busy services.** A client that exchanges more than about 16,500 small packets per second with one server, for example with a cache, looks like a flood. Several clients together may send 50,000 to one server. Without TCP, one sender may also send at most 50,000 larger packets per second to one target, answered or not. List such services in the policy. Confirmed TCP transfers may be as fast as the line allows: 5.6 Gbit/s with packets of 1,500 bytes were not blocked in the lab.
 * **Hiding behind a download.** Whoever really downloads something can send small packets within the same connection that look like confirmations, up to one for each 1,000 bytes that it gets. The server drops them, but they arrive.
 * **Two routers, or two network cards.** If one device answers with another network card than the one that receives, name it in the policy (`"device"`). Without that, transfers above 50,000 packets per second are blocked. If the confirmations of an upload come back through a router at another switch, that switch does not see the upload. More than about 16,500 confirmations per second (some 400 Mbit/s) then look like a flood.
@@ -191,13 +218,35 @@ umask 077
 cp .env.example .env
 ```
 
-On a new installation fill in the five empty values in `.env`. On an upgrade keep the existing file and add a new `CONTROLLER_API_KEY`.
+On a new installation fill in the five empty values in `.env`: three keys, and the name and password of the first admin. The keys are random values that you create yourself. They cost nothing and do not come from another service:
+
+```bash
+for name in JWT_SECRET SERVICE_API_KEY CONTROLLER_API_KEY; do echo "$name=$(openssl rand -hex 48)"; done
+```
+
+Each key protects another connection, so that no program can pretend to be a part of SynGuard:
+
+| Key | Who proves what | Without this check |
+| --- | --- | --- |
+| `JWT_SECRET` | The backend signs the logins of the users | Anybody could make a login of an admin |
+| `SERVICE_API_KEY` | The AI service proves to the backend that a report is real | Anybody could write false incidents into the dashboard |
+| `CONTROLLER_API_KEY` | The controller proves to the AI service who it is | Any program on the computer could send false incidents through the AI service |
+
+**Upgrading?** `CONTROLLER_API_KEY` is new since December 2026, and nothing starts without it. Keep your `.env`, add the key once, and restart the services and the controller:
+
+```bash
+printf '\nCONTROLLER_API_KEY=%s\n' "$(openssl rand -hex 48)" >> .env
+docker compose up -d --build
+```
+
+All settings:
+
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `JWT_SECRET` | Yes | Signs the login tokens. At least 32 characters. Changing it logs everyone out. |
 | `SERVICE_API_KEY` | Yes | Lets the AI service send results to the backend. At least 32 characters, different from `JWT_SECRET`. |
-| `CONTROLLER_API_KEY` | Yes | Authenticates the SDN controller to both prediction engines. Use a separate, unquoted random value of 32–128 letters, digits, underscores or hyphens. |
+| `CONTROLLER_API_KEY` | Yes | Lets the SDN controller use the AI service. Different from the other two, without quotes, 32–128 letters, digits, underscores or hyphens. |
 | `ADMIN_USERNAME` | First start | Name of the first admin. Ignored once the database has users. |
 | `ADMIN_PASSWORD` | First start | Password of the first admin. At least 12 characters. |
 | `CORS_ORIGIN` | No | Addresses the dashboard is opened from, separated by commas, without a trailing slash. Default `http://localhost:5173,http://127.0.0.1:5173`. |
@@ -205,7 +254,7 @@ On a new installation fill in the five empty values in `.env`. On an upgrade kee
 | `BIND_ADDRESS` | No | Network address of the dashboard and backend ports. Default `127.0.0.1` (this computer only). |
 | `TRUST_PROXY` | No | Number of reverse proxies in front of the backend. Default `0`. |
 
-Generate each secret separately, for example with `openssl rand -hex 48`. Never commit `.env`. Remove the bootstrap admin credentials from the file after provisioning and recreate the backend container. The host controller checks for duplicate keys in the adjacent `.env` and uses only its own key. An exported `CONTROLLER_API_KEY` takes precedence. Do not source the file into a shell.
+Never commit `.env`. Remove the bootstrap admin credentials from the file after provisioning and recreate the backend container. The host controller checks for duplicate keys in the adjacent `.env` and uses only its own key. An exported `CONTROLLER_API_KEY` takes precedence. Do not source the file into a shell.
 
 **Upgrading an existing database?** Accounts from before login enforcement and admins still using the published default are locked. Verify ownership before [recovering a locked account locally](docs/security/SECURITY_REVIEW.md#upgrading-an-existing-installation).
 
@@ -362,7 +411,7 @@ SYNGUARD/
 ## 🔧 Troubleshooting
 
 * **Dashboard unavailable:** Check `docker compose ps` and `docker compose logs --tail=100`. Confirm the application services are running before opening the dashboard.
-* **"required variable ... is missing a value":** Create `.env` from `.env.example` and fill in the empty values.
+* **"required variable ... is missing a value" or "Set CONTROLLER_API_KEY":** Create `.env` from `.env.example` and fill in the empty values. After an upgrade only the new `CONTROLLER_API_KEY` is missing, see [step 2](#installation).
 * **"No reports from the controller" in the dashboard:** The controller is not running, or its reports do not arrive because the AI service or the backend has a problem. The controller may still block attacks, and it sends the incidents later. Check its terminal and `docker compose logs ai-backend`. A `401` from the backend means `SERVICE_API_KEY` differs between the services. Run `docker compose up -d` after changing `.env`.
 * **"AI service not available":** The AI service answers, but not to predictions. See `docker compose logs ai-backend`. Controller and services must come from the same revision.
 * **"Cannot connect to server" on the login page:** The address in the browser must be listed in `CORS_ORIGIN`.
