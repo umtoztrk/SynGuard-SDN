@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from virtual_network import ACK, ARP, EVERYONE, HOSTS, ICMP, PING, PONG, POLICY, RST, STEP, SYN, TCP, UDP, Network, constant, ip, mac, ofp
+from virtual_network import ACK, ARP, EVERYONE, FIN, HOSTS, ICMP, PING, PONG, POLICY, RST, STEP, SYN, TCP, UDP, Network, constant, ip, mac, ofp
 
 from control_channel import MAX_NORMAL_PKTS_PER_S
 from limits import (
@@ -164,9 +164,10 @@ class Attacks(NetworkTest):
                 self.check_honest(20)
 
     def test_a_client_that_opens_many_connections_is_no_flood(self):
-        """4,000 short connections per second. Each has a SYN, and at least two more packets from the client."""
+        """4,000 short connections per second. Each has a SYN, and at least two more packets from the client. The last one ends it."""
         self.start()
-        self.run_for(10, constant(self.h[1], 2, 4000, flags=SYN), constant(self.h[1], 2, 8000), constant(self.h[2], 1, 12000, size=400))
+        self.run_for(10, constant(self.h[1], 2, 4000, flags=SYN), constant(self.h[1], 2, 4000), constant(self.h[1], 2, 4000, flags=FIN | ACK),
+                     constant(self.h[2], 1, 12000, size=400))
         self.assertEqual((self.network.events, self.network.blocked()), ({}, set()))
 
     def test_h2_large_packets_that_nobody_answers_are_a_flood(self):
@@ -1105,8 +1106,9 @@ class NormalUsers(NetworkTest):
         for rate in (5000, 6000, 10000):
             with self.subTest(rate=rate):
                 self.start(self.policy(h4="router"))
-                self.run_for(15, constant(self.h[4], 2, rate, flags=SYN), constant(self.h[4], 2, 2 * rate), constant(self.h[2], 4, 3 * rate, size=400))
-                self.assertGreaterEqual(self.share(2, 2 * rate, 15, flags=ACK), 0.999)
+                self.run_for(15, constant(self.h[4], 2, rate, flags=SYN), constant(self.h[4], 2, rate), constant(self.h[4], 2, rate, flags=FIN | ACK),
+                             constant(self.h[2], 4, 3 * rate, size=400))
+                self.assertGreaterEqual(self.share(2, rate, 15, flags=ACK), 0.999)
                 self.check_quiet()
         self.start(self.policy(h4="router"))
         self.run_for(15, constant(self.h[4], 2, 40000, flags=SYN))

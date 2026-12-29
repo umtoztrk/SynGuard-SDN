@@ -773,6 +773,7 @@ class Floods:
     def block_syn(self, flow, flows, rate):
         controller, port = self.controller, flows[0].port
         reason = f"{round(rate)} TCP connection attempts/s from switch {self.dpid}, port {port}"
+        controller.stopped_attempts[(self.dpid, port)] = (controller.clock,)  # So nobody has to be warned of them
         if flow:
             controller.attackers[flow.key] = (rate, controller.clock)  # Whoever answers this is a victim
             before = flow.result

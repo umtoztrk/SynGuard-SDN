@@ -165,18 +165,19 @@ def setup(datapath, monitor_only, ipv6, with_normal=True):
 
 
 def counters(datapath, port, ipv6):
-    """Returns the rules that count the TCP connection attempts and refusals of a port, and its IPv6 packets."""
+    """Returns the rules that count the TCP connection attempts and refusals of a port, its ends of connections, and its IPv6 packets."""
     def count(match):
         # A switch that has the rule already would keep the old number, but forget how long that took
         return add(datapath, COUNT, 1, {"in_port": port, **match}, [go_to(datapath, FORWARD)], COUNT_COOKIE, flags=ofp.OFPFF_RESET_COUNTS)
-    return ([count({"eth_type": IPV4, "ip_proto": 6, "tcp_flags": value}) for value in (SYN, RST)],
+    tcp = {"eth_type": IPV4, "ip_proto": 6}
+    return ([count({**tcp, "tcp_flags": value}) for value in (SYN, RST)], [count({**tcp, "tcp_flags": FIN})],
             [count({"eth_type": IPV6})] if ipv6 else [])
 
 
 def telemetry_counters(datapath, port):
-    """Counts how many TCP connections a port accepts and finishes. The detection does not use this."""
-    return [add(datapath, COUNT, 1, {"in_port": port, "eth_type": IPV4, "ip_proto": 6, "tcp_flags": value}, [go_to(datapath, FORWARD)],
-                TELEMETRY_COOKIE, flags=ofp.OFPFF_RESET_COUNTS) for value in (SYN_ACK, FIN)]
+    """Counts how many TCP connections a port accepts. The detection does not use this."""
+    return [add(datapath, COUNT, 1, {"in_port": port, "eth_type": IPV4, "ip_proto": 6, "tcp_flags": SYN_ACK}, [go_to(datapath, FORWARD)],
+                TELEMETRY_COOKIE, flags=ofp.OFPFF_RESET_COUNTS)]
 
 
 def exact_counters(datapath, port, src_ip, dst_ip):

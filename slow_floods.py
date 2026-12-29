@@ -4,8 +4,7 @@ UDP: honest traffic does not show these two signs:
 MANY    suddenly many more packets than usual to one target, small ones, and nobody answers them
 CLOSED  the target says with ICMP that nobody listens, and the sender goes on
 
-TCP: a program that opens a connection also ends it. The tools of attackers only open them. The class Attempts is only tried on
-recordings, because the switches do not count the packets that end a connection (FIN) for the controller yet."""
+TCP: a program that opens a connection also ends it. The tools of attackers only open them."""
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 import math

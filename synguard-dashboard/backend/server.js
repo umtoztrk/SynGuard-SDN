@@ -327,7 +327,7 @@ app.post('/api/traffic-log', async (req, res) => {
             continue;
         }
         if (e.kind === 'slow_flood') {
-            lines.push({ important: true, text: `[${time}] WARNING | ${e.src_ip ?? 'several senders'} -> ${e.dst_ip ?? 'any'} | not blocked | ${e.reason}` });
+            lines.push({ important: true, text: `[${time}] WARNING | ${e.src_ip ?? e.src_mac ?? 'unknown sender'} -> ${e.dst_ip ?? 'unknown target'} | not blocked | ${e.reason}` });
             continue;
         }
         const type = isCardPolicy(e) ? 'CARD POLICY' : e.kind.toUpperCase();
