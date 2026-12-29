@@ -15,6 +15,7 @@ The backend, inference service, and dashboard use Docker Compose. Mininet and th
 ## ✨ Key Features
 * **Detection by rules and a model:** The controller reads the counters of the switches about once per second. Rules find floods, connection attempts and packets that nobody answers. An XGBoost model rates each flow as well, see [what it can and cannot do](#-model-performance).
 * **The attacker is blocked, not the victim:** The controller looks at the port, at who has started, and at what comes back. A victim that was blocked by mistake is released.
+* **Warnings of slow UDP floods:** Far below the fixed limits, the dashboard shows a possible flood in yellow. Nothing is blocked because of it, see [known limits](#known-limits).
 * **Network policy:** A JSON file says where the switch ports lead. Copied and changing addresses are stopped at these ports.
 * **Monitor mode:** Try the detection in a network without blocking anybody.
 * **Confirmed blocks:** The dashboard shows whether a rule really drops packets, and how many.
@@ -132,6 +133,7 @@ If your servers have IPv6 addresses, an attacker can use IPv6 to get around the 
 ### Known limits
 
 * **Slow floods.** The model recognises floods of small packets (below 128 bytes on average) from about 16,500 packets per second. At ports of the policy, more is found: small packets of one sender to one target are added up, TCP connection attempts from 2,000 per second if they are most of what a port sends (otherwise from 5,000, or 20,000 from a router), and large packets that nobody answers from 5,000 (TCP) or 20,000 (all others) per second. Slower floods are missed. So are floods of requests that a server really answers, for example web pages. In a pilot with 20 recorded attacks, most of them below these limits, the rules found seven, one of them only because of a wrong counter. This needs better rules or a better model.
+* **Slow UDP floods are only reported.** At ports of the policy, the controller warns if a target suddenly gets at least 1,000 small UDP packets per second more than usual and does not answer them, or if it refuses at least 500 per second. The incident log shows this as `WARNING`, and nothing is blocked. In the recordings of the pilot this found five of the six UDP floods that were missed before, after 1.7 to 4.5 seconds, and nothing in 80 minutes of honest traffic. But the limits were chosen after these attacks had been seen, so new recordings have to confirm them. Sensors that send many small packets without an answer cause a warning: list them in `"services"`. So do clients that start while their server has failed.
 * **Busy services.** A client that exchanges more than about 16,500 small packets per second with one server, for example with a cache, looks like a flood. Several clients together may send 50,000 to one server. Without TCP, one sender may also send at most 50,000 larger packets per second to one target, answered or not. List such services in the policy. Confirmed TCP transfers may be as fast as the line allows: 5.6 Gbit/s with packets of 1,500 bytes were not blocked in the lab.
 * **Hiding behind a download.** Whoever really downloads something can send small packets within the same connection that look like confirmations, up to one for each 1,000 bytes that it gets. The server drops them, but they arrive.
 * **Two routers, or two network cards.** If one device answers with another network card than the one that receives, name it in the policy (`"device"`). Without that, transfers above 50,000 packets per second are blocked. If the confirmations of an upload come back through a router at another switch, that switch does not see the upload. More than about 16,500 confirmations per second (some 400 Mbit/s) then look like a flood.
@@ -356,6 +358,7 @@ SYNGUARD/
 ├── detection.py                # Part of the controller: measures, and asks the model
 ├── described.py                # Part of the controller: decides about ports of the network policy
 ├── guessing.py                 # Part of the controller: decides about all other ports
+├── slow_floods.py              # Part of the controller: finds slow UDP floods, only for warnings
 ├── mitigation.py               # Part of the controller: blocks, and watches what the blocks do
 ├── reporting.py                # Part of the controller: incidents and its own health
 ├── event_store.py              # Incidents that wait for the dashboard, on the disk

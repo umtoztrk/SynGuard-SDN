@@ -16,6 +16,7 @@ from limits import (
     AI_PAUSE_SECONDS, AI_URL, ANSWERED_SHARE, BLOCK_SECONDS, CHARTED_FLOWS, FLOWS_PER_REQUEST, LOAD_SECONDS, MAX_EXACT_COUNTERS, MAX_LOAD_SECONDS,
     MAX_REPORTED_RATE, MIN_BYTES_PER_CONFIRMATION, MIN_RATE_FOR_COUNTERS, MIN_UNCLEAR_FLAGS, NOT_COUNTED, OLD_RULE_SECONDS,
     RULE_MARGIN_SECONDS, say)
+import slow_floods
 import switch_rules
 from switch_rules import COUNT_COOKIE, FORWARD_PRIORITY, IPV4, IPV6, SLOW_PRIORITY, WIDE_PRIORITY
 from telemetry import counters
@@ -317,6 +318,24 @@ class Detection(DescribedPorts, UnknownPorts):
             self._judge_unknown(datapath, seen, list(stream), received)
         self._note_short_bursts(datapath, seen, described, received)
         self._chart(datapath, [(flow, decision) for flow, decision in rated if not flow.is_wide and not flow.members])
+        self._warn_of_slow_floods(datapath, seen, described, received)
+
+    # After all decisions, because it must not change any of them. Nothing is blocked, limited or counted as a flood of the port.
+    def _warn_of_slow_floods(self, datapath, seen, flows, received):
+        # What is stopped already needs no warning, and a service of the policy may be as fast as the policy says
+        sent = {id(flow) for flow in flows if flow.key[4] == slow_floods.UDP and flow.result == "ALLOW" and not self._service(flow)}
+        windows = slow_floods.windows_of(datapath.id, seen.flows, lambda flow: id(flow) in sent) if sent else {}
+        for name, sign, rate in self.slow_floods.add(received, windows):
+            (switch, port, target), (flow, most) = name, windows[name].strongest
+            is_one = most >= rate / 2  # Otherwise many addresses take part, and none of them is named
+            event = self._event("slow_flood", name, src_mac=flow.key[0] if is_one else None, src_ip=flow.key[2] if is_one else None,
+                                dst_ip=target, rate=min(round(rate), MAX_REPORTED_RATE),
+                                decision_ms=round((time.monotonic() - received) * 1000, 1),
+                                reason=f"Possible slow UDP flood from switch {switch}, port {port}: {round(rate)} packets/s, {sign}. "
+                                       "Only a warning, nothing is blocked.")
+            if not event.states:  # One warning for each target within the lifetime of an event
+                event.states[switch] = "none"
+                self._report(event)
 
     def _note_short_bursts(self, datapath, seen, flows, received):
         """Two adjacent one-second bins can hide a brief rise. They cannot establish its peak or cause."""

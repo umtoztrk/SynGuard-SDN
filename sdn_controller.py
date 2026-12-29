@@ -34,6 +34,7 @@ from reporting import Reporting
 from telemetry.counter_consistency import MARGIN as COUNTER_MARGIN
 from telemetry.poll_timing import PollTiming
 from telemetry.poll_trace import PollTrace
+import slow_floods
 import switch_rules
 from switch_rules import (
     ARP, CARD_PRIORITY, COUNT, FORGED_PRIORITY, FORWARD, FORWARD_COOKIE, FORWARD_PRIORITY, IPV4, IPV6,
@@ -180,6 +181,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.icmp_replies = keep(3 * STATS_TIMEOUT_SECONDS)  # Per switch: connection, directly matched pairs in the last sample, time.
         self.burst_samples = keep(3 * STATS_TIMEOUT_SECONDS)  # One bounded snapshot per switch, advisory only.
         self.burst_silence = keep(3 * STATS_TIMEOUT_SECONDS)  # Rules present with unchanged byte and packet counters.
+        self.slow_floods = slow_floods.Rule()  # Only for warnings. Forgets by itself.
         self.xid_lock = threading.Lock()  # For the numbers of messages, which three threads take
         # Per switch, port and pair of IP addresses: its connection attempts and refusals, when, and all of its packets.
         self.exact_flags = {}

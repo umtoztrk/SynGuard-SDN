@@ -37,6 +37,14 @@ test('the oldest incidents are deleted above the limit, those that are no attack
     assert.equal((await dbGet('SELECT count(*) AS n FROM incidents')).n, 15);
 });
 
+test('warnings are deleted after other observations and before attacks', async (t) => {
+    const { dbAll, dbRun } = await memoryDatabase(t);
+    const kinds = ['flood', 'slow_flood', 'echo', 'slow_flood', 'echo', 'flood'];
+    await storeIncidents(dbAll, kinds.map((kind, n) => attack({ age: 100 - n, kind, src_ip: `10.0.0.${n}` })), null);
+    const left = async (limit) => { await limitIncidents(dbRun, limit); return (await dbAll('SELECT source_ip FROM incidents ORDER BY id')).map((row) => Number(row.source_ip.split('.')[3])); };
+    assert.deepEqual([await left(4), await left(3), await left(1)], [[0, 1, 3, 5], [0, 3, 5], [5]]);
+});
+
 test('an archive that was already larger keeps its rows, unless the operator sets a limit', async (t) => {
     for (const [limit, left] of [[null, 30], [12, 12]]) {
         const { dbGet, dbAll, dbRun } = await memoryDatabase(t);

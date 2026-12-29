@@ -1,4 +1,5 @@
 const net = require('net');
+const { isObservation } = require('./incidents');
 
 // Each function returns an error text, or null when the input is fine.
 
@@ -65,7 +66,7 @@ function validTarget(e) {
 }
 const EVENT = {
     event_id: (value) => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value),
-    kind: isOneOf('flood', 'distributed', 'forged', 'port', 'new_hosts', 'overload', 'reply', 'echo', 'burst_candidate'),
+    kind: isOneOf('flood', 'distributed', 'forged', 'port', 'new_hosts', 'overload', 'reply', 'echo', 'burst_candidate', 'slow_flood'),
     revision: optional(isNumber(1e12)),
     reason: isPlainText(200),
     age: isNumber(1e9),
@@ -134,8 +135,8 @@ function checkReport({ measurements, events, controller }) {
         || measurements.reduce((problem, m) => problem || problemIn('measurement', MEASUREMENT, m), null)
         || events.reduce((problem, e) => problem || problemIn('event', EVENT, e), null)
         || (events.some((e) => !validTarget(e)) ? 'Invalid decision target.' : null)
-        || (events.some((e) => e.kind === 'burst_candidate' && (e.block !== 'none' || e.probability != null))
-            ? 'A burst candidate is only an observation.' : null)
+        || (events.some((e) => isObservation(e) && (e.block !== 'none' || e.probability != null))
+            ? 'A burst candidate or a slow flood is only an observation.' : null)
         || (events.some((e) => e.counter_deferred !== undefined && (e.counter_deferred !== true
             || e.kind !== 'flood' || e.block !== 'none' || typeof e.probability !== 'number'))
             ? 'event.counter_deferred is not valid.' : null)

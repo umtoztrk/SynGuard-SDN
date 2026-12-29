@@ -1,8 +1,9 @@
-"""The rule for slow UDP floods. It only works on recordings, see datalab/slow_floods.py."""
+"""The rule for slow UDP floods. test_slow_flood_warning.py tests what the controller does with it."""
 import unittest
 
-from datalab.slow_floods import CLOSED, MANY, Limits, Rule, Window, check, windows_of
-from telemetry.counters import Flow, Measured
+from datalab.slow_floods import check
+from slow_floods import CLOSED, MANY, Limits, Rule, Window, windows_of
+from telemetry.counters import Flow
 
 HERE = 1, 2, "10.0.0.9"
 
@@ -91,7 +92,7 @@ def flow(source, target, rate, port, size=100, protocol=17, **more):
 
 
 def windows(*flows, entries=(1, 2)):
-    return windows_of(Measured(7, 0.0, 0.0, 1.0, list(flows), {}, {}), lambda switch, port: port in entries)
+    return windows_of(7, list(flows), lambda flow: flow.port in entries)
 
 
 class Windows(unittest.TestCase):
@@ -116,8 +117,40 @@ class Windows(unittest.TestCase):
     def test_only_the_port_where_a_packet_enters_the_network_counts(self):
         self.assertEqual(windows(flow("a", "t", 600, 3)), {})
 
+    def test_the_sender_of_most_unanswered_packets_is_known(self):
+        slow, fast, answered = flow("a", "t", 600, 1), flow("b", "t", 700, 1), flow("c", "t", 900, 1)
+        window = windows(slow, fast, answered, flow("t", "c", 900, 2))[7, 1, "t"]
+        self.assertEqual(window.strongest, (fast, 700))
+
+    def test_other_protocols_do_not_count(self):
+        self.assertEqual(windows(flow("a", "t", 600, 1, protocol=6), flow("a", "t", 600, 1, protocol=1)), {})
+
     def test_the_average_of_an_unknown_time_does_not_count(self):
         self.assertEqual(windows(flow("a", "t", 600, 1, is_history=True), flow("a", "t", 600, 1, is_wide=True)), {})
+
+
+class Memory(unittest.TestCase):
+    def test_somebody_who_invents_targets_does_not_fill_it(self):
+        rule = Rule(Limits(most_windows=100))
+        for second in range(10):
+            rule.add(float(second), {(1, 2, f"10.0.{second}.{n}"): small(10) for n in range(100)})
+        self.assertEqual({name[2].rsplit(".", 1)[0] for name in rule.notes}, {"10.0.9"})
+        self.assertEqual(len(rule.notes), 100)
+
+    def test_what_was_quiet_for_long_is_forgotten(self):
+        rule = Rule()
+        rule.add(0.0, {HERE: small(10)})
+        rule.add(600.0, {})
+        self.assertEqual(len(rule.notes), 1)
+        rule.add(601.0, {})
+        self.assertEqual(rule.notes, {})
+
+    def test_a_window_that_is_still_used_is_not_the_oldest(self):
+        rule, other, new = Rule(Limits(most_windows=2)), (1, 2, "10.0.0.8"), (1, 2, "10.0.0.7")
+        rule.add(0.0, {HERE: small(10), other: small(10)})
+        rule.add(1.0, {HERE: small(10)})
+        rule.add(2.0, {new: small(10)})
+        self.assertEqual(list(rule.notes), [HERE, new])
 
 
 class Check(unittest.TestCase):

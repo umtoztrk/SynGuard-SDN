@@ -326,6 +326,10 @@ app.post('/api/traffic-log', async (req, res) => {
             lines.push({ important: false, text: `[${time}] INFO | ${e.reason}` });
             continue;
         }
+        if (e.kind === 'slow_flood') {
+            lines.push({ important: true, text: `[${time}] WARNING | ${e.src_ip ?? 'several senders'} -> ${e.dst_ip ?? 'any'} | not blocked | ${e.reason}` });
+            continue;
+        }
         const type = isCardPolicy(e) ? 'CARD POLICY' : e.kind.toUpperCase();
         const target = e.dst_ip ?? e.dst_mac ?? (e.target_scope === 'switch_capacity' ? 'switch capacity'
             : e.target_scope === 'ingress_port' ? 'ingress port ' + e.ingress_port : 'any');

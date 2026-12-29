@@ -96,6 +96,13 @@ const BLOCKS = {
 };
 export const describeBlock = (block) => BLOCKS[block] ?? { good: false, text: 'Not recorded' };
 
+// A warning must not look like an attack, and not like something that nobody has to read
+const SEVERITIES = {
+  INFO: { badge: 'bg-zinc-500/10 text-zinc-400 border-zinc-500/20', text: 'text-zinc-300' },
+  WARNING: { badge: 'bg-amber-500/10 text-amber-400 border-amber-500/20', text: 'text-amber-400' },
+};
+export const severityStyle = (severity) => SEVERITIES[severity] ?? { badge: 'bg-red-500/10 text-red-500 border-red-500/20', text: 'text-red-400' };
+
 const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 // Nothing is shown for incidents without a rule that counts, and for those of older versions
 export const describeDropped = (packets) => (typeof packets === 'number' ? `${compact.format(packets)} packets dropped` : null);

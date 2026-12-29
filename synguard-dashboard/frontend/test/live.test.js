@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   addLines, addPage, addToChart, canSeeAttacks, decidedByModel, describeBlock, describeDropped, describeHealth, describeSender, describeStatus,
-  sendsAttack, topFlows,
+  sendsAttack, severityStyle, topFlows,
 } from '../src/live.js';
 
 // One measurement that arrives in the given second
@@ -119,4 +119,10 @@ test('the model is named only for its own decisions', () => {
   assert.deepEqual(cases.map(([reason, probability]) => decidedByModel({ reason, probability })), [true, true, false, false, false]);
   assert.equal(decidedByModel(undefined), false);
   assert.equal(describeSender({ kind: 'overload', attacker_ip: null, attacker_mac: null }).name, 'Unknown');
+});
+
+test('a warning looks neither like an attack nor like an observation', () => {
+  const looks = ['CRITICAL', 'WARNING', 'INFO'].map((severity) => severityStyle(severity));
+  for (const part of ['badge', 'text']) assert.equal(new Set(looks.map((look) => look[part])).size, 3);
+  assert.deepEqual(severityStyle('something new'), looks[0], 'what is unknown must not look harmless');
 });
