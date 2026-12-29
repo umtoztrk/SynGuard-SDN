@@ -1,0 +1,85 @@
+# switches.py, 15 s each. s2: end of stage 2 (2df2f12), new: stage 2.5 (129ab70). 0: as many as possible with 64 waiting, 400: per second
+== s2 0 64
+5410 new conversations sent in 15.0 s, 5346 done: 356 per second (slowest second 42, fastest 732)
+time until one is done: 73.1 ms, 99 %: 1133.3 ms, most: 1339.1 ms
+ARP of another host: 84 passed on, 61.6 ms, 99 %: 96.9 ms, most: 96.9 ms
+counters read every 1.08 s, at most 2.07 s, most rules on a switch: 5111
+rules sent: 16191
+cpu ticks before 24 5 after 1374 384, VmHWM: 144924 kB VmRSS: 142152 kB 
+== s2 400
+6000 new conversations sent in 15.0 s, 3889 done: 259 per second (slowest second 47, fastest 390)
+time until one is done: 145.4 ms, 99 %: 1531.8 ms, most: 1551.5 ms
+ARP of another host: 87 passed on, 7.2 ms, 99 %: 95.5 ms, most: 95.5 ms
+counters read every 1.03 s, at most 2.01 s, most rules on a switch: 3891
+rules sent: 11823
+cpu ticks before 26 4 after 1235 294, VmHWM: 129036 kB VmRSS: 115284 kB 
+== new 0 64
+41116 new conversations sent in 15.0 s, 41052 done: 2737 per second (slowest second 1379, fastest 3204)
+time until one is done: 15.1 ms, 99 %: 60.8 ms, most: 128.0 ms
+ARP of another host: 148 passed on, 14.3 ms, 99 %: 66.7 ms, most: 94.2 ms
+counters read every 1.07 s, at most 3.00 s, most rules on a switch: 5051
+rules sent: 123310
+cpu ticks before 24 5 after 1316 397, VmHWM: 114604 kB VmRSS: 114604 kB 
+== new 400
+6000 new conversations sent in 15.0 s, 6000 done: 400 per second (slowest second 389, fastest 409)
+time until one is done: 0.7 ms, 99 %: 26.3 ms, most: 59.7 ms
+ARP of another host: 150 passed on, 1.0 ms, 99 %: 7.4 ms, most: 18.7 ms
+counters read every 1.00 s, at most 1.02 s, most rules on a switch: 5001
+rules sent: 18153
+cpu ticks before 28 7 after 417 173, VmHWM: 86052 kB VmRSS: 86052 kB 
+== s2 0 64
+4360 new conversations sent in 15.0 s, 4296 done: 286 per second (slowest second 58, fastest 555)
+time until one is done: 113.1 ms, 99 %: 1254.2 ms, most: 1432.0 ms
+ARP of another host: 74 passed on, 53.7 ms, 99 %: 97.6 ms, most: 97.6 ms
+counters read every 1.07 s, at most 2.05 s, most rules on a switch: 4304
+rules sent: 13057
+cpu ticks before 30 7 after 1395 385, VmHWM: 131172 kB VmRSS: 124456 kB 
+== s2 400
+6000 new conversations sent in 15.0 s, 4023 done: 268 per second (slowest second 9, fastest 441)
+time until one is done: 121.4 ms, 99 %: 1936.7 ms, most: 1964.6 ms
+ARP of another host: 87 passed on, 6.9 ms, 99 %: 86.1 ms, most: 86.1 ms
+counters read every 1.03 s, at most 2.01 s, most rules on a switch: 4023
+rules sent: 12222
+cpu ticks before 34 9 after 1230 284, VmHWM: 130780 kB VmRSS: 130780 kB 
+== new 0 64
+41573 new conversations sent in 15.0 s, 41515 done: 2766 per second (slowest second 1731, fastest 3066)
+time until one is done: 19.8 ms, 99 %: 83.4 ms, most: 206.4 ms
+ARP of another host: 147 passed on, 16.9 ms, 99 %: 70.0 ms, most: 89.5 ms
+counters read every 1.01 s, at most 2.00 s, most rules on a switch: 5001
+rules sent: 124703
+cpu ticks before 29 5 after 1347 368, VmHWM: 112828 kB VmRSS: 112828 kB 
+== new 400
+6000 new conversations sent in 15.0 s, 6000 done: 400 per second (slowest second 399, fastest 401)
+time until one is done: 0.8 ms, 99 %: 28.8 ms, most: 44.2 ms
+ARP of another host: 150 passed on, 1.1 ms, 99 %: 13.4 ms, most: 32.0 ms
+counters read every 1.00 s, at most 1.02 s, most rules on a switch: 5001
+rules sent: 18153
+cpu ticks before 29 4 after 436 200, VmHWM: 85260 kB VmRSS: 85260 kB 
+== s2 0 64
+5163 new conversations sent in 15.0 s, 5099 done: 340 per second (slowest second 43, fastest 652)
+time until one is done: 80.8 ms, 99 %: 1075.5 ms, most: 1249.1 ms
+ARP of another host: 77 passed on, 61.3 ms, 99 %: 96.7 ms, most: 96.7 ms
+counters read every 1.08 s, at most 2.06 s, most rules on a switch: 5099
+rules sent: 15450
+cpu ticks before 28 5 after 1369 390, VmHWM: 140220 kB VmRSS: 140220 kB 
+== s2 400
+6000 new conversations sent in 15.0 s, 3934 done: 262 per second (slowest second 39, fastest 400)
+time until one is done: 162.0 ms, 99 %: 1636.3 ms, most: 1669.7 ms
+ARP of another host: 87 passed on, 10.0 ms, 99 %: 98.8 ms, most: 98.8 ms
+counters read every 1.06 s, at most 2.02 s, most rules on a switch: 3940
+rules sent: 11968
+cpu ticks before 28 5 after 1249 322, VmHWM: 113532 kB VmRSS: 112616 kB 
+== new 0 64
+40143 new conversations sent in 15.0 s, 40079 done: 2672 per second (slowest second 1729, fastest 2940)
+time until one is done: 20.4 ms, 99 %: 77.4 ms, most: 154.8 ms
+ARP of another host: 150 passed on, 18.0 ms, 99 %: 76.6 ms, most: 97.4 ms
+counters read every 1.03 s, at most 2.02 s, most rules on a switch: 5014
+rules sent: 120390
+cpu ticks before 31 7 after 1333 390, VmHWM: 113284 kB VmRSS: 113284 kB 
+== new 400
+6000 new conversations sent in 15.0 s, 6000 done: 400 per second (slowest second 399, fastest 401)
+time until one is done: 0.8 ms, 99 %: 28.8 ms, most: 50.0 ms
+ARP of another host: 150 passed on, 1.1 ms, 99 %: 17.7 ms, most: 19.4 ms
+counters read every 1.00 s, at most 1.02 s, most rules on a switch: 5001
+rules sent: 18153
+cpu ticks before 25 7 after 435 209, VmHWM: 85648 kB VmRSS: 85648 kB 

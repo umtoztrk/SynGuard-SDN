@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { ShieldAlert, ShieldCheck, User } from 'lucide-react';
-import { API_URL, saveSession } from '../api';
+import { API_URL, revoke, saveSession } from '../api';
 
 export default function Login() {
   const [username, setUsername] = useState('');
@@ -9,6 +9,7 @@ export default function Login() {
   const [error, setError] = useState('');
   const [loginMode, setLoginMode] = useState('admin'); // 'admin' | 'user'
   const navigate = useNavigate();
+  const { state } = useLocation();
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -25,6 +26,7 @@ export default function Login() {
       if (res.ok) {
         // Check if user is trying to login as admin but doesn't have admin role
         if (loginMode === 'admin' && data.role !== 'admin') {
+          revoke(data.token); // The server has opened one, and nobody will use it
           setError('This account does not have admin privileges.');
           return;
         }
@@ -34,7 +36,7 @@ export default function Login() {
       } else {
         setError(data.message || 'Login failed');
       }
-    } catch (err) {
+    } catch {
       setError('Cannot connect to server');
     }
   };
@@ -96,6 +98,13 @@ export default function Login() {
             Admin Login
           </button>
         </div>
+
+        {state?.logoutFailed && (
+          <div role="alert" className="mb-4 p-3 bg-amber-500/10 border border-amber-500/50 rounded-lg text-amber-400 text-sm text-center">
+            You are logged out in this browser, but the server did not confirm it. If somebody else may have
+            access to your session, log in and change your password.
+          </div>
+        )}
 
         {error && (
           <div className="mb-4 p-3 bg-red-500/10 border border-red-500/50 rounded-lg text-red-400 text-sm text-center">

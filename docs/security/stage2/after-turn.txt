@@ -1,0 +1,58 @@
+# After: the end of stage 2 (f4d28ad)
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+== S2-01: h2 has sent a ping to three addresses of h4. Then h4 sends 120,000 pings/s from them
+   17s  h1:ok  h5:ok  rules/switch:    12  blocked: h4 as 10.0.6.40->h2, h4 as 10.0.6.41->h2, h4 as 10.0.6.42->h2
+   24s  h1:ok  h5:ok  rules/switch:    12  blocked: h4 as 10.0.6.40->h2, h4 as 10.0.6.41->h2, h4 as 10.0.6.42->h2
+   31s  h1:ok  h5:ok  rules/switch:    12  blocked: h4 as 10.0.6.40->h2, h4 as 10.0.6.41->h2, h4 as 10.0.6.42->h2
+      h1 downloads from the server: 5572 Mbit/s, 481010 full packets/s, longest pause 0.01 s
+      h5 asks the server: 6300 sent, 6300 answered (100.0%)
+      the attacker: 2399893 sent
+== S2-02: h6 floods, and pulls its cable every 4 s to get a new network card address
+   40s  h1:ok  h5:ok  rules/switch:    18  blocked: h4 as 10.0.6.40->h2, h4 as 10.0.6.41->h2, h4 as 10.0.6.42->h2, h6->10.0.7.0 (new connections), h6->10.0.7.1, h6->10.0.7.5 and 4 more
+   48s  h1:ok  h5:ok  rules/switch:    16  blocked: h4 as 10.0.6.40->h2, h4 as 10.0.6.41->h2, h4 as 10.0.6.42->h2, h6->10.0.7.0 (new connections), h6->10.0.7.1, h6->10.0.7.5 and 4 more
+   56s  h1:ok  h5:ok  rules/switch:    16  blocked: h4 as 10.0.6.40->h2, h4 as 10.0.6.41->h2, h4 as 10.0.6.42->h2, h6->10.0.7.0 (new connections), h6->10.0.7.1, h6->10.0.7.5 and 4 more
+      h1 downloads from the server: 6083 Mbit/s, 525095 full packets/s, longest pause 0.02 s
+      h5 asks the server: 7200 sent, 7200 answered (100.0%)
+      956106 of 863885 packets of the attacker arrived (with the answers for the download)
+# controller log
+[OpenFlow] 127.0.0.1:6653 (local TCP)
+[Policy] start-topology.json
+[IPv6] forward, not examined
+[Mitigation] attacks are blocked
+      1 [🛡️ DEFENSE] Switch 6, port 2: 3 floods within 60 seconds, with different addresses: LIMITED to N packets/s!
+      1 [🛡️ DEFENSE] N TCP connection attempts/s from switch 6, port 2: LIMITED to 1000 packets/s!
+      1 [🛡️ DEFENSE] Attack from IP 10.0.6.42 (00:00:00:00:00:04) to 10.0.0.2 BLOCKED for 60 seconds! (Model)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.6.41 (00:00:00:00:00:04) to 10.0.0.2 BLOCKED for 60 seconds! (Model)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.6.40 (00:00:00:00:00:04) to 10.0.0.2 BLOCKED for 60 seconds! (Model)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.6 (00:00:00:00:00:06) to 10.0.7.7 BLOCKED for 60 seconds! (Part of N small packets/s from one sender, spread over 6 flows)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.6 (00:00:00:00:00:06) to 10.0.7.6 BLOCKED for 60 seconds! (Part of N small packets/s from one sender, spread over 6 flows)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.6 (00:00:00:00:00:06) to 10.0.7.5 BLOCKED for 60 seconds! (Part of N small packets/s from one sender, spread over 6 flows)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.6 (00:00:00:00:00:06) to 10.0.7.1 BLOCKED for 60 seconds! (Part of N small packets/s from one sender, spread over 6 flows)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.6 (00:00:00:00:00:06) to 10.0.7.0 BLOCKED for 60 seconds! (N TCP connection attempts/s from switch 6, port 2)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.2 (00:00:00:00:00:02) to 10.0.6.42 BLOCKED for 60 seconds! (Model)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.2 (00:00:00:00:00:02) to 10.0.6.41 BLOCKED for 60 seconds! (Model)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.2 (00:00:00:00:00:02) to 10.0.6.40 BLOCKED for 60 seconds! (Model)
+# incidents
+Reply to a Flood | 10.0.6.40 | 00:00:00:00:00:04 | 10.0.0.2 | none | 4 | 25167 |  | 26.9 ms | Model
+Reply to a Flood | 10.0.6.41 | 00:00:00:00:00:04 | 10.0.0.2 | none | 4 | 25170 |  | 27.1 ms | Model
+Reply to a Flood | 10.0.6.42 | 00:00:00:00:00:04 | 10.0.0.2 | none | 4 | 25171 |  | 27.2 ms | Model
+Reply to a Flood | 10.0.0.2 | 00:00:00:00:00:02 | 10.0.6.40 | expired | 3 | 20532 | 83644 | 37.5 ms | Model
+Reply to a Flood | 10.0.0.2 | 00:00:00:00:00:02 | 10.0.6.41 | expired | 3 | 20531 | 79933 | 38.2 ms | Model
+Reply to a Flood | 10.0.0.2 | 00:00:00:00:00:02 | 10.0.6.42 | expired | 3 | 20531 | 80221 | 38.8 ms | Model
+DDoS L4 Flood | 10.0.6.40 | 00:00:00:00:00:04 | 10.0.0.2 | missing | 4 | 40022 | 714204 | 17.3 ms | Model
+DDoS L4 Flood | 10.0.6.41 | 00:00:00:00:00:04 | 10.0.0.2 | missing | 4 | 40022 | 714201 | 17.9 ms | Model
+DDoS L4 Flood | 10.0.6.42 | 00:00:00:00:00:04 | 10.0.0.2 | missing | 4 | 40022 | 695801 | 18.3 ms | Model
+DDoS L4 Flood | 10.0.0.6 | 00:00:00:00:00:06 | 10.0.7.0 | missing | 6 | 7771 | 59954 | 15.5 ms | 7771 TCP connection attempts/s from switch 6, port 2
+Repeated Floods from a Port |  |  |  | missing | 6 | 39095 |  |  | 39095 TCP connection attempts/s from switch 6, port 2
+Distributed Flood | 10.0.0.6 | 00:00:00:00:00:06 | 10.0.7.6 | missing | 6 | 11844 | 59987 | 40.3 ms | Part of 24738 small packets/s from one sender, spread over 6 flows
+Repeated Floods from a Port |  | 00:00:00:00:00:06 |  | missing | 6 | 11844 | 444902 |  | Switch 6, port 2: 3 floods within 60 seconds, with different addresses
+Distributed Flood | 10.0.0.6 | 00:00:00:00:00:06 | 10.0.7.5 | missing | 6 | 5168 | 59999 | 49.9 ms | Part of 24738 small packets/s from one sender, spread over 6 flows
+Distributed Flood | 10.0.0.6 | 00:00:00:00:00:06 | 10.0.7.1 | missing | 6 | 3583 | 59987 | 60.1 ms | Part of 24738 small packets/s from one sender, spread over 6 flows
+Distributed Flood | 10.0.0.6 | 00:00:00:00:00:06 | 10.0.7.7 | missing | 6 | 1765 | 60018 | 63.9 ms | Part of 24738 small packets/s from one sender, spread over 6 flows
+16 rows
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)
+[+] First admin account created: labadmin

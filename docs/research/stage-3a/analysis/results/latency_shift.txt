@@ -1,0 +1,15 @@
+3272 attempts with three packets, which take 84 microseconds (median)
+factor   three packets take   Flow Pkts/s (median)   still called an attack
+   0.5              0.04 ms                 71,429                   100.0%
+     1              0.08 ms                 35,714                   100.0%
+   1.5              0.13 ms                 23,810                    99.6%
+     2              0.17 ms                 17,857                    88.5%
+   2.2              0.18 ms                 16,234                    26.1%
+   2.4              0.20 ms                 14,881                    15.8%
+   2.6              0.22 ms                 13,736                    12.0%
+     3              0.25 ms                 11,905                    10.2%
+     5              0.42 ms                  7,143                     5.0%
+    10              0.84 ms                  3,571                     0.1%
+    50              4.20 ms                    714                     0.0%
+   100              8.40 ms                    357                     0.0%
+   500             42.00 ms                     71                     0.0%

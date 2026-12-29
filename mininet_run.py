@@ -1,6 +1,6 @@
 from mininet.net import Mininet
 from mininet.node import RemoteController, OVSSwitch
-from mininet.topo import TreeTopo
+from mininet.topolib import TreeTopo
 from mininet.log import setLogLevel
 from functools import partial
 from mininet.cli import CLI
@@ -31,10 +31,10 @@ def run():
     h2 = net.get('h2')
     h3 = net.get('h3')
 
-    # Run processes
-    h2.cmd('python3 server.py &')   # start server first
-    h1.cmd('bash attack.sh &')      # then attack
-    h3.cmd('ping 8.8.8.8 -c 5')     # final test
+    # Run processes. The scripts are started from the repository folder.
+    h2.cmd('mkdir -p /tmp/synguard-www && python3 -m http.server 8080 --directory /tmp/synguard-www &')  # start server first
+    h1.cmd('bash attack_traffic.sh > /dev/null 2>&1 &')      # then attack
+    print(h3.cmd(f'curl -s -o /dev/null -m 5 -w "h3 reaches the server: %{{http_code}}" http://{h2.IP()}:8080'))
 
     CLI(net)
 

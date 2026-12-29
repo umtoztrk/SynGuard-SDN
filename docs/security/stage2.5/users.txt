@@ -1,0 +1,45 @@
+# Stage 2.5 (129ab70)
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+== five users for 15 s, nobody attacks
+      h1, fast upload, on the switch of the server: 4038 Mbit/s, 348544 full packets/s, longest pause 0.01 s
+      h5, fast download, through five switches: 2422 Mbit/s, 209067 full packets/s, longest pause 0.01 s
+      h3, video: 5,000 packets/s without an answer: 74997 sent
+      h7, 8,000 DNS questions/s: 119998 sent, 119516 answered (99.6%)
+      h8, IPv6: 1,000 questions/s: 15000 sent, 15000 answered (100.0%)
+   27s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:    10  blocked: -
+== h4 is a router: a download of 15 s. After 3 s, 5,000 connection attempts/s from behind it, each with another address
+   33s  h1:ok  h5:ok  rules/switch:  1080  blocked: -
+   37s  h1:ok  h5:ok  rules/switch:  1080  blocked: -
+   40s  h1:ok  h5:ok  rules/switch:  1080  blocked: -
+      the download: 3396 Mbit/s, 293170 full packets/s, longest pause 0.01 s
+      other questions: 3000 sent, 3000 answered (100.0%)
+== a download of 20 s. After 5 s somebody else behind the same address floods the server for 10 s
+   54s  h1:ok  h5:ok  rules/switch:  1080  blocked: h4->h2 (new connections)
+      h4 opens a new connection to another server: ok
+   58s  h1:ok  h5:ok  rules/switch:  1077  blocked: h4->h2 (new connections)
+      h4 opens a new connection to another server: ok
+   62s  h1:ok  h5:ok  rules/switch:   396  blocked: h4->h2 (new connections)
+      h4 opens a new connection to another server: ok
+      the download: 3584 Mbit/s, 309391 full packets/s, longest pause 0.01 s
+      other questions: 4000 sent, 4000 answered (100.0%)
+# controller log
+[OpenFlow] 127.0.0.1:6653 (local TCP)
+[Policy] example-router.json
+[IPv6] forward, not examined
+[Mitigation] attacks are blocked
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.4 (00:00:00:00:00:04) to 10.0.0.2 BLOCKED for 60 seconds! (N TCP connection attempts/s from switch 4, port 2)
+# incidents
+Controller Overload |  |  |  | limited | 4 |  |  |  | The controller cannot keep up with the new conversations from switch 4, port 2
+Controller Overload |  |  |  | none | 3 |  |  |  | Switch 3 has 2509 rules, 2500 for port 3: conversations now share rules
+Controller Overload |  |  |  | none | 2 |  |  |  | Switch 2 has 2511 rules, 2500 for port 2: conversations now share rules
+Controller Overload |  |  |  | none | 4 |  |  |  | Switch 4 has 2505 rules, 2500 for port 2: conversations now share rules
+DDoS L4 Flood | 10.0.0.4 | 00:00:00:00:00:04 | 10.0.0.2 | missing | 4 | 32171 | 2321195 | 49.6 ms | 32171 TCP connection attempts/s from switch 4, port 2
+5 rows
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)
+[+] First admin account created: labadmin
+🚀 SYNGUARD Backend Started on Port 3001
+🔐 SQL Database and Encryption Active!

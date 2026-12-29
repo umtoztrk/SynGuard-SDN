@@ -9,4 +9,12 @@ db_data
 **/node_modules
 **/__pycache__
 docs
+telemetry
+datalab
+datasets
+controller_data
 synguard-dashboard
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx

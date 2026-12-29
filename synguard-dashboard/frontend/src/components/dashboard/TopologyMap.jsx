@@ -1,11 +1,20 @@
+import { useEffect, useState } from 'react';
 import { Server, Monitor, Database } from 'lucide-react';
+import { sendsAttack } from '../../live';
 
-export default function TopologyMap({ isAlerting, alertSource, trafficData }) {
-  const recentTraffic = trafficData?.slice(-10) || [];
-  const activeBenignIps = recentTraffic
-    .filter(t => t.status !== "DROP" && t.status !== "DDoS (DROP)")
-    .map(t => t.src_ip);
-    
+const ACTIVE_MS = 5000; // A host counts as active this long after its last measurement
+
+export default function TopologyMap({ attacks, trafficData }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const activeBenignIps = new Set(trafficData
+    .filter((t) => t.result === 'ALLOW' && now - t.arrived < ACTIVE_MS)
+    .map((t) => t.src_ip));
+
   // This small snippet draws perfect T-shaped lines between the boxes!
   const renderBranch = () => (
     <>
@@ -17,9 +26,10 @@ export default function TopologyMap({ isAlerting, alertSource, trafficData }) {
     </>
   );
 
-  const renderHost = (ip) => {
-    const isAttacker = isAlerting && alertSource === ip;
-    const isBenignActive = activeBenignIps.includes(ip) && !isAttacker;
+  const renderHost = (n) => {
+    const ip = `10.0.0.${n}`;
+    const isAttacker = sendsAttack(attacks, n);
+    const isBenignActive = activeBenignIps.has(ip) && !isAttacker;
     
     let boxColor = 'border-zinc-500 bg-zinc-800';
     let iconColor = 'text-zinc-400';
@@ -74,7 +84,7 @@ export default function TopologyMap({ isAlerting, alertSource, trafficData }) {
          {renderSwitch('s1 (Root)')}
          {renderBranch()}
          
-         {/* s2 and s3 Container */}
+         {/* s2 and s5 Container */}
          <div className="flex w-full">
             {/* s2 Side */}
             <div className="flex flex-col items-center w-1/2">
@@ -82,30 +92,30 @@ export default function TopologyMap({ isAlerting, alertSource, trafficData }) {
                {renderBranch()}
                
                <div className="flex w-full">
+                  {/* s3 */}
+                  <div className="flex flex-col items-center w-1/2">
+                     {renderSwitch('s3')}
+                     {renderBranch()}
+                     <div className="flex w-full">
+                        <div className="w-1/2 flex justify-center">{renderHost(1)}</div>
+                        <div className="w-1/2 flex justify-center">{renderHost(2)}</div>
+                     </div>
+                  </div>
                   {/* s4 */}
                   <div className="flex flex-col items-center w-1/2">
                      {renderSwitch('s4')}
                      {renderBranch()}
                      <div className="flex w-full">
-                        <div className="w-1/2 flex justify-center">{renderHost('10.0.0.1')}</div>
-                        <div className="w-1/2 flex justify-center">{renderHost('10.0.0.2')}</div>
-                     </div>
-                  </div>
-                  {/* s5 */}
-                  <div className="flex flex-col items-center w-1/2">
-                     {renderSwitch('s5')}
-                     {renderBranch()}
-                     <div className="flex w-full">
-                        <div className="w-1/2 flex justify-center">{renderHost('10.0.0.3')}</div>
-                        <div className="w-1/2 flex justify-center">{renderHost('10.0.0.4')}</div>
+                        <div className="w-1/2 flex justify-center">{renderHost(3)}</div>
+                        <div className="w-1/2 flex justify-center">{renderHost(4)}</div>
                      </div>
                   </div>
                </div>
             </div>
 
-            {/* s3 Side */}
+            {/* s5 Side */}
             <div className="flex flex-col items-center w-1/2">
-               {renderSwitch('s3')}
+               {renderSwitch('s5')}
                {renderBranch()}
                
                <div className="flex w-full">
@@ -114,8 +124,8 @@ export default function TopologyMap({ isAlerting, alertSource, trafficData }) {
                      {renderSwitch('s6')}
                      {renderBranch()}
                      <div className="flex w-full">
-                        <div className="w-1/2 flex justify-center">{renderHost('10.0.0.5')}</div>
-                        <div className="w-1/2 flex justify-center">{renderHost('10.0.0.6')}</div>
+                        <div className="w-1/2 flex justify-center">{renderHost(5)}</div>
+                        <div className="w-1/2 flex justify-center">{renderHost(6)}</div>
                      </div>
                   </div>
                   {/* s7 */}
@@ -123,8 +133,8 @@ export default function TopologyMap({ isAlerting, alertSource, trafficData }) {
                      {renderSwitch('s7')}
                      {renderBranch()}
                      <div className="flex w-full">
-                        <div className="w-1/2 flex justify-center">{renderHost('10.0.0.7')}</div>
-                        <div className="w-1/2 flex justify-center">{renderHost('10.0.0.8')}</div>
+                        <div className="w-1/2 flex justify-center">{renderHost(7)}</div>
+                        <div className="w-1/2 flex justify-center">{renderHost(8)}</div>
                      </div>
                   </div>
                </div>

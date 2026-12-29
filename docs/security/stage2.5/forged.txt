@@ -1,0 +1,47 @@
+# Stage 2.5 (129ab70)
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+== h6 floods for 20 s from random forged addresses
+   17s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:    13  blocked: new addresses with the MAC of h6 on one port
+   25s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:    13  blocked: new addresses with the MAC of h6 on one port
+   33s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:    13  blocked: new addresses with the MAC of h6 on one port
+   41s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: new addresses with the MAC of h6 on one port
+   50s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: new addresses with the MAC of h6 on one port
+   58s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: new addresses with the MAC of h6 on one port
+== h4 floods for 25 s with 20 bytes of content per packet
+   68s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2, new addresses with the MAC of h6 on one port
+   78s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2
+   88s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2
+== h6 floods for 20 s from random MAC and IP addresses
+   97s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2, other cards at port 2
+  106s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2, other cards at port 2
+  115s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2, other cards at port 2
+  122s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: other cards at port 2
+== attacks are over
+  134s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: other cards at port 2
+  146s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: other cards at port 2
+  159s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+  171s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+  183s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+  195s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+# controller log
+[OpenFlow] 127.0.0.1:6653 (local TCP)
+[Policy] start-topology.json
+[IPv6] forward, not examined
+[Mitigation] attacks are blocked
+      1 [🛡️ DEFENSE] Network card 02:a6:d8:c1:c3:89 on switch 6, port 2 is not the one of this port (02:f1:73:d7:f3:0e): REFUSED!
+      1 [🛡️ DEFENSE] Host 00:00:00:00:00:06 on switch 6, port 2 uses forged IP addresses: new addresses are BLOCKED for 60 seconds!
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.4 (00:00:00:00:00:04) to 10.0.0.2 BLOCKED for 60 seconds! (Model)
+# incidents
+Forged IP Addresses |  | 00:00:00:00:00:06 |  | expired | 6 |  | 3697884 |  | More than 10 IP addresses from one network card on switch 6, port 2
+DDoS L4 Flood | 10.0.0.4 | 00:00:00:00:00:04 | 10.0.0.2 | expired | 4 | 52953 | 7233277 | 22.9 ms | Model
+Reply to a Flood | 10.0.0.2 | 00:00:00:00:00:02 | 10.0.0.4 | none | 3 | 26772 |  | 16.8 ms | Model
+Forged IP Addresses |  | 02:a6:d8:c1:c3:89 |  | expired | 6 |  | 2050806 |  | Network card 02:a6:d8:c1:c3:89 on switch 6, port 2 is not the one of this port (02:f1:73:d7:f3:0e)
+4 rows
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)
+[+] First admin account created: labadmin
+🚀 SYNGUARD Backend Started on Port 3001
+🔐 SQL Database and Encryption Active!

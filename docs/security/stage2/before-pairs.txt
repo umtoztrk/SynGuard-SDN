@@ -1,0 +1,25 @@
+# Before the corrections of C1 to C6: 8a15f9d
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+   30s  h1:ok  h5:ok  rules/switch:    12  blocked: -
+== C1: h4 sends 30,000 packets/s for 15 s. h6 sends it 16,000/s with the address of the server, so that they look like answers
+      15.0 of 15 seconds of the flood arrived. h5 meanwhile: 7200 sent, 7200 answered (100.0%)
+   49s  h3:ok  h5:ok  rules/switch:    12  blocked: h8 as 10.0.6.88->h2
+   58s  h3:ok  h5:ok  rules/switch:    12  blocked: h8 as 10.0.6.88->h2
+== C2: h1 sends 5,500 packets/s with the second address of h8, and h7 sends it 100/s with the address of the server
+      h8 meanwhile: 7500 sent, 2037 answered (27.2%)
+# controller log
+[OpenFlow] 127.0.0.1:6653 (local TCP)
+[Policy] start-topology.json
+[IPv6] forward, not examined
+[Mitigation] attacks are blocked
+      1 [🛡️ DEFENSE] Attack from IP 10.0.6.88 (00:00:00:00:00:08) to 10.0.0.2 BLOCKED for 60 seconds! (Causes 5510 answers/s with the address of somebody else)
+# incidents
+Echo of a Flood | 10.0.0.4 | 00:00:00:00:00:04 | 10.0.0.2 | none | 4 | 30061 |  | 7.5 ms | Model
+DDoS L4 Flood | 10.0.6.88 | 00:00:00:00:00:08 | 10.0.0.2 | missing | 7 | 300 | 5543 | 14.7 ms | Causes 5510 answers/s with the address of somebody else
+2 rows
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)
+[+] First admin account created: labadmin

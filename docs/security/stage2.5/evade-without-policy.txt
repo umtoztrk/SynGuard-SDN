@@ -1,0 +1,48 @@
+# Stage 2.5 (129ab70), without a network policy
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:    12  blocked: -
+== SG-H1: 40,000 packets/s to another IP address every 0.3 s
+      8.8 of 9 seconds of the flood arrived. h1 meanwhile: 3000 sent, 3000 answered (100.0%)
+   22s  h1:ok  rules/switch:    25  blocked: -
+== SG-H1: 40,000 packets/s from another network card every 0.3 s
+      7.6 of 9 seconds of the flood arrived. h1 meanwhile: 3000 sent, 3000 answered (100.0%)
+   33s  h1:ok  rules/switch:    38  blocked: -
+== SG-H2: 48,000 packets/s from three addresses
+      9.0 of 9 seconds of the flood arrived. h1 meanwhile: 3000 sent, 3000 answered (100.0%)
+   45s  h1:ok  rules/switch:    30  blocked: -
+== SG-H2: 5,000 connection attempts/s
+      9.1 of 9 seconds of the flood arrived. h1 meanwhile: 3000 sent, 3000 answered (100.0%)
+   56s  h1:ok  rules/switch:    18  blocked: -
+== SG-H3: 48,000 packets/s from 40 network cards
+      8.2 of 9 seconds of the flood arrived. h1 meanwhile: 3000 sent, 3000 answered (100.0%)
+   68s  h1:ok  rules/switch:    40  blocked: -
+== SG-M1: 40,000 packets/s with the MAC and IP address of h1
+      1.1 of 9 seconds of the flood arrived. h1 meanwhile: 3000 sent, 3000 answered (100.0%)
+   79s  h1:ok  rules/switch:    38  blocked: h1->h2
+== SG-H4: h1 downloads for 14 s. After 4 s it also sends 30,000 connection attempts/s to the same server for 8 s
+      the download: 3012 Mbit/s, 260020 full packets/s, longest pause 8.01 s
+   95s  h3:ok  h5:ok  rules/switch:    39  blocked: h1->h2
+# controller log
+[OpenFlow] 127.0.0.1:6653 (local TCP)
+[Policy] none: nobody has told the controller where the switch ports lead, so changing and copied addresses are only partly detected
+[IPv6] forward, not examined
+[Mitigation] attacks are blocked
+      5 [🛡️ DEFENSE] Attack from IP 10.0.0.1 (00:00:00:00:00:01) to 10.0.0.2 BLOCKED for 60 seconds! (Model)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.2 (00:00:00:00:00:02) to 10.0.0.1 BLOCKED for 60 seconds! (Above the fixed limit of N packets/s)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.1 (00:00:00:00:00:01) to 10.0.0.2 BLOCKED for 60 seconds! (Above the fixed limit of N packets/s)
+# incidents
+Controller Overload |  |  |  | limited | 4 |  |  |  | The controller cannot keep up with the new conversations from switch 4, port 1
+Controller Overload |  |  |  | limited | 2 |  |  |  | The controller cannot keep up with the new conversations from switch 2, port 2
+Controller Overload |  |  |  | limited | 4 |  |  |  | The controller cannot keep up with the new conversations from switch 4, port 2
+Controller Overload |  |  |  | limited | 3 |  |  |  | The controller cannot keep up with the new conversations from switch 3, port 3
+Reply to a Flood | 10.0.0.1 | 00:00:00:00:00:01 | 10.0.0.2 | missing | 1, 2, 3, 5, 7 | 40040 | 315051 | 6.8 ms | Model
+Reply to a Flood | 10.0.0.2 | 00:00:00:00:00:02 | 10.0.0.1 | expired | 3 | 538842 | 272445 | 48.5 ms | Above the fixed limit of 50000 packets/s
+Reply to a Flood | 10.0.0.1 | 00:00:00:00:00:01 | 10.0.0.2 | missing | 3 | 66472 | 191844 | 49.0 ms | Above the fixed limit of 50000 packets/s
+7 rows
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)
+[+] First admin account created: labadmin
+🚀 SYNGUARD Backend Started on Port 3001
+🔐 SQL Database and Encryption Active!

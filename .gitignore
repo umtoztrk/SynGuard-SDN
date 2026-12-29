@@ -7,3 +7,14 @@ db_data/
 __pycache__/
 *.swo
 *.swp
+*.key
+*.pem
+*.p12
+*.pfx
+# Generated reports. Their sources are in docs/
+output/
+# Incidents that wait for the dashboard, and recordings
+controller_data/
+datasets/
+*.db-*
+*.broken-*

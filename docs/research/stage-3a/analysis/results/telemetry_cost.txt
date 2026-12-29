@@ -1,0 +1,26 @@
+1. Bytes on the control channel
+   one rule in the answer about counters: 136 bytes. 500 rules: 66 KB, 5,000 rules: 664 KB per question and switch
+   one port in the answer about ports: 112 bytes, one table: 24, one meter: about 56
+   one packet of 60 bytes to the controller: about 102 bytes
+
+2. Milliseconds of one processor for one question to one switch, with the real code (median of 15)
+   rules   reading the answer   rates (_measure)   judging without the model (_judge): between switches   behind routers
+     100              0.18               1.05                                                0.35             2.91
+     500              0.86               5.09                                                1.56            23.18
+    2000              3.05              21.01                                                6.54           126.64
+    5000              9.25              59.82                                               30.94           385.13
+
+3. Additional milliseconds per question for 5000 rules, and bytes of memory per rule (plain Python, median of 15)
+   moving averages of the rate (3 values)                    1.80 ms   165 bytes
+   window of 10 rates: mean, deviation, maximum, slope      12.75 ms   789 bytes
+   cumulative sum above the usual rate                       2.23 ms   109 bytes
+   ratio of both directions                                  2.65 ms   
+   sums per port: rules, packets, bytes                      1.02 ms   
+   per target: senders, packets, small packets               3.20 ms   
+   per sender: number of targets                             1.74 ms   
+   entropy of the senders per target                         9.87 ms   
+   new conversations per target                              0.57 ms   
+
+4. Seven switches, each conversation passes four of them and is judged at one
+   500 rules on each switch: 93 ms per question to all = 9.3 % of one processor with one question per second, 37 % with four
+   5000 rules on each switch: 1374 ms per question to all = 137.4 % of one processor with one question per second, 550 % with four

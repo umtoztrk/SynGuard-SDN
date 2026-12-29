@@ -9,6 +9,8 @@ RUN npm ci --omit=dev
 COPY . .
 
 ENV NODE_ENV=production
+# Inside the container. Compose decides on which address of the host the port is published.
+ENV LISTEN_ADDRESS=0.0.0.0
 EXPOSE 3001
 
 # ./db_data is a bind mount that is often owned by root on the host. Take ownership

@@ -4,3 +4,7 @@ node_modules
 db_data
 *.db
 test
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx

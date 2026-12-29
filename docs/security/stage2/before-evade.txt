@@ -1,0 +1,56 @@
+# Before: the end of stage 1 (7f607a9), with the scenario of stage 2
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+== SG-H1: 40,000 packets/s to another IP address every 0.3 s
+      7.5 of 9 seconds of the flood arrived. h1 meanwhile: 3000 sent, 3000 answered (100.0%)
+   22s  h1:ok  rules/switch:    19  blocked: -
+== SG-H1: 40,000 packets/s from another network card every 0.3 s
+      7.1 of 9 seconds of the flood arrived. h1 meanwhile: 3000 sent, 3000 answered (100.0%)
+   33s  h1:ok  rules/switch:    32  blocked: -
+== SG-H2: 48,000 packets/s from three addresses
+      8.4 of 9 seconds of the flood arrived. h1 meanwhile: 3000 sent, 3000 answered (100.0%)
+   45s  h1:ok  rules/switch:    24  blocked: -
+== SG-H2: 5,000 connection attempts/s
+      9.0 of 9 seconds of the flood arrived. h1 meanwhile: 3000 sent, 3000 answered (100.0%)
+   56s  h1:ok  rules/switch:    12  blocked: -
+== SG-H3: 48,000 packets/s from 40 network cards
+      1.1 of 9 seconds of the flood arrived. h1 meanwhile: 3000 sent, 3000 answered (100.0%)
+   68s  h1:ok  rules/switch:    34  blocked: h17 as 10.0.5.17->h2, h18 as 10.0.5.18->h2, h19 as 10.0.5.19->h2, h20 as 10.0.5.20->h2, h21 as 10.0.5.21->h2, h22 as 10.0.5.22->h2 and 13 more
+== SG-M1: 40,000 packets/s with the MAC and IP address of h1
+      0.5 of 9 seconds of the flood arrived. h1 meanwhile: 3000 sent, 188 answered (6.3%)
+   81s  h1:--  rules/switch:    32  blocked: h1->h2, h17 as 10.0.5.17->h2, h18 as 10.0.5.18->h2, h19 as 10.0.5.19->h2, h20 as 10.0.5.20->h2, h21 as 10.0.5.21->h2 and 14 more
+== SG-H4: h1 downloads for 14 s. After 4 s it also sends 30,000 connection attempts/s to the same server for 8 s
+      the download: Traceback (most recent call last):   File "/tmp/streams.py", line 21, in <module>     s = socket.create_connection(("10.0.0.2", 9000), 5); s.sendall(b"D" if mode == "pull" else b"U"); s.settimeout(1); data = bytes(65536)         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^   File "/usr/local/lib/python3.12/socket.py", line 865, in create_connection     raise exceptions[0]   File "/usr/local/lib/python3.12/socket.py", line 850, in create_connection     sock.connect(sa) TimeoutError: timed out
+   97s  h3:ok  h5:ok  rules/switch:     7  blocked: h1->h2, h17 as 10.0.5.17->h2, h18 as 10.0.5.18->h2, h19 as 10.0.5.19->h2, h20 as 10.0.5.20->h2, h21 as 10.0.5.21->h2 and 14 more
+# controller log
+[OpenFlow] 127.0.0.1:6653 (local TCP)
+[Mitigation] attacks are blocked
+[🛡️ DEFENSE] Attack from IP 10.0.5.17 (02:00:00:00:03:11) to 10.0.0.2 BLOCKED for 60 seconds! (Part of 103160 small packets/s from several sources to 10.0.0.2)
+[🛡️ DEFENSE] Attack from IP 10.0.5.18 (02:00:00:00:03:12) to 10.0.0.2 BLOCKED for 60 seconds! (Part of 103160 small packets/s from several sources to 10.0.0.2)
+      5 [🛡️ DEFENSE] Attack from IP 10.0.0.1 (00:00:00:00:00:01) to 10.0.0.2 BLOCKED for 60 seconds! (Model)
+      2 [🛡️ DEFENSE] Attack from IP 10.0.5.23 (02:00:00:00:03:17) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      2 [🛡️ DEFENSE] Attack from IP 10.0.5.22 (02:00:00:00:03:16) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      2 [🛡️ DEFENSE] Attack from IP 10.0.5.19 (02:00:00:00:03:13) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.5.35 (02:00:00:00:03:23) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.5.34 (02:00:00:00:03:22) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.5.33 (02:00:00:00:03:21) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.5.32 (02:00:00:00:03:20) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.5.31 (02:00:00:00:03:1f) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.5.30 (02:00:00:00:03:1e) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.5.29 (02:00:00:00:03:1d) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.5.28 (02:00:00:00:03:1c) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.5.27 (02:00:00:00:03:1b) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.5.26 (02:00:00:00:03:1a) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.5.25 (02:00:00:00:03:19) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.5.24 (02:00:00:00:03:18) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.5.21 (02:00:00:00:03:15) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.5.20 (02:00:00:00:03:14) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.5.18 (02:00:00:00:03:12) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.5.17 (02:00:00:00:03:11) to 10.0.0.2 BLOCKED for 60 seconds! (Part of N small packets/s from several sources to 10.0.0.2)
+# incidents
+SQLITE_ERROR: no such column: dropped_packets
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)
+[+] First admin account created: labadmin

@@ -1,0 +1,16 @@
+{
+  "switches": {
+    "1": {"1": "switch", "2": "switch"},
+    "2": {"1": "switch", "2": "switch", "3": "switch"},
+    "3": {"1": "host", "2": {"type": "host", "macs": ["00:00:00:00:00:02"]}, "3": "switch"},
+    "4": {"1": "host", "2": "router", "3": "switch"},
+    "5": {"1": "switch", "2": "switch", "3": "switch"},
+    "6": {"1": "host", "2": "shared", "3": "switch"},
+    "7": {"1": "host", "2": {"type": "host", "new_connections": 20000}, "3": "switch"}
+  },
+  "other_ports": "unknown",
+  "services": [
+    {"name": "dns", "address": "10.0.0.2", "protocol": "udp", "clients": "10.0.0.0/24", "max_packets_per_second": 40000}
+  ],
+  "max_rules_per_switch": 5000
+}

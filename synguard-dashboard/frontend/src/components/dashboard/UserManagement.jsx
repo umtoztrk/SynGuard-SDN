@@ -62,7 +62,7 @@ export default function UserManagement() {
       } else {
         setFeedback({ type: 'error', message: data.error || 'Could not add user.' });
       }
-    } catch (err) {
+    } catch {
       setFeedback({ type: 'error', message: 'Could not connect to the server.' });
     } finally {
       setLoading(false);
@@ -81,7 +81,7 @@ export default function UserManagement() {
       } else {
         setFeedback({ type: 'error', message: data.error || 'Could not delete.' });
       }
-    } catch (err) {
+    } catch {
       setFeedback({ type: 'error', message: 'Could not connect to the server.' });
     }
   };
@@ -121,7 +121,7 @@ export default function UserManagement() {
       } else {
         setFeedback({ type: 'error', message: data.message || 'Could not change password.' });
       }
-    } catch (err) {
+    } catch {
       setFeedback({ type: 'error', message: 'Could not connect to the server.' });
     } finally {
       setPwdLoading(false);
@@ -236,7 +236,12 @@ export default function UserManagement() {
                 {users.map(user => (
                   <tr key={user.id} className="hover:bg-zinc-800/30 transition-colors group">
                     <td className="px-5 py-3.5 font-mono text-zinc-500">{user.id}</td>
-                    <td className="px-5 py-3.5 font-medium text-slate-200">{user.username}</td>
+                    <td className="px-5 py-3.5 font-medium text-slate-200">
+                      {user.username}
+                      {user.reset_required === 1 && (
+                        <span className="block text-xs text-amber-400">Locked · Local recovery required</span>
+                      )}
+                    </td>
                     <td className="px-5 py-3.5">
                       <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold ${user.role === 'admin' ? 'bg-purple-500/15 text-purple-400 border border-purple-500/30' : 'bg-neonBlue/10 text-neonBlue border border-neonBlue/25'}`}>
                         {user.role === 'admin' ? <ShieldCheck className="w-3 h-3" /> : <UserIcon className="w-3 h-3" />}

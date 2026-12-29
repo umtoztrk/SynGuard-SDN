@@ -1,0 +1,43 @@
+# Stage 2.5 (129ab70)
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+== h5 sends 8 small packets, one every 2 seconds (no attack)
+   26s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+== SYN flood: h4 for 40 s, h6 for 10 s with the forged address of h1
+   34s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     9  blocked: h4->h2, h6 as h1->h2
+   42s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     9  blocked: h4->h2, h6 as h1->h2
+   51s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     9  blocked: h4->h2, h6 as h1->h2
+   59s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     7  blocked: h4->h2, h6 as h1->h2
+   67s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     7  blocked: h4->h2, h6 as h1->h2
+   75s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     7  blocked: h4->h2, h6 as h1->h2
+== attacks are over
+   88s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+  100s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+  112s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+  124s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+  136s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+  148s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+  160s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+  172s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+  184s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+# controller log
+[OpenFlow] 127.0.0.1:6653 (local TCP)
+[Policy] start-topology.json
+[IPv6] forward, not examined
+[Mitigation] attacks are blocked
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.4 (00:00:00:00:00:04) to 10.0.0.2 BLOCKED for 60 seconds! (Above the fixed limit of N packets/s)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.1 (00:00:00:00:00:06) to 10.0.0.2 BLOCKED for 60 seconds! (Model)
+# incidents
+DDoS L4 Flood | 10.0.0.4 | 00:00:00:00:00:04 | 10.0.0.2 | expired | 4 | 61457 | 10878803 | 18.7 ms | Above the fixed limit of 50000 packets/s
+DDoS L4 Flood | 10.0.0.1 | 00:00:00:00:00:06 | 10.0.0.2 | expired | 6 | 29851 | 2258786 | 28.9 ms | Model
+Echo of a Flood | 10.0.0.2 | 00:00:00:00:00:02 | 10.0.0.4 | none | 3 | 30697 |  | 37.5 ms | Model
+Echo of a Flood | 10.0.0.1 | 00:00:00:00:00:01 | 10.0.0.2 | none | 3 | 29144 |  | 37.6 ms | Model
+Echo of a Flood | 10.0.0.2 | 00:00:00:00:00:02 | 10.0.0.1 | none | 3 | 29142 |  | 37.7 ms | Model
+5 rows
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)
+[+] First admin account created: labadmin
+🚀 SYNGUARD Backend Started on Port 3001
+🔐 SQL Database and Encryption Active!

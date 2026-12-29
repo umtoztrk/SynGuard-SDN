@@ -1,4 +1,5 @@
-h2 xterm -title 'H2-Server' -hold -e 'python3 -m http.server 8080' &
+sh mkdir -p /tmp/synguard-www
+h2 xterm -title 'H2-Server' -hold -e 'python3 -m http.server 8080 --directory /tmp/synguard-www' &
 sh sleep 1
 h7 xterm -title 'h7-Benign' -hold -e 'bash ./benign_traffic.sh' &
 h5 xterm -title 'h5-Benign' -hold -e 'bash ./benign_traffic.sh' &

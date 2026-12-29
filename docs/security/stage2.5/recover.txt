@@ -1,0 +1,35 @@
+# Stage 2.5 (129ab70)
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+== nothing fails
+      h1: 2400 sent, 2400 answered (100.0%)
+== h4 attacks and is blocked
+      h1: 2400 sent, 2400 answered (100.0%)
+== the controller is ended with kill -9 and starts again after 3 s
+      h1: 2400 sent, 2400 answered (100.0%)
+   57s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2
+== the switch of h1 loses its controller for 3 s
+      h1: 2400 sent, 2400 answered (100.0%)
+== the cable of h5 is pulled for a second
+      h1: 2400 sent, 2400 answered (100.0%)
+== the cable of h1 itself is pulled for a second
+      h1: 2400 sent, 2014 answered (83.9%)
+  103s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: -
+# controller log
+[OpenFlow] 127.0.0.1:6653 (local TCP)
+[Policy] start-topology.json
+[IPv6] forward, not examined
+[Mitigation] attacks are blocked
+      2 [🛡️ DEFENSE] More than 500 broadcasts or packets to unknown targets from switch 4, port 2: the rest is ignored
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.4 (00:00:00:00:00:04) to 10.0.0.2 BLOCKED for 60 seconds! (Model)
+# incidents
+DDoS L4 Flood | 10.0.0.4 | 00:00:00:00:00:04 | 10.0.0.2 | dropping | 4 | 30052 | 496395 | 14.0 ms | Model
+Controller Overload |  |  |  | limited | 4 |  |  |  | More than 500 broadcasts or packets to unknown targets from switch 4, port 2
+2 rows
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)
+[+] First admin account created: labadmin
+🚀 SYNGUARD Backend Started on Port 3001
+🔐 SQL Database and Encryption Active!

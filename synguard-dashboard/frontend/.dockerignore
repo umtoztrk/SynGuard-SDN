@@ -2,3 +2,7 @@ node_modules
 dist
 .env
 .env.*
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx

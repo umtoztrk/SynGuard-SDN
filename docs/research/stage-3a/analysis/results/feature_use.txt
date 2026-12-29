@@ -1,0 +1,22 @@
+held-out rows 1247, accuracy 99.44%
+
+feature          share of gain  splits  mean |SHAP|  accuracy after shuffling (mean of 20)  ROC-AUC of the value alone
+Flow Pkts/s             24.3%     730         1.91          91.08% (+- 0.64%)                    0.9298
+Flow Byts/s              6.7%      72         1.72          85.46% (+- 0.75%)                    0.9030
+Pkt Size Avg             2.8%      27         0.81          98.96% (+- 0.17%)                    0.9030
+Flow IAT Mean           66.3%     706         3.80          65.08% (+- 0.67%)                    0.9341
+
+Simple statements on the same held-out rows (attack if ...)
+   always attack: accuracy 57.02%, precision 57.02%, recall 100.00%
+   the flow has no content: accuracy 91.66%, precision 87.24%, recall 100.00%
+   no content and TCP (protocol 6): accuracy 92.46%, precision 88.42%, recall 99.86%
+   no content and more than 16,529 packets/s (what the running system does): accuracy 95.51%, precision 98.81%, recall 93.25%
+   a SYN packet and no ACK packet counted: accuracy 97.03%, precision 95.17%, recall 99.86%
+   target port 5566: accuracy 99.92%, precision 100.00%, recall 99.86%
+   recorded on 25 December 2021: accuracy 100.00%, precision 100.00%, recall 100.00%
+
+The same rows with the values that the controller would measure if each flow were one direction with one rate:
+   packets/s x time between packets = 1,000,000 always. In the data set:
+   attack: median 1.50, 5 % to 95 %: 1.03 to 1.50
+   normal: median 1.33, 5 % to 95 %: 1.02 to 2.00
+   accuracy on the held-out rows if only this value is replaced by the one of the controller: 95.51%

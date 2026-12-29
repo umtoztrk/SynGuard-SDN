@@ -1,0 +1,16 @@
+150 trees, 3220 nodes, 1685 leaves, deepest path 5
+different thresholds: {'rate': 47, 'bytes/s': 1, 'size': 1, 'time between packets': 50}
+
+Small packets (below 128 bytes): 97 cells
+           0.0001 to               0.0413 packets/s: normal, probability 0.0375 to 0.0375, 1 cells
+           0.0413 to               0.0539 packets/s: ATTACK, probability 0.7559 to 0.7559, 1 cells
+           0.0539 to               0.0649 packets/s: normal, probability 0.0069 to 0.0069, 1 cells
+           0.0649 to               0.0769 packets/s: ATTACK, probability 0.8957 to 0.9090, 3 cells
+           0.0769 to               0.0847 packets/s: normal, probability 0.0440 to 0.0440, 1 cells
+           0.0847 to               0.1052 packets/s: ATTACK, probability 0.7001 to 0.7594, 5 cells
+           0.1052 to               0.1085 packets/s: normal, probability 0.2178 to 0.2178, 1 cells
+           0.1085 to               0.9379 packets/s: ATTACK, probability 0.6152 to 0.9983, 30 cells
+           0.9379 to          16,528.9260 packets/s: normal, probability 0.0060 to 0.0220, 2 cells
+      16,528.9260 to 1,000,000,000,000.0000 packets/s: ATTACK, probability 0.5816 to 0.9998, 52 cells
+
+Larger packets: 98 cells that can exist, highest probability 0.0915, cells with an attack: 0

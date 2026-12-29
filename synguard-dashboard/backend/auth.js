@@ -18,7 +18,7 @@ function requireServiceKey(expectedKey) {
     };
 }
 
-function createAuth({ jwtSecret, findUserById }) {
+function createAuth({ jwtSecret, findUser }) {
     // Returns the user behind a token, or null. The signature proves who the user is;
     // the database decides whether the account still exists and which role it has now,
     // so deleting a user takes effect immediately instead of when the token expires.
@@ -31,16 +31,19 @@ function createAuth({ jwtSecret, findUserById }) {
         } catch {
             return null;
         }
-        const user = await findUserById(payload.id);
+        // Names this one login, so that a logout ends it and no other. Only tokens from older versions
+        // have no ID of their own.
+        const sessionId = payload.jti ?? crypto.createHash('sha256').update(token).digest('hex');
+        const user = await findUser(payload.id, sessionId);
         // The version goes up when the password changes, which ends all older sessions.
         if (!user || payload.v !== user.token_version) return null;
-        return { ...user, tokenExpiresAt: payload.exp * 1000 };
+        return { ...user, sessionId, tokenExpiresAt: payload.exp * 1000 };
     }
 
     const signToken = (user) => jwt.sign(
         { id: user.id, role: user.role, username: user.username, v: user.token_version },
         jwtSecret,
-        { expiresIn: '8h' },
+        { expiresIn: '8h', jwtid: crypto.randomUUID() },
     );
 
     async function requireAuth(req, res, next) {

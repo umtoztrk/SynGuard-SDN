@@ -1,0 +1,30 @@
+# After: 11ac6d5. The last commit (f4d28ad) only changes when a block becomes a reply
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+== h4 floods the server for 70 s
+        3 s: block rules on the switch: priority 100: 60271 packets dropped
+       10 s: block rules on the switch: priority 100: 270523 packets dropped
+       20 s: block rules on the switch: priority 100: 570844 packets dropped
+           the rule is deleted by hand
+       21 s: block rules on the switch: priority 100: 13744 packets dropped
+       22 s: block rules on the switch: priority 100: 43780 packets dropped
+       25 s: block rules on the switch: priority 100: 133881 packets dropped
+       50 s: block rules on the switch: priority 100: 885043 packets dropped
+       58 s: block rules on the switch: priority 100: 1125615 packets dropped
+       62 s: block rules on the switch: priority 100: 1230960 packets dropped
+       70 s: block rules on the switch: priority 100: 1471342 packets dropped
+      after the flood: none. 2099996 sent
+# controller log
+[OpenFlow] 127.0.0.1:6653 (local TCP)
+[Policy] start-topology.json
+[IPv6] forward, not examined
+[Mitigation] attacks are blocked
+      2 [🛡️ DEFENSE] Attack from IP 10.0.0.4 (00:00:00:00:00:04) to 10.0.0.2 BLOCKED for 60 seconds! (N TCP connection attempts/s from switch 4, port 2)
+# incidents
+DDoS L4 Flood | 10.0.0.4 | 00:00:00:00:00:04 | 10.0.0.2 | expired | 4 | 15890 | 2055481 | 11.0 ms | 13727 TCP connection attempts/s from switch 4, port 2
+1 rows
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)
+[+] First admin account created: labadmin

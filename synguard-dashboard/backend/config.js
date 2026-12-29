@@ -43,6 +43,14 @@ function parseProxyCount(value) {
     return count;
 }
 
+// How many rows a table may have. The oldest are deleted above it, so 0 for "all" does not exist.
+function parseLimit(env, name) {
+    if (env[name] === undefined || env[name] === '') return null;
+    const limit = Number(env[name]);
+    if (!Number.isInteger(limit) || limit < 1000 || limit > 10_000_000) throw new ConfigError(`${name} must be a whole number from 1000 to 10000000.`);
+    return limit;
+}
+
 // Browsers send the origin without a path or trailing slash. Anything else would never
 // match and lock the dashboard out, so it is reported here instead.
 function parseOrigins(value) {
@@ -63,8 +71,12 @@ function loadConfig(env = process.env) {
 
     return {
         port: parsePort(env.PORT || 3001),
+        // Without Docker the server must not be open to the network by accident
+        host: env.LISTEN_ADDRESS || '127.0.0.1',
         trustProxy: parseProxyCount(env.TRUST_PROXY || 0),
         dbPath: env.DB_PATH || './db_data/synguard.db',
+        incidentLimit: parseLimit(env, 'INCIDENT_LIMIT'),
+        auditLimit: parseLimit(env, 'AUDIT_LIMIT'),
         jwtSecret,
         serviceApiKey,
         corsOrigins: parseOrigins(env.CORS_ORIGIN || 'http://localhost:5173,http://127.0.0.1:5173'),

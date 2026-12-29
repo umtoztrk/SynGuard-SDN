@@ -1,0 +1,158 @@
+{
+  "measurements": [
+    {
+      "switch": "1",
+      "src_ip": "10.0.0.4",
+      "dst_ip": "10.0.0.2",
+      "result": "DROP",
+      "packets_per_second": 60000,
+      "probability": 0.9
+    },
+    {
+      "switch": "1",
+      "src_ip": "10.0.0.2",
+      "dst_ip": "10.0.0.4",
+      "result": "DROP",
+      "packets_per_second": 30000,
+      "probability": 0.9
+    },
+    {
+      "switch": "1",
+      "src_ip": "10.0.0.3",
+      "dst_ip": "10.0.0.2",
+      "result": "ALLOW",
+      "packets_per_second": 12,
+      "probability": 0.9
+    }
+  ],
+  "events": [
+    {
+      "kind": "flood",
+      "reason": "Model",
+      "src_mac": "00:00:00:00:00:04",
+      "src_ip": "10.0.0.4",
+      "dst_ip": "10.0.0.2",
+      "packets_per_second": 60000,
+      "probability": 0.9,
+      "decision_ms": 0.0,
+      "block": "installed",
+      "dropped_packets": null,
+      "dropped_bytes": null,
+      "switches": [
+        "1"
+      ],
+      "event_id": "00000000000000000000000000000000",
+      "revision": 1,
+      "age": 3.0,
+      "seen_ago": 3.0
+    },
+    {
+      "kind": "reply",
+      "reason": "Model",
+      "src_mac": "00:00:00:00:00:02",
+      "src_ip": "10.0.0.2",
+      "dst_ip": "10.0.0.4",
+      "packets_per_second": 30000,
+      "probability": 0.9,
+      "decision_ms": 0.0,
+      "block": "installed",
+      "dropped_packets": null,
+      "dropped_bytes": null,
+      "switches": [
+        "1"
+      ],
+      "event_id": "00000000000000000000000000000001",
+      "revision": 1,
+      "age": 3.0,
+      "seen_ago": 3.0
+    },
+    {
+      "kind": "forged",
+      "reason": "More than 10 IP addresses from one network card on switch 1, port 5",
+      "src_mac": "00:00:00:00:00:05",
+      "src_ip": null,
+      "dst_ip": null,
+      "packets_per_second": null,
+      "probability": null,
+      "decision_ms": null,
+      "block": "installed",
+      "dropped_packets": null,
+      "dropped_bytes": null,
+      "switches": [
+        "1"
+      ],
+      "event_id": "00000000000000000000000000000002",
+      "revision": 1,
+      "age": 3.0,
+      "seen_ago": 3.0
+    },
+    {
+      "kind": "overload",
+      "target_scope": "ingress_port",
+      "ingress_port": 6,
+      "reason": "More than 500 broadcasts or packets to unknown targets from switch 1, port 6",
+      "src_mac": null,
+      "src_ip": null,
+      "dst_ip": null,
+      "packets_per_second": null,
+      "probability": null,
+      "decision_ms": null,
+      "block": "limited",
+      "dropped_packets": null,
+      "dropped_bytes": null,
+      "switches": [
+        "1"
+      ],
+      "event_id": "00000000000000000000000000000003",
+      "revision": 1,
+      "age": 3.0,
+      "seen_ago": 3.0
+    },
+    {
+      "kind": "new_hosts",
+      "reason": "More than 50 new MAC addresses on switch 1, port 7",
+      "src_mac": null,
+      "src_ip": null,
+      "dst_ip": null,
+      "packets_per_second": null,
+      "probability": null,
+      "decision_ms": null,
+      "block": "limited",
+      "dropped_packets": null,
+      "dropped_bytes": null,
+      "switches": [
+        "1"
+      ],
+      "event_id": "00000000000000000000000000000004",
+      "revision": 1,
+      "age": 3.0,
+      "seen_ago": 3.0
+    }
+  ],
+  "controller": {
+    "switches": 2,
+    "oldest_measurement": 3.0,
+    "ai_works": true,
+    "mitigation": "block",
+    "uptime": 3,
+    "memory_mb": 60.5,
+    "packets_per_second": 12.5,
+    "queue": {
+      "waiting": 5,
+      "lost": 0,
+      "refused": 0,
+      "on_disk": false
+    },
+    "blocks": {
+      "installed": 3,
+      "dropping": 0
+    },
+    "rules": 3,
+    "max_rules": 10000,
+    "ipv6": "forward",
+    "policy": null,
+    "problems": [
+      "Waiting incidents are not on the disk: No file is configured"
+    ]
+  }
+}

@@ -1,0 +1,46 @@
+# controller and dashboard: checkpoint-2026-12-23 with the fixes of 23 December (all review rounds), images built from the same files
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+== h4 floods the server for 30 s, and sends some packets from other network cards with its own IP address
+      the server receives   38233 packets/s
+   15s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2
+      the server receives      51 packets/s
+   21s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     9  blocked: h4->h2
+      the server receives      50 packets/s
+   27s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:    10  blocked: h4->h2
+      the server receives      50 packets/s
+   34s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:    11  blocked: h4->h2
+      the server receives      51 packets/s
+   40s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:    12  blocked: h4->h2
+      the server receives      41 packets/s
+   46s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:    10  blocked: h4->h2
+      the server receives      41 packets/s
+   52s  h1:ok  h3:ok  h5:ok  h8:ok  h4:--  rules/switch:     8  blocked: h4->h2
+== h6 floods the server for 20 s with the IP address of h1, from two forged network cards
+      the server receives   34549 packets/s
+   91s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     7  blocked: h100 as h1->h2, h101 as h1->h2
+      the server receives      41 packets/s
+   95s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     7  blocked: h100 as h1->h2, h101 as h1->h2
+      the server receives      41 packets/s
+   99s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     7  blocked: h100 as h1->h2, h101 as h1->h2
+      the server receives      41 packets/s
+  103s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     7  blocked: h100 as h1->h2, h101 as h1->h2
+      the server receives      41 packets/s
+  107s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     7  blocked: h100 as h1->h2, h101 as h1->h2
+      the server receives      41 packets/s
+  111s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     7  blocked: h100 as h1->h2, h101 as h1->h2
+      the server receives      41 packets/s
+  116s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     7  blocked: h100 as h1->h2, h101 as h1->h2
+== attacks are over
+  151s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     6  blocked: -
+# controller log
+      5 [🛡️ DEFENSE] Attack from IP 10.0.0.1 (02:00:00:00:01:65) to 10.0.0.2 BLOCKED for 60 seconds! (Model)
+      5 [🛡️ DEFENSE] Attack from IP 10.0.0.1 (02:00:00:00:01:64) to 10.0.0.2 BLOCKED for 60 seconds! (Model)
+      3 [🛡️ DEFENSE] Attack from IP 10.0.0.4 (00:00:00:00:00:04) to 10.0.0.2 BLOCKED for 60 seconds! (Above the fixed limit of 50000 packets/s)
+# incidents
+DDoS L4 Flood | CRITICAL | 10.0.0.4 | 00:00:00:00:00:04 | 10.0.0.2 | installed | 2, 3, 4 | 80596 | 12.0 ms | Above the fixed limit of 50000 packets/s
+Echo of a Flood | INFO | 10.0.0.2 | 00:00:00:00:00:02 | 10.0.0.4 | none | 2, 3, 4 | 40298 | 13.2 ms | Model
+DDoS L4 Flood | CRITICAL | 10.0.0.1 | 02:00:00:00:01:65 | 10.0.0.2 | installed | 1, 2, 3, 5, 6 | 46341 | 16.0 ms | Model
+DDoS L4 Flood | CRITICAL | 10.0.0.1 | 02:00:00:00:01:64 | 10.0.0.2 | installed | 1, 2, 3, 5, 6 | 46340 | 17.2 ms | Model

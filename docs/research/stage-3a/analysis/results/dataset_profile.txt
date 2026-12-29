@@ -1,0 +1,23 @@
+file: 2,263,048 bytes, the same as the published one (SHA-256): True
+last line: b'\x1a' and commas. This is the end-of-file sign of DOS, no record
+records: 6233
+
+1. How the values are calculated (share of rows that fit within 0.1 %)
+   Flow Pkts/s = packets of both directions / duration: 100.00%
+   Flow Byts/s = content without headers / duration: 99.95%
+   Flow IAT Mean = duration / (packets - 1), in microseconds: 100.00%
+   Pkt Size Avg = Pkt Len Mean x (packets + 1) / packets: 100.00%
+
+2. Recordings
+   DDOS: 3554 flows, days ['25-12-2021'], 15:18 to 15:24, 2 senders, 2 targets, 2 target ports, protocols {6.0: 3553, 0.0: 1}
+      largest sender: 100.0% of the flows, 172.17.237.23. Without content: 100.0%
+   Normal: 2679 flows, days ['22-12-2021'], 13:04 to 15:00, 71 senders, 259 targets, 72 target ports, protocols {17.0: 1683, 6.0: 947, 0.0: 49}
+      largest sender: 62.4% of the flows, 172.17.237.22. Without content: 20.8%
+
+3. The attack
+   92.1% of the flows have exactly three packets, which take 84 microseconds (median)
+   so Flow Pkts/s is 3 / 84 microseconds = 35,714. This is the speed of one answer, not of the attack
+   new connections: 598 to 599 per minute, 10.0 per second
+   packets of the sender in the short flows: 10.0 per second. This is what a rule of the controller for these two hosts would count
+
+4. Normal flows above 16,529 'packets per second': 71, with 2 to 4 packets each

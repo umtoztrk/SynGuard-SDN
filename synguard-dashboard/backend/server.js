@@ -6,10 +6,14 @@ const helmet = require('helmet');
 const http = require('http');
 const { Server } = require('socket.io');
 const sqlite3 = require('sqlite3').verbose();
-const bcrypt = require('bcrypt');
 const { loadConfig, initialAdmin, ConfigError } = require('./config');
 const { createAuth, requireServiceKey, fail } = require('./auth');
-const { checkCredentials, checkNewPassword, checkNewUser, checkTrafficLog, isText } = require('./validation');
+const { checkCredentials, checkNewPassword, checkNewUser, checkReport, cleanController, isText } = require('./validation');
+const { prepareIncidents, storeIncidents, readIncidents, limitIncidents, isCardPolicy } = require('./incidents');
+const { createAudit } = require('./audit');
+const { createRetention } = require('./retention');
+const passwords = require('./passwords');
+const { createLiveState } = require('./liveState');
 const { loginLimits, passwordChangeLimit } = require('./rateLimits');
 
 // Configuration errors explain themselves; anything else is printed in full.
@@ -30,10 +34,15 @@ app.set('trust proxy', config.trustProxy);
 
 app.use(helmet());
 app.use(cors({ origin: config.corsOrigins }));
+// Reports of the controller are larger than what a browser may send. The key is checked first.
+app.use('/api/traffic-log', requireServiceKey(config.serviceApiKey), express.json({ limit: '1mb' }));
 app.use(express.json());
 
 const server = http.createServer(app);
 const io = new Server(server, {
+    // A page whose connection broke silently shows old data. Notice it within 10 seconds, not 45.
+    pingInterval: 5000,
+    pingTimeout: 5000,
     cors: { origin: config.corsOrigins, methods: ["GET", "POST"] },
     // Browsers do not apply CORS to WebSocket, so check the Origin header here as well.
     // Clients outside a browser send no Origin and still need a valid token.
@@ -46,10 +55,15 @@ const io = new Server(server, {
 // ==========================================
 // 1. DATABASE (SQLite) SETUP AND TABLES
 // ==========================================
-const db = new sqlite3.Database(config.dbPath, (err) => {
+const recovering = process.argv[2] === 'recover-account';
+const dbMode = sqlite3.OPEN_READWRITE | sqlite3.OPEN_FULLMUTEX | (recovering ? 0 : sqlite3.OPEN_CREATE);
+const db = new sqlite3.Database(config.dbPath, dbMode, (err) => {
     if (err) stopStartup(new ConfigError(`Cannot open the database ${config.dbPath}: ${err.message}`));
     console.log("[+] SQLite Database Connection Successful (synguard.db)");
 });
+// One statement after the other. If several run at once and the first finds the database locked, SQLite
+// keeps it open and rolls the others back with it, although they have been reported as successful.
+db.serialize();
 
 // Promise versions of the sqlite3 calls. A failed query rejects, and Express 5 turns
 // that into an error response instead of crashing the process.
@@ -66,7 +80,8 @@ const dbRun = (sql, params = []) => new Promise((resolve, reject) => {
 
 const { signToken, userFromToken, requireAuth, requireAdmin } = createAuth({
     jwtSecret: config.jwtSecret,
-    findUserById: (id) => dbGet(`SELECT id, username, role, created_at, token_version FROM users WHERE id = ?`, [id]),
+    findUser: (id, sessionId) => dbGet(`SELECT id, username, role, created_at, token_version FROM users
+        WHERE id = ? AND reset_required = 0 AND NOT EXISTS (SELECT 1 FROM ended_sessions WHERE id = ?)`, [id, sessionId]),
 });
 
 const PUBLISHED_ADMIN_PASSWORD = 'admin123';
@@ -74,6 +89,9 @@ const PUBLISHED_ADMIN_PASSWORD = 'admin123';
 async function prepareDatabase() {
     // VERY CRITICAL: Forcefully enabling Relational Database (Foreign Key) feature!
     await dbRun("PRAGMA foreign_keys = ON;");
+    // Another program, for example a backup, can hold the database for a moment. The controller waits 3 seconds
+    // for an answer, so do not try for longer than one.
+    await dbGet('PRAGMA busy_timeout = 1000');
 
     // Users (Admins) Table
     await dbRun(`CREATE TABLE IF NOT EXISTS users (
@@ -82,25 +100,40 @@ async function prepareDatabase() {
         password TEXT,
         role TEXT,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        token_version INTEGER NOT NULL DEFAULT 0
+        token_version INTEGER NOT NULL DEFAULT 0,
+        reset_required INTEGER NOT NULL DEFAULT 0
     )`);
-    // Databases from older versions do not have this column yet
-    const columns = await dbAll(`PRAGMA table_info(users)`);
-    if (!columns.some((column) => column.name === 'token_version')) {
-        await dbRun(`ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0`);
+    // Before token_version, accounts could be created without authentication.
+    // Require local verification of each legacy account. Migrate atomically so
+    // an interrupted upgrade cannot skip the reset on the next start.
+    await dbRun('BEGIN IMMEDIATE');
+    try {
+        const columns = new Set((await dbAll('PRAGMA table_info(users)')).map(c => c.name));
+        if (!columns.has('reset_required')) {
+            await dbRun('ALTER TABLE users ADD COLUMN reset_required INTEGER NOT NULL DEFAULT 0');
+        }
+        if (!columns.has('token_version')) {
+            await dbRun('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0');
+            await dbRun('UPDATE users SET reset_required = 1, token_version = token_version + 1');
+        }
+        // Already upgraded databases can still have the published default.
+        const admins = await dbAll("SELECT id, password FROM users WHERE role = 'admin' AND reset_required = 0");
+        for (const admin of admins) {
+            if (await passwords.compare(PUBLISHED_ADMIN_PASSWORD, admin.password)) {
+                await dbRun('UPDATE users SET reset_required = 1, token_version = token_version + 1 WHERE id = ?', [admin.id]);
+            }
+        }
+        await prepareIncidents({ dbAll, dbRun });
+        await dbRun('COMMIT');
+    } catch (err) {
+        await dbRun('ROLLBACK');
+        throw err;
     }
 
-    // Incidents Table - 🔗 UPDATED WITH FOREIGN KEY
-    await dbRun(`CREATE TABLE IF NOT EXISTS incidents (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
-        source_ip TEXT,
-        attack_type TEXT,
-        severity TEXT,
-        detection_time TEXT,
-        probability REAL,
-        user_id INTEGER,                  -- New: Which admin handled this?
-        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+    // Logins that ended before their token expires
+    await dbRun(`CREATE TABLE IF NOT EXISTS ended_sessions (
+        id TEXT PRIMARY KEY,
+        expires_at INTEGER NOT NULL
     )`);
 
     // Who did what, for later investigation. Names are stored as text on purpose, so that an
@@ -113,28 +146,30 @@ async function prepareDatabase() {
         target TEXT,
         address TEXT
     )`);
+    await retention.start();
 
     // Create the first admin from the environment (only if no users exist)
     const { count } = await dbGet(`SELECT count(*) as count FROM users`);
     if (count === 0) {
         const admin = initialAdmin(process.env);
         await dbRun(`INSERT INTO users (username, password, role) VALUES (?, ?, ?)`,
-            [admin.username, await bcrypt.hash(admin.password, 10), "admin"]);
+            [admin.username, await passwords.hash(admin.password), "admin"]);
         console.log(`[+] First admin account created: ${admin.username}`);
     }
 
-    // Databases from older versions keep their old default account. It is not blocked,
-    // because logging in is the only way to change its password.
-    for (const admin of await dbAll(`SELECT username, password FROM users WHERE role = 'admin'`)) {
-        if (await bcrypt.compare(PUBLISHED_ADMIN_PASSWORD, admin.password)) {
-            console.warn(`[SECURITY] Admin "${admin.username}" still uses the default password that is public in this repository. Change it now in the dashboard under User Management.`);
-        }
+    for (const user of await dbAll('SELECT id, username, role FROM users WHERE reset_required = 1')) {
+        console.warn('[SECURITY] Locked legacy account. Verify ownership before local recovery:', JSON.stringify(user));
     }
 }
 
-// ID of the admin who most recently opened the dashboard. New incidents are assigned to
-// them. Set only from a verified token, never from a value sent by the client.
-let activeAdminId = null;
+const live = createLiveState((event, data) => io.emit(event, data));
+setInterval(live.tick, 1000).unref();
+
+// The admin who opened the dashboard last and is still connected. New incidents are assigned to them.
+function onDutyAdminId() {
+    const admins = [...io.sockets.sockets.values()].filter((socket) => socket.data.user?.role === 'admin');
+    return admins.at(-1)?.data.user.id ?? null;
+}
 
 // Reject the connection before any event is exchanged if the token is not valid.
 io.use(async (socket, next) => {
@@ -152,35 +187,39 @@ io.on('connection', (socket) => {
     const { user } = socket.data;
     console.log(`🟢 Frontend Connected! Socket ID: ${socket.id}`);
 
-    if (user.role === 'admin') {
-        activeAdminId = user.id;
-        console.log(`[+] On-duty Admin is online. Active User ID: ${activeAdminId}`);
-    }
+    // The current state, so that a page opened during an attack does not look normal
+    socket.emit('system-status', live.status());
+    socket.emit('attacks', live.attacks());
 
     // A socket outlives the request that opened it, so end it when the token expires
-    // or the account is deleted (see DELETE /api/users/:id).
-    socket.join(`user:${user.id}`);
+    // or the account is deleted (see DELETE /api/users/:id). After a logout this also closes the
+    // other tabs of the same browser.
+    socket.join([`user:${user.id}`, `session:${user.sessionId}`]);
     const expiry = setTimeout(() => socket.disconnect(true), user.tokenExpiresAt - Date.now());
 
     socket.on('disconnect', () => {
         clearTimeout(expiry);
         console.log(`🔴 A user disconnected from the UI.`);
-        // Note: We don't immediately set activeAdminId to null here to prevent data loss on page refreshes.
     });
 });
 
-// The action has already happened, so a problem here is logged but not shown to the user.
+// The action has already happened, so a problem here is not shown to the user. The entry waits until it can be stored.
+const auditLog = createAudit(dbRun);
 function audit(req, action, { actor = req.user?.username, target } = {}) {
-    dbRun(`INSERT INTO audit_log (timestamp, action, actor, target, address) VALUES (?, ?, ?, ?, ?)`,
-        [new Date().toISOString(), action, actor, target, req.ip])
-        .catch((err) => console.error("[-] Audit entry could not be stored:", action, err.message));
+    auditLog.add(action, actor, target, req.ip);
 }
+
+const retention = createRetention({
+    dbGet, dbRun, limitIncidents,
+    limits: { incidents: config.incidentLimit, audit_log: config.auditLimit },
+    onDeleted: (table, count) => auditLog.add('old_entries_deleted', 'system', `${count} from ${table}`, null),
+});
 
 // ==========================================
 // 2. SECURE LOGIN API
 // ==========================================
 // Compared when the username does not exist, so both cases take the same time.
-const UNKNOWN_USER_HASH = bcrypt.hashSync(crypto.randomBytes(32).toString('hex'), 10);
+const UNKNOWN_USER_HASH = passwords.hashSync(crypto.randomBytes(32).toString('hex'));
 
 // Runs before the rate limit, so that only real login attempts reach the counter.
 const requireCredentials = (req, res, next) => {
@@ -194,9 +233,9 @@ const loginHandler = async (req, res) => {
     const user = await dbGet(`SELECT * FROM users WHERE username = ?`, [username]);
 
     // Cryptographically Compare Password
-    const match = await bcrypt.compare(password, user ? user.password : UNKNOWN_USER_HASH);
+    const match = await passwords.compare(password, user ? user.password : UNKNOWN_USER_HASH);
     // One message for both cases, so the answer does not reveal which usernames exist
-    if (!user || !match) {
+    if (!user || user.reset_required || !match) {
         // People sometimes type their password into the username field, so unknown names are not stored.
         audit(req, 'login_failed', { target: user ? user.username : '(unknown user)' });
         return fail(res, 401, "Invalid username or password.");
@@ -219,80 +258,91 @@ app.post('/api/login', requireCredentials, loginLimits, loginHandler);
 app.post('/api/admin/login', requireCredentials, loginLimits, loginHandler);
 app.post('/api/auth/login', requireCredentials, loginLimits, loginHandler);
 
+// Ends this login on the server. Forgetting the token in the browser is not enough: whoever has a
+// copy of it could go on for up to 8 hours.
+app.post('/api/logout', requireAuth, async (req, res) => {
+    await dbRun('DELETE FROM ended_sessions WHERE expires_at < ?', [Date.now()]);
+    await dbRun('INSERT OR IGNORE INTO ended_sessions (id, expires_at) VALUES (?, ?)', [req.user.sessionId, req.user.tokenExpiresAt]);
+    audit(req, 'logout');
+    io.in(`session:${req.user.sessionId}`).disconnectSockets(true);
+    res.json({ success: true });
+});
+
 // ==========================================
 // 3. PERSISTENT INCIDENT LOGS API
 // ==========================================
 app.get('/api/incidents', requireAuth, async (req, res) => {
-    // Newest attacks on top (ORDER BY timestamp DESC)
-    res.json(await dbAll(`SELECT * FROM incidents ORDER BY timestamp DESC LIMIT 100`));
+    // For older ones add ?before=<id of the last entry>
+    const before = req.query.before === undefined ? null : Number(req.query.before);
+    if (before !== null && !Number.isInteger(before)) return fail(res, 400, "Invalid incident id.");
+    res.json(await readIncidents(dbAll, before));
+});
+
+// For Docker and monitoring tools. Without a login, so it tells nothing about the network.
+app.get('/api/health', async (req, res) => {
+    const works = await dbGet('SELECT 1 AS works FROM users LIMIT 1').then(() => true, () => false);
+    res.status(works ? 200 : 503).json({ status: works ? 'ok' : 'database not available' });
+});
+
+// How the parts of the system are doing, for people who are logged in
+app.get('/api/system', requireAuth, async (req, res) => {
+    res.json({
+        detection: live.status(),
+        backend: { uptime: Math.round(process.uptime()), memory_mb: Math.round(process.memoryUsage.rss() / 2 ** 20) },
+        archive: { ...await retention.state(), waiting_audit_entries: auditLog.waiting(), lost_audit_entries: auditLog.lost() },
+    });
 });
 
 // ==========================================
 // 4. DATA INCOMING FROM PYTHON AI ENGINE
 // ==========================================
-const WHITE_LIST = ["10.0.0.2"]; 
-
-// Normal flows are reported all the time, also during an attack. Without a minimum time
-// the next one would remove the alert before anyone can see it.
-const ALERT_SECONDS = 10;
-let lastAttackAt = 0;
-
-app.post('/api/traffic-log', requireServiceKey(config.serviceApiKey), (req, res) => {
-    const { src_ip, status, probability, detection_time, packets_per_second } = req.body ?? {};
-    const problem = checkTrafficLog({ src_ip, status, probability, detection_time, packets_per_second });
+// The controller sends what it has measured, decided and done. Nothing is judged again here: an
+// exception for single addresses would hide every attack that uses such an address as its source.
+app.post('/api/traffic-log', async (req, res) => {
+    const report = { ...req.body, controller: cleanController(req.body?.controller) };
+    const problem = checkReport(report);
     if (problem) return fail(res, 400, problem);
 
-    const logTime = new Date().toLocaleTimeString('en-US', { hour12: false });
-    
-    let dangerLevel = probability * 100;
-
-    if (WHITE_LIST.includes(src_ip)) {
-        dangerLevel = 2; 
+    const time = new Date().toLocaleTimeString('en-US', { hour12: false });
+    // A. GRAPHS AND TOPOLOGY
+    if (report.measurements.length) io.emit('traffic-updates', report.measurements);
+    // A stale retry is acknowledged but must not reach the terminal or live alerts.
+    // On a storage error keep showing fresh alerts with the "not stored" warning.
+    let failure = null;
+    let events = report.events;
+    if (events.length) {
+        try {
+            const rows = await storeIncidents(dbAll, events, onDutyAdminId());
+            const written = new Set(rows.map((row) => row.event_id));
+            events = events.filter((event) => written.has(event.event_id));
+        } catch (err) { failure = err; }
     }
-
-    // The AI service has already decided and the controller acts on that decision. A second
-    // threshold here would show flows as blocked that were allowed.
-    // The replies of an attacked server are often rated as an attack as well. They stay visible in
-    // the log view, but must not name the server as the attacker.
-    const isAttack = status.includes("DROP") && !WHITE_LIST.includes(src_ip);
-
-    // A. GRAPHS AND RIGHT-SIDE PERCENTAGE GAUGE
-    io.emit('traffic-update', {
-        src_ip: src_ip,
-        status: isAttack ? "DROP" : "ALLOW", 
-        probability: dangerLevel,  
-        confidence: dangerLevel,   
-        packetFlow: Math.round(packets_per_second),
-        timestamp: Date.now()
-    });
-
+    const current = live.update(report.controller, events, !failure);
     // B. ON-SCREEN TERMINAL
-    io.emit('terminal-event', `[${logTime}] AI DETECTION | Target IP: ${src_ip} | Result: ${status} | Probability: ${(probability * 100).toFixed(1)}%`);
-
-    // C. ATTACK STATUS -> PERSISTENT RECORD IN SQL DATABASE
-    if (isAttack) {
-        lastAttackAt = Date.now();
-        io.emit('xai-alert', {
-            probability: dangerLevel.toFixed(0),
-            reason: `High-frequency Anomaly / DDoS detected. IP: ${src_ip}`,
-            alertTime: logTime,
-            attacker_ip: src_ip,
-            threat_level: "CRITICAL",
-            detection_time: detection_time
-        });
-
-        // 🚨 Writing directly to the SQL Database instead of RAM!
-        const stmt = db.prepare(`INSERT INTO incidents (timestamp, source_ip, attack_type, severity, detection_time, probability, user_id) VALUES (?, ?, ?, ?, ?, ?, ?)`);
-        stmt.run([new Date().toISOString(), src_ip, "DDoS L4 Flood", "CRITICAL", detection_time, dangerLevel.toFixed(2), activeAdminId], (err) => {
-            if (err) console.error("[-] Incident could not be stored:", err.message);
-        });
-        stmt.finalize();
-
-    } else if (Date.now() - lastAttackAt > ALERT_SECONDS * 1000) {
-        io.emit('xai-alert', null);
+    const lines = report.measurements.map((m) => ({ text: `[${time}] switch ${m.switch} | ${m.src_ip} -> ${m.dst_ip} | `
+        + `${m.packets_per_second} packets/s | ${m.result}${typeof m.probability === 'number' ? ` | model ${(m.probability * 100).toFixed(1)}%` : ''}` }));
+    for (const e of current) {
+        if (e.kind === 'burst_candidate') {
+            lines.push({ important: false, text: `[${time}] INFO | ${e.reason}` });
+            continue;
+        }
+        const type = isCardPolicy(e) ? 'CARD POLICY' : e.kind.toUpperCase();
+        const target = e.dst_ip ?? e.dst_mac ?? (e.target_scope === 'switch_capacity' ? 'switch capacity'
+            : e.target_scope === 'ingress_port' ? 'ingress port ' + e.ingress_port : 'any');
+        lines.push({ important: true, text: `[${time}] ${type} | ${e.src_ip ?? e.src_mac ?? 'unknown sender'} -> `
+            + `${target} | block: ${e.block} | ${e.reason}` });
     }
+    if (lines.length) io.emit('terminal-events', lines);
 
-    res.status(200).send({ message: "Data processed and saved to database!" });
+    if (failure) {
+        console.error("[-] Incident could not be stored:", failure.message);
+        return fail(res, 503, "Incidents could not be stored.");
+    }
+    if (events.length) {
+        io.emit('incidents-changed');
+        retention.added(events.length);
+    }
+    res.json({ stored: report.events.length });
 });
 
 // ==========================================
@@ -305,7 +355,7 @@ app.get('/api/users/me', requireAuth, (req, res) => {
 });
 
 app.get('/api/users', requireAuth, requireAdmin, async (req, res) => {
-    res.json(await dbAll(`SELECT id, username, role, created_at FROM users`));
+    res.json(await dbAll(`SELECT id, username, role, created_at, reset_required FROM users`));
 });
 
 app.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
@@ -314,7 +364,7 @@ app.post('/api/users', requireAuth, requireAdmin, async (req, res) => {
     if (problem) return fail(res, 400, problem);
 
     try {
-        const hashedPw = await bcrypt.hash(password, 10);
+        const hashedPw = await passwords.hash(password);
         const { lastID } = await dbRun(`INSERT INTO users (username, password, role) VALUES (?, ?, ?)`, [username, hashedPw, role]);
         audit(req, 'user_created', { target: `${username} (${role})` });
         res.json({ id: lastID, username, role });
@@ -334,7 +384,8 @@ app.delete('/api/users/:id', requireAuth, requireAdmin, async (req, res) => {
 
     // Counting and deleting in one statement: two simultaneous requests cannot both pass the check.
     const { changes } = await dbRun(
-        `DELETE FROM users WHERE id = ? AND (role <> 'admin' OR (SELECT count(*) FROM users WHERE role = 'admin') > 1)`,
+        `DELETE FROM users WHERE id = ? AND (role <> 'admin' OR reset_required = 1 OR
+         (SELECT count(*) FROM users WHERE role = 'admin' AND reset_required = 0) > 1)`,
         [userId]
     );
     if (changes === 0) {
@@ -343,8 +394,6 @@ app.delete('/api/users/:id', requireAuth, requireAdmin, async (req, res) => {
 
     audit(req, 'user_deleted', { target: `${user.username} (${user.role})` });
 
-    // A deleted id would break the foreign key of every new incident.
-    if (activeAdminId === userId) activeAdminId = null;
     io.in(`user:${userId}`).disconnectSockets(true);
     res.json({ deleted: changes, message: "User successfully deleted." });
 });
@@ -357,7 +406,7 @@ app.post('/api/users/change-password', requireAuth, passwordChangeLimit, async (
     if (problem) return fail(res, 400, problem);
 
     const { password: currentHash } = await dbGet(`SELECT password FROM users WHERE id = ?`, [req.user.id]);
-    if (!(await bcrypt.compare(oldPassword, currentHash))) {
+    if (!(await passwords.compare(oldPassword, currentHash))) {
         audit(req, 'password_change_failed');
         return fail(res, 400, "You entered your current password incorrectly!");
     }
@@ -365,7 +414,7 @@ app.post('/api/users/change-password', requireAuth, passwordChangeLimit, async (
     // Also ends every session of this account, in case someone else knew the old password.
     const { changes } = await dbRun(
         `UPDATE users SET password = ?, token_version = token_version + 1 WHERE id = ? AND token_version = ?`,
-        [await bcrypt.hash(newPassword, 10), req.user.id, req.user.token_version]
+        [await passwords.hash(newPassword), req.user.id, req.user.token_version]
     );
     if (changes === 0) return fail(res, 409, "Your password was changed at the same moment somewhere else. Please log in again.");
     audit(req, 'password_changed');
@@ -393,11 +442,20 @@ app.use((err, req, res, next) => {
     fail(res, status, status === 500 ? "Internal server error." : "Invalid request.");
 });
 
-prepareDatabase().then(() => {
-    server.listen(config.port, () => {
+async function start() {
+    if (recovering) {
+        const { recoverAccount } = require('./recovery');
+        await recoverAccount(process.argv.slice(3), { dbGet, dbRun });
+        db.close();
+        return;
+    }
+    await prepareDatabase();
+    server.listen(config.port, config.host, () => {
         console.log(`=========================================`);
         console.log(`🚀 SYNGUARD Backend Started on Port ${config.port}`);
         console.log(`🔐 SQL Database and Encryption Active!`);
         console.log(`=========================================`);
     });
-}).catch(stopStartup);
+}
+
+start().catch(stopStartup);

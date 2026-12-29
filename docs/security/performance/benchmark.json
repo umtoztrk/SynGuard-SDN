@@ -1,0 +1,43 @@
+{
+  "switches": {
+    "1": {
+      "1": "switch",
+      "2": "switch"
+    },
+    "2": {
+      "1": "switch",
+      "2": "switch",
+      "3": "switch"
+    },
+    "3": {
+      "1": "host",
+      "2": "host",
+      "3": "switch"
+    },
+    "4": {
+      "1": "host",
+      "2": {
+        "type": "router",
+        "new_conversations": 1000000
+      },
+      "3": "switch"
+    },
+    "5": {
+      "1": "switch",
+      "2": "switch",
+      "3": "switch"
+    },
+    "6": {
+      "1": "host",
+      "2": "host",
+      "3": "switch"
+    },
+    "7": {
+      "1": "host",
+      "2": "host",
+      "3": "switch"
+    }
+  },
+  "services": [],
+  "max_rules_per_switch": 10000
+}

@@ -1,0 +1,9 @@
+# After: 11ac6d5. The last commit (f4d28ad) only changes when a block becomes a reply
+disk: 600 KB
+[!] Waiting incidents cannot be written to /small/data/events.db: database or disk is full. They are kept in the memory.
+full after 402 incidents: {'waiting': 402, 'lost': 0, 'refused': 0, 'on_disk': False} | problem: database or disk is full
+300 more: {'waiting': 702, 'lost': 0, 'refused': 0, 'on_disk': False}
+sent while full: 702 {'waiting': 0, 'lost': 0, 'refused': 0, 'on_disk': False}
+after somebody has made room: {'waiting': 1, 'lost': 0, 'refused': 0, 'on_disk': True} None -1071.316818625 False
+sent in total: 703 of 703 {'waiting': 0, 'lost': 0, 'refused': 0, 'on_disk': True}
+after a restart: {'waiting': 0, 'lost': 0, 'refused': 0, 'on_disk': True}

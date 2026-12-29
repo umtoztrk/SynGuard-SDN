@@ -1,0 +1,32 @@
+# Stage 2.5 (129ab70)
+h2 is the web server. ok = host reaches it, -- = it does not.
+
+== normal traffic
+    9s  h1:ok  h3:ok  h5:ok  h8:ok  h4:ok  rules/switch:     8  blocked: -
+   30s  h1:ok  h5:ok  rules/switch:    12  blocked: h4->h2, h6 as h2->h4
+== C1: h4 sends 30,000 packets/s for 15 s. h6 sends it 16,000/s with the address of the server, so that they look like answers
+      4.9 of 15 seconds of the flood arrived. h5 meanwhile: 7200 sent, 7200 answered (100.0%)
+   49s  h3:ok  h5:ok  rules/switch:    10  blocked: h6 as h2->h4, h7 as h2->10.0.6.88
+   58s  h3:ok  h5:ok  rules/switch:    10  blocked: h6 as h2->h4, h7 as h2->10.0.6.88
+== C2: h1 sends 5,500 packets/s with the second address of h8, and h7 sends it 100/s with the address of the server
+      h8 meanwhile: 7500 sent, 7500 answered (100.0%)
+# controller log
+[OpenFlow] 127.0.0.1:6653 (local TCP)
+[Policy] start-topology.json
+[IPv6] forward, not examined
+[Mitigation] attacks are blocked
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.4 (00:00:00:00:00:04) to 10.0.0.2 BLOCKED for 60 seconds! (Model)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.2 (00:00:00:00:00:07) to 10.0.6.88 BLOCKED for 60 seconds! (Causes 5507 answers/s with the address of somebody else)
+      1 [🛡️ DEFENSE] Attack from IP 10.0.0.2 (00:00:00:00:00:06) to 10.0.0.4 BLOCKED for 60 seconds! (Causes 21404 answers/s with the address of somebody else)
+# incidents
+Echo of a Flood | 10.0.0.4 | 00:00:00:00:00:04 | 10.0.0.2 | none | 4 | 30026 |  | 24.8 ms | Model
+DDoS L4 Flood | 10.0.0.2 | 00:00:00:00:00:06 | 10.0.0.4 | missing | 6 | 16009 | 260615 | 9.9 ms | Causes 21404 answers/s with the address of somebody else
+Reply to a Flood | 10.0.0.4 | 00:00:00:00:00:04 | 10.0.0.2 | none | 4 | 29987 |  | 22.5 ms | Model
+Reply to a Flood | 10.0.0.4 | 00:00:00:00:00:04 | 10.0.0.2 | expired | 4 | 30041 | 303339 | 22.9 ms | Model
+DDoS L4 Flood | 10.0.0.2 | 00:00:00:00:00:07 | 10.0.6.88 | missing | 7 | 100 | 1848 | 12.4 ms | Causes 5507 answers/s with the address of somebody else
+5 rows
+# backend log
+[+] SQLite Database Connection Successful (synguard.db)
+[+] First admin account created: labadmin
+🚀 SYNGUARD Backend Started on Port 3001
+🔐 SQL Database and Encryption Active!

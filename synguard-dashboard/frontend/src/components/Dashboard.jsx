@@ -7,13 +7,21 @@ import TopologyMap from './dashboard/TopologyMap';
 import AttackGaugeWidget from './dashboard/AttackGaugeWidget';
 import IncidentTable from './dashboard/IncidentTable';
 import LiveTerminal from './dashboard/LiveTerminal';
+import SystemHealth from './dashboard/SystemHealth';
 import UserManagement from './dashboard/UserManagement';
-import { API_URL, clearSession, endSession, getToken } from '../api';
+import { API_URL, endSession, getToken, logout } from '../api';
+import { addLines, addToChart, describeStatus } from '../live';
+
+const LEVELS = { good: 'bg-neonGreen animate-pulse', warning: 'bg-amber-400', bad: 'bg-red-500' };
+let lineId = 0;
 
 export default function Dashboard() {
-  const [socket, setSocket] = useState(null);
+  const [connected, setConnected] = useState(false);
+  const [status, setStatus] = useState(null);
+  const [chart, setChart] = useState([]);
+  const [incidentChanges, setIncidentChanges] = useState(0);
   const [trafficData, setTrafficData] = useState([]);
-  const [xaiAlert, setXaiAlert] = useState(null);
+  const [attacks, setAttacks] = useState([]); // Those not blocked first, then the newest
   const [terminalEvents, setTerminalEvents] = useState([]);
   const [activeTab, setActiveTab] = useState('overview');
   const navigate = useNavigate();
@@ -25,7 +33,12 @@ export default function Dashboard() {
     // Asked for on every connection attempt, so a token renewed in the meantime is used.
     let token;
     const newSocket = io(API_URL, { auth: (send) => { token = getToken(); send({ token }); } });
-    setSocket(newSocket);
+    // The server sends the current state and attacks after every connection. The archive has to be
+    // read again, because nobody told us about incidents while the connection was lost.
+    newSocket.on('connect', () => {
+      setConnected(true);
+      setIncidentChanges(prev => prev + 1);
+    });
 
     // Only a rejected token ends the session. Socket.IO retries network errors by itself
     // ("active"), but not when the server had a temporary problem, so do that here.
@@ -37,42 +50,48 @@ export default function Dashboard() {
     // The server closes the socket when the token expires, the password changes or the
     // account is deleted. Log in again: if the token is no longer valid, this is rejected.
     newSocket.on('disconnect', (reason) => {
+      setConnected(false);
       if (reason === 'io server disconnect') newSocket.connect();
     });
 
-    newSocket.on('traffic-update', (data) => {
-      setTrafficData(prev => {
-        const newData = [...prev, data];
-        if (newData.length > 200) newData.shift();
-        return newData;
-      });
+    newSocket.on('traffic-updates', (measurements) => {
+      const arrived = Date.now();
+      setTrafficData(prev => [...prev, ...measurements.map((m) => ({ ...m, arrived }))].slice(-200));
+      setChart(prev => measurements.reduce((points, m) => addToChart(points, m, arrived), prev));
+    });
+    newSocket.on('system-status', setStatus);
+    newSocket.on('incidents-changed', () => setIncidentChanges(prev => prev + 1));
+
+    newSocket.on('attacks', setAttacks); // empty when they are over
+
+    newSocket.on('terminal-events', (lines) => {
+      const added = lines.map((line) => ({ ...line, id: (lineId += 1) }));
+      setTerminalEvents(prev => addLines(prev, added));
     });
 
-    newSocket.on('xai-alert', (data) => {
-      // If the backend sent empty data (null) or the threat returned to NORMAL, turn off the alarm (Return to Blue)
-      if (!data || data.threat_level === "NORMAL") {
-        setXaiAlert(null); 
-      } else {
-        setXaiAlert(data); // If there is an attack, trigger the Red alarm
-      }
-    });
-
-    newSocket.on('terminal-event', (event) => {
-      setTerminalEvents(prev => [...prev, { id: Date.now() + Math.random(), text: event }]);
-    });
+    // Another tab has logged out. The server closes this connection as well, if it can be reached.
+    const onStorage = ({ key, newValue }) => {
+      if (key === 'token' && newValue === null) window.location.assign('/login');
+    };
+    window.addEventListener('storage', onStorage);
 
     return () => {
+      window.removeEventListener('storage', onStorage);
       clearTimeout(retryTimer);
       newSocket.close();
     };
   }, []);
 
-  const handleLogout = () => {
-    clearSession();
+  const handleLogout = async () => {
+    const confirmed = logout();
     navigate('/login');
+    if (!await confirmed) navigate('/login', { replace: true, state: { logoutFailed: true } });
   };
 
-  const isAlerting = !!xaiAlert;
+  // An alert from before the connection was lost may be over by now
+  const shownAttacks = connected ? attacks : [];
+  const isAlerting = shownAttacks.length > 0;
+  const systemStatus = describeStatus(connected, status);
 
   const renderContent = () => {
     switch (activeTab) {
@@ -83,14 +102,19 @@ export default function Dashboard() {
               <div className="flex items-center gap-2 mb-4">
                 <Activity className="w-5 h-5 text-neonBlue" />
                 <h2 className="font-semibold tracking-wide">Live Traffic Monitor</h2>
+                <span className="text-xs text-zinc-500">Packets per second in the whole network, last 2 minutes</span>
               </div>
               <div className="flex-1 min-h-0">
-                <LiveTrafficMonitor data={trafficData} isAlerting={isAlerting} />
+                <LiveTrafficMonitor points={chart} isAlerting={isAlerting} />
               </div>
             </div>
             <div className="col-span-12 lg:col-span-4 flex flex-col bg-zinc-900/50 border border-zinc-800 rounded-xl p-4 shadow-lg">
               <h2 className="font-semibold tracking-wide mb-4">Attack Probability</h2>
-              <AttackGaugeWidget alert={xaiAlert} />
+              <AttackGaugeWidget attacks={shownAttacks} connected={connected} status={status} />
+            </div>
+            <div className="col-span-12 bg-zinc-900/50 border border-zinc-800 rounded-xl p-4 shadow-lg">
+              <h2 className="font-semibold tracking-wide mb-2">System Health</h2>
+              <SystemHealth connected={connected} status={status} />
             </div>
           </div>
         );
@@ -100,9 +124,10 @@ export default function Dashboard() {
              <div className="flex items-center gap-2 mb-4">
               <Network className="w-5 h-5 text-purple-400" />
               <h2 className="font-semibold tracking-wide">SDN Topology Map</h2>
+              <span className="text-xs text-zinc-500">Example network of start.sh, not read from the controller</span>
             </div>
             <div className="flex-1 relative bg-zinc-950 rounded-lg border border-zinc-800 overflow-hidden">
-               <TopologyMap isAlerting={isAlerting} alertSource={xaiAlert?.attacker_ip} trafficData={trafficData} />
+               <TopologyMap attacks={shownAttacks} trafficData={trafficData} />
             </div>
           </div>
         );
@@ -114,7 +139,7 @@ export default function Dashboard() {
               <h2 className="font-semibold tracking-wide">Incident Archive</h2>
             </div>
             <div className="flex-1 w-full min-h-0 flex flex-col">
-               <IncidentTable newIncidentTrigger={xaiAlert} />
+               <IncidentTable changes={incidentChanges} />
             </div>
           </div>
         );
@@ -135,7 +160,7 @@ export default function Dashboard() {
     { id: 'overview', label: 'Overview', icon: <LayoutDashboard className="w-5 h-5" /> },
     { id: 'topology', label: 'Topology Map', icon: <Network className="w-5 h-5" /> },
     { id: 'incidents', label: 'Incident Logs', icon: <AlertTriangle className="w-5 h-5" /> },
-    { id: 'terminal', label: 'OS-Ken Terminal', icon: <TerminalIcon className="w-5 h-5" /> },
+    { id: 'terminal', label: 'Detection Log', icon: <TerminalIcon className="w-5 h-5" /> },
   ];
 
   // 🚀 HERE IS THE MAGIC TOUCH!
@@ -187,8 +212,8 @@ export default function Dashboard() {
 
         <div className="p-6 border-t border-zinc-800 bg-zinc-950/30">
           <div className="flex items-center gap-3 px-2 py-2 mb-4">
-             <span className="w-2.5 h-2.5 rounded-full bg-neonGreen animate-pulse shadow-[0_0_8px_rgba(57,255,20,0.8)]"></span>
-             <span className="text-sm font-mono text-zinc-400">System Online</span>
+             <span className={`w-2.5 h-2.5 shrink-0 rounded-full ${LEVELS[systemStatus.level]}`}></span>
+             <span className="text-sm font-mono text-zinc-400">{systemStatus.text}</span>
           </div>
           <button 
             onClick={handleLogout} 

@@ -62,7 +62,7 @@ if [[ "$WHAT" == dast || "$WHAT" == all ]]; then
   }
   zap frontend synguard_dashboard http://localhost:5173
   zap backend synguard_node_backend http://localhost:3001
-  zap ai synguard_ai http://localhost:8000/docs
+  zap ai synguard_ai http://localhost:8000/
 fi
 
 rm -f "$OUT/zap.yaml" # ZAP run plan, not a result

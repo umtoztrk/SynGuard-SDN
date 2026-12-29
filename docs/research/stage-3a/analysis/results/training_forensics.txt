@@ -1,0 +1,23 @@
+usable rows 6233: 3554 attacks, 2679 normal
+
+1. Training set: stored and recalculated node weights
+   80 %, random_state=42, stratified (the notebook): 4986 rows, 3220 of 3220 nodes agree within 0.1 %, largest difference 0.00%
+   80 %, random_state=42, not stratified: 4986 rows, 123 of 3220 nodes agree within 0.1 %, largest difference 49.71%
+   85 %, random_state=42, stratified: 5298 rows, 454 of 3220 nodes agree within 0.1 %, largest difference 29.79%
+   all rows: 6233 rows, 15 of 3220 nodes agree within 0.1 %, largest difference 60.53%
+
+2. The published measures
+   training rows (80 %):        rows 4986, accuracy 99.6390%, precision 99.3708%, recall 100.0000%, F1 99.6844%, ROC-AUC 0.99995, wrong: 18 normal as attack, 0 attacks as normal
+   held out in the notebook 20%: rows 1247, accuracy 99.4387%, precision 99.0251%, recall 100.0000%, F1 99.5101%, ROC-AUC 0.99979, wrong: 7 normal as attack, 0 attacks as normal
+   README, 15 %, stratify=True: rows 935, accuracy 99.3583%, precision 98.8868%, recall 100.0000%, F1 99.4403%, ROC-AUC 0.99974, wrong: 6 normal as attack, 0 attacks as normal
+      of these rows, 0 (0.0%) were training rows, 935 were not
+      only the rows that were not in training: rows 935, accuracy 99.3583%, precision 98.8868%, recall 100.0000%, F1 99.4403%, ROC-AUC 0.99974, wrong: 6 normal as attack, 0 attacks as normal
+   README, 15 %, stratify=False: rows 935, accuracy 99.5722%, precision 99.2352%, recall 100.0000%, F1 99.6161%, ROC-AUC 0.99995, wrong: 4 normal as attack, 0 attacks as normal
+      of these rows, 795 (85.0%) were training rows, 140 were not
+      only the rows that were not in training: rows 140, accuracy 98.5714%, precision 97.9167%, recall 100.0000%, F1 98.9474%, ROC-AUC 0.99977, wrong: 2 normal as attack, 0 attacks as normal
+
+3. Duplicates of the four values
+   attack: 3554 rows, 392 different. Of the 711 held-out rows, 92.8% are also in the training set
+   normal: 2679 rows, 2633 different. Of the 536 held-out rows, 3.4% are also in the training set
+   held-out rows that are not in the training set: rows 569, accuracy 99.1213%, precision 91.0714%, recall 100.0000%, F1 95.3271%, ROC-AUC 0.99852, wrong: 5 normal as attack, 0 attacks as normal
+   combinations of values that occur with both labels: 1

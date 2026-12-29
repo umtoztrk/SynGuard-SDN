@@ -39,3 +39,24 @@ export async function apiFetch(path, { headers, ...options } = {}) {
   if (res.status === 401) endSession(token);
   return res;
 }
+
+// This browser forgets the token at once, whatever the server does. Resolves to false if the server
+// did not confirm the logout: a copy of the token may then still work until it expires.
+export async function logout() {
+  const token = getToken();
+  clearSession();
+  return revoke(token);
+}
+
+export async function revoke(token) {
+  try {
+    const res = await fetch(`${API_URL}/api/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(5000),
+    });
+    return res.ok || res.status === 401; // 401: it had ended already
+  } catch {
+    return false;
+  }
+}
