@@ -21,12 +21,13 @@ class Answer(NamedTuple):
     windows: dict = {}   # UDP, see windows_of
     attempts: dict = {}  # Per port: connections per second that it opens, ends and refuses
     tcp: tuple = ()      # All flows
+    others: dict = {}    # Per port: its other TCP packets per second. Empty in recordings of before 30 December 2026, which did not count them
 
 
 def read(folder):
     """Returns the answers, the attacks, and how often the controller has decided something."""
     from datalab.build import samples
-    from telemetry.counters import FINISHED, RST, SYN, Meter
+    from telemetry.counters import FINISHED, OTHER_TCP, RST, SYN, Meter
     run = json.loads((folder / "session.json").read_text(encoding="utf-8"))
     switches, begin, meter, answers = run["policy"]["switches"], run["clock_at_start"], Meter(), []
 
@@ -40,7 +41,8 @@ def read(folder):
         measured, switch = meter.read(sample), sample.switch
         flags = measured.flags
         attempts = {port: (flags.get((SYN, port), 0), ended, flags.get((RST, port), 0)) for (kind, port), ended in flags.items() if kind == FINISHED and is_entry(switch, port)}
-        answers.append(Answer(sample.received - begin, switch, dict(windows_of(switch, measured.flows, lambda flow, switch=switch: is_entry(switch, flow.port))), attempts, tuple(flow for flow in measured.flows if flow.key[4] == TCP)))
+        answers.append(Answer(sample.received - begin, switch, dict(windows_of(switch, measured.flows, lambda flow, switch=switch: is_entry(switch, flow.port))), attempts, tuple(flow for flow in measured.flows if flow.key[4] == TCP),
+                              {port: rate for (kind, port), rate in flags.items() if kind == OTHER_TCP and is_entry(switch, port)}))
     rows = {}
     for name in ("labels.csv", "decisions.csv"):
         with open(folder / name, encoding="utf-8", newline="") as file:
@@ -54,7 +56,7 @@ def detections(answers, limits=Limits(), attempt_limits=AttemptLimits()):
     for answer in answers:
         for (switch, port, target), _, rate, sender in udp.add(answer.now, answer.windows):
             yield answer.now, switch, port, "udp", target, sender and sender.flow.key[2], rate
-        for port, rate, flow, target in tcp.add(answer.now, answer.switch, answer.attempts, answer.tcp):
+        for port, rate, flow, target in tcp.add(answer.now, answer.switch, answer.attempts, answer.tcp, answer.others):
             yield answer.now, answer.switch, port, "tcp", target, flow and flow.key[2], rate
 
 

@@ -228,10 +228,11 @@ def download(rate, source="b", target="t", port=1):
     return [tcp(source, target, rate, port, 66), tcp(target, source, 2 * rate, 9, 1500)]
 
 
-def attempts(*seconds, limits=AttemptLimits()):
-    """seconds: opened, ended and refused connections per second of port 1, and the flows. Returns the seconds with a detection."""
-    rule = Attempts(limits)
-    return [second for second, (opened, ended, refused, flows) in enumerate(seconds) if rule.add(float(second), 7, {1: (opened, ended, refused)}, flows)]
+def attempts(*seconds, limits=AttemptLimits(), others=None):
+    """seconds: opened, ended and refused connections per second of port 1, and the flows. others: its other TCP packets per second. Returns
+    the seconds with a detection."""
+    rule, others = Attempts(limits), None if others is None else {1: others}
+    return [second for second, (opened, ended, refused, flows) in enumerate(seconds) if rule.add(float(second), 7, {1: (opened, ended, refused)}, flows, others)]
 
 
 class UnfinishedConnections(unittest.TestCase):
@@ -268,6 +269,43 @@ class UnfinishedConnections(unittest.TestCase):
 
     def test_a_flood_does_not_become_usual(self):
         self.assertEqual(len(attempts(*[(150, 0, 0, tool(150))] * 600)), 599)
+
+    def test_content_in_the_attempts_does_not_hide_a_tool(self):
+        """hping3 can add some bytes to each attempt, for example 120 in the recordings of InSDN."""
+        for rate, size in ((150, 174), (900, 174), (150, 1500)):
+            seconds = [(rate, 0, 0, tool(rate, size=size))] * 3
+            self.assertEqual(attempts(*seconds, others=0), [1, 2])
+            self.assertEqual(attempts(*seconds), [], "A switch that does not count the other packets cannot tell")
+
+    def test_new_addresses_do_not_hide_a_tool(self):
+        """The first packet of each conversation goes to the controller, so there is no flow at all."""
+        self.assertEqual(attempts(*[(150, 0, 0, [])] * 3, others=0), [1, 2])
+        self.assertEqual(attempts(*[(150, 0, 0, download(20))] * 3, others=20), [1, 2])
+
+    def test_a_port_that_sends_more_than_attempts_is_no_flood(self):
+        """Each connection that is answered needs a second packet at the very least."""
+        for others in (400, 800, 4000):
+            for flows in ([], [tcp("b", "t", others, 1, 700), tcp("t", "b", 400, 9, 66)]):
+                self.assertEqual(attempts(*[(400, 0, 0, flows)] * 30, others=others), [])
+        self.assertEqual(attempts(*[(800, 90, 0, [])] * 3, others=0), [], "The ends are packets as well")
+
+    def test_clients_whose_server_has_failed_are_no_flood(self):
+        """They try again after 1 and 3 seconds, so at least a third of the attempts come from known addresses. A computer whose servers have all
+        failed only has known ones."""
+        self.assertEqual(attempts(*[(400, 0, 0, tool(200) + tool(200, target="u"))] * 30, others=0), [])
+        for rate, again in ((200, 100), (300, 200), (300, 101)):
+            clients = [tcp(f"c{number}", "t", 1, 1, 74) for number in range(again)]
+            self.assertEqual(attempts(*[(rate, 0, 0, clients)] * 30, others=0), [])
+
+    def test_nobody_is_named_if_the_attempts_are_hidden(self):
+        """The flows and the port are not always measured over the same time, and packets are missing in the flows. An honest upload that looks
+        like the attempts must not be blamed, whatever its speed is."""
+        for rate in range(50, 1000, 50):
+            for flows in (tool(rate, size=174), [tcp("b", "u", rate, 1, 1400), tcp("u", "b", rate / 2, 9, 66)]):
+                rule = Attempts()
+                for second in range(3):
+                    found = rule.add(float(second), 7, {1: (400, 0, 0)}, flows, {1: 0})
+                self.assertEqual(found, [(1, 400, None, None)])
 
     def test_sending_ends_without_connections_first_does_not_help(self):
         self.assertTrue(attempts(*[(0, 5000, 0, [])] * 60, *[(500, 0, 0, tool(500))] * 3))

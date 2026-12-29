@@ -15,10 +15,10 @@ from guessing import UnknownPorts
 from limits import (
     AI_PAUSE_SECONDS, AI_URL, ANSWERED_SHARE, BLOCK_SECONDS, CHARTED_FLOWS, FLOWS_PER_REQUEST, LOAD_SECONDS, MAX_EXACT_COUNTERS, MAX_LOAD_SECONDS,
     MAX_REPORTED_RATE, MIN_BYTES_PER_CONFIRMATION, MIN_RATE_FOR_COUNTERS, MIN_UNCLEAR_FLAGS, NOT_COUNTED, OLD_RULE_SECONDS,
-    RULE_MARGIN_SECONDS, say)
+    RULE_MARGIN_SECONDS, SOURCE_WINDOW_SECONDS, say)
 import slow_floods
 import switch_rules
-from switch_rules import COUNT_COOKIE, FORWARD_PRIORITY, IPV4, IPV6, SLOW_PRIORITY, WIDE_PRIORITY
+from switch_rules import COUNT_COOKIE, FORWARD_PRIORITY, IPV4, IPV6, SLOW_PRIORITY, WARNING_COOKIE, WIDE_PRIORITY
 from telemetry import counters
 
 
@@ -162,8 +162,9 @@ class Detection(DescribedPorts, UnknownPorts):
                     self.uncounted.add(dpid)
                     say(f"[!] Switch {dpid} does not count packets and bytes. Attacks on it cannot be detected.")
                 continue
-            if getattr(stat, "cookie", 0) == COUNT_COOKIE:
-                what = {switch_rules.SYN: "syn", switch_rules.RST: "rst", switch_rules.FIN: "fin"}.get(stat.match.get('tcp_flags'), "ipv6")
+            if getattr(stat, "cookie", 0) in (COUNT_COOKIE, WARNING_COOKIE):
+                what = {switch_rules.SYN: "syn", switch_rules.RST: "rst", switch_rules.FIN: "fin",
+                        switch_rules.OTHER_TCP: "other"}.get(stat.match.get('tcp_flags'), "ipv6")
                 pair = stat.match.get('ipv4_src'), stat.match.get('ipv4_dst')  # Only if the counter is for one conversation
                 delta = since_last((what, port, *pair), stat)
                 if is_history(stat):
@@ -174,7 +175,7 @@ class Detection(DescribedPorts, UnknownPorts):
                 rate = delta[0] / delta[2] if delta else 0
                 flags[port][what] = flags[port].get(what, 0) + rate
                 if not pair[0]:
-                    if what != "fin":  # Alone it says nothing about attempts and refusals
+                    if what not in ("fin", "other"):  # Alone they say nothing about attempts and refusals
                         complete.add(port)
                 else:
                     exact[(dpid, port, *pair)][what] = rate
@@ -263,6 +264,7 @@ class Detection(DescribedPorts, UnknownPorts):
                 self.opened[(dpid, port)] = (syn, received)
         # A switch may not count all three. Then nobody can say which connections do not end.
         self.port_flags[dpid] = {port: (rates["syn"], rates["fin"], rates["rst"]) for port, rates in flags.items() if {"syn", "fin", "rst"} <= rates.keys()}
+        self.other_packets[dpid] = {port: rates["other"] for port, rates in flags.items() if "other" in rates}
         totals = Counter()
         for flow in flows if exact else ():
             if flow.key[4] == 6:
@@ -338,7 +340,10 @@ class Detection(DescribedPorts, UnknownPorts):
         ports = {port: rates for port, rates in self.port_flags.get(dpid, {}).items()
                  if self.policy.port(dpid, port).is_entry and port not in stopped
                  and received - self.stopped_attempts.get((dpid, port), (-BLOCK_SECONDS,))[0] >= BLOCK_SECONDS}
-        for port, rate, flow, target in self.slow_attempts.add(received, dpid, ports, seen.flows):
+        # If the controller ignores new conversations of a port, honest clients can only try again, and nothing follows
+        others = {port: rate for port, rate in self.other_packets.get(dpid, {}).items()
+                  if received - self.ignored.get((dpid, port), (-SOURCE_WINDOW_SECONDS,))[0] >= SOURCE_WINDOW_SECONDS}
+        for port, rate, flow, target in self.slow_attempts.add(received, dpid, ports, seen.flows, others):
             if not flow or not self._service(flow):
                 self._warn(dpid, (dpid, port, "attempts"), flow, target, rate,
                            f"SYN flood from switch {dpid}, port {port}: {round(rate)} connections/s are opened and do not end")

@@ -5,14 +5,15 @@ from os_ken.ofproto import ofproto_v1_3 as ofp
 
 import fast_openflow
 import switch_rules
-from telemetry.counters import ACCEPTED, DEFAULT, FINISHED, FLOW, LIMITED, RST, SYN, UNMEASURED, WIDE, Counter, counts
+from telemetry.counters import ACCEPTED, DEFAULT, FINISHED, FLOW, LIMITED, OTHER_TCP, RST, SYN, UNMEASURED, WIDE, Counter, counts
 
 MESSAGE = struct.Struct("!BBHI")           # Version, type, length, number of the question
 MULTIPART = struct.Struct("!HH4x")         # Kind of answer, whether there is more
 PORT = struct.Struct("!I4xQQQQQQQQQQQQII")  # OFPPortStats
 PORT_FIELDS = ("port", "rx_packets", "tx_packets", "rx_bytes", "tx_bytes", "rx_dropped", "tx_dropped", "rx_errors", "tx_errors",
                "rx_frame_errors", "rx_over_errors", "rx_crc_errors", "collisions", "duration_sec", "duration_nsec")
-FLAGS = {switch_rules.SYN: SYN, switch_rules.RST: RST, switch_rules.SYN_ACK: ACCEPTED, switch_rules.FIN: FINISHED}
+FLAGS = {switch_rules.SYN: SYN, switch_rules.RST: RST, switch_rules.SYN_ACK: ACCEPTED, switch_rules.FIN: FINISHED,
+         switch_rules.OTHER_TCP: OTHER_TCP}
 OTHER = "other"
 
 
@@ -45,7 +46,7 @@ def ports(message):
 def kind_of(rule):
     """What a rule counts, and for which conversation. None instead of the conversation: for all of them. Follows Detection._measure."""
     match = rule.match
-    if rule.cookie in (switch_rules.COUNT_COOKIE, switch_rules.TELEMETRY_COOKIE):
+    if rule.cookie in (switch_rules.COUNT_COOKIE, switch_rules.TELEMETRY_COOKIE, switch_rules.WARNING_COOKIE):
         kind = FLAGS.get(match.get("tcp_flags"), OTHER)
         pair = match.get("ipv4_src"), match.get("ipv4_dst")
         return kind, pair if pair[0] else None
