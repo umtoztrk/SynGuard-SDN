@@ -2,21 +2,37 @@
 import unittest
 
 from datalab.slow_floods import Answer, check
-from slow_floods import CLOSED, MANY, AttemptLimits, Attempts, Limits, Rule, Window, parties, windows_of
+from slow_floods import CLOSED, MANY, AttemptLimits, Attempts, Limits, Rule, Sender, Window, parties, windows_of
 from telemetry.counters import Flow
 
 HERE = 1, 2, "10.0.0.9"
 
 
-def small(rate, answered=0.0, size=100, **more):
-    return Window(rate=rate, bytes=rate * size, answered=answered, **more)
+def small(rate, answered=0.0, size=100, refusals=0, pings=0):
+    """All from one sender."""
+    return Window(rate, rate * size, answered, {"a": Sender(rate, rate * size, answered, refusals, pings)})
+
+
+def together(*senders, size=1200):
+    """senders: packets, answers, refusals and pings per second of each, and perhaps another size."""
+    senders = [Sender(one[0], one[0] * (one[4] if len(one) > 4 else size), *one[1:4], flow=f"flow {n}") for n, one in enumerate(senders)]
+    return Window(sum(one.rate for one in senders), sum(one.bytes for one in senders), sum(one.answered for one in senders),
+                  {f"sender {n}": one for n, one in enumerate(senders)})
+
+
+def named(*windows):
+    """Returns the rate and the flow of the last detection."""
+    rule = Rule()
+    found = [flood for second, window in enumerate(windows) for flood in rule.add(float(second), {HERE: window})]
+    _, _, rate, sender = found[-1]
+    return rate, sender and sender.flow
 
 
 def run(*windows, limits=Limits()):
     """One window per second. Returns the seconds with a detection and the reasons."""
     rule, result = Rule(limits), []
     for second, window in enumerate(windows):
-        result += [(second, reason) for _, reason, _ in rule.add(float(second), {HERE: window} if window else {})]
+        result += [(second, reason) for _, reason, *_ in rule.add(float(second), {HERE: window} if window else {})]
     return result
 
 
@@ -43,6 +59,13 @@ class Floods(unittest.TestCase):
         large = small(1100, size=1157, refusals=2)
         self.assertEqual(run(large, large, large)[0], (2, CLOSED))
         self.assertEqual(run(*[small(1100, size=1157)] * 9), [], "Without the refusals it looks like a video")
+
+    def test_a_refused_flood_beside_a_video_to_the_same_target_is_found(self):
+        self.assertEqual(run(*[together((3000, 0, 0, 0), (1100, 0, 2, 0))] * 5)[0], (2, CLOSED))
+
+    def test_a_refused_flood_from_many_addresses_is_found(self):
+        """Each of them is refused at most once."""
+        self.assertEqual(run(*[together(*[(5, 0, 1, 0)] * 200)] * 3)[0], (1, CLOSED))
 
 
 class HonestTraffic(unittest.TestCase):
@@ -75,12 +98,20 @@ class HonestTraffic(unittest.TestCase):
         self.assertEqual(run(*[video] * 300, *[both] * 60), [])
 
     def test_a_ping_beside_a_video_is_no_refusal(self):
-        video = {"rate": 1100, "bytes": 1100 * 1100}
-        together = [Window(**video, refusals=5, pings=5)] * 30
-        late = [Window(**video, pings=5), Window(**video, refusals=10, pings=5)] * 15
-        slow = [Window(**video, pings=1), Window(**video, refusals=1)] * 15
-        for windows in (together, late, slow):
+        def video(refusals, pings):
+            return small(1100, size=1100, refusals=refusals, pings=pings)
+        for windows in ([video(5, 5)] * 30, [video(0, 5), video(10, 5)] * 15, [video(0, 1), video(1, 0)] * 15):
             self.assertEqual(run(*windows), [])
+
+    def test_a_phone_that_refuses_somebody_else_still_gets_its_video(self):
+        """Seen in 5G-NIDD: a server answers a program that has ended already, while another one sends a fast video."""
+        both = together((745, 75, 0, 0), (25, 20, 3, 0))
+        self.assertEqual(run(both, both, *[together((745, 75, 0, 0), (25, 20, 0, 0))] * 10), [])
+        self.assertEqual(run(*[together((3000, 0, 0, 0), (25, 0, 5, 0))] * 30), [])
+        self.assertEqual(run(*[together((3000, 0, 0, 0), (25, 0, 5, 0)), together((3000, 0, 0, 0))] * 15), [], "The other one is not there all the time")
+
+    def test_the_pings_of_one_sender_do_not_hide_the_refusals_of_another(self):
+        self.assertTrue(run(*[together((10, 0, 5, 50), (1100, 0, 2, 0))] * 5))
 
     def test_a_few_refused_messages_are_no_flood(self):
         self.assertEqual(run(*[small(100, refusals=5)] * 30), [], "For example a log server that is switched off")
@@ -97,11 +128,11 @@ def windows(*flows, entries=(1, 2)):
 
 class Windows(unittest.TestCase):
     def test_the_packets_of_all_senders_to_one_target_are_added_up(self):
-        self.assertEqual(windows(flow("a", "t", 600, 1), flow("b", "t", 700, 1, 200))[7, 1, "t"], Window(1300, 200000, 0, 0, 0))
+        self.assertEqual(windows(flow("a", "t", 600, 1), flow("b", "t", 700, 1, 200))[7, 1, "t"], Window(1300, 200000, 0, {"a": Sender(600, 60000), "b": Sender(700, 140000)}))
 
     def test_what_comes_back_is_an_answer(self):
         result = windows(flow("a", "t", 600, 1), flow("t", "a", 500, 2), flow("t", "a", 3, 2, protocol=1), flow("a", "t", 1, 1, protocol=1))
-        self.assertEqual(result[7, 1, "t"], Window(600, 60000, 500, 3, 1))
+        self.assertEqual(result[7, 1, "t"], Window(600, 60000, 500, {"a": Sender(600, 60000, 500, 3, 1)}))
         self.assertEqual(result[7, 2, "a"].answered, 600)
 
     def test_a_server_that_answers_forged_questions_is_answered(self):
@@ -112,7 +143,13 @@ class Windows(unittest.TestCase):
 
     def test_an_address_at_two_cards_gets_its_answers_once(self):
         other = flow("a", "t", 10, 1)._replace(key=("another card", "card of t", "a", "t", 17))
-        self.assertEqual(windows(flow("a", "t", 600, 1), other, flow("t", "a", 50, 2))[7, 1, "t"].answered, 50)
+        window = windows(flow("a", "t", 600, 1), other, flow("t", "a", 50, 2), flow("t", "a", 3, 2, protocol=1))[7, 1, "t"]
+        self.assertEqual((window.rate, window.answered, window.senders), (610, 50, {"a": Sender(610, 61000, 50, 3)}))
+
+    def test_an_address_at_two_cards_is_named_with_the_faster_one(self):
+        other = flow("a", "t", 900, 1)._replace(key=("another card", "card of t", "a", "t", 17))
+        for flows in ((flow("a", "t", 600, 1), other), (other, flow("a", "t", 600, 1))):
+            self.assertEqual(windows(*flows)[7, 1, "t"].senders["a"].flow, other)
 
     def test_only_the_port_where_a_packet_enters_the_network_counts(self):
         self.assertEqual(windows(flow("a", "t", 600, 3)), {})
@@ -120,13 +157,33 @@ class Windows(unittest.TestCase):
     def test_the_sender_of_most_unanswered_packets_is_known(self):
         slow, fast, answered = flow("a", "t", 600, 1), flow("b", "t", 700, 1), flow("c", "t", 900, 1)
         window = windows(slow, fast, answered, flow("t", "c", 900, 2))[7, 1, "t"]
-        self.assertEqual(window.strongest, (fast, 700))
+        self.assertEqual({name: (sender.silent, sender.flow) for name, sender in window.senders.items()}, {"a": (600, slow), "b": (700, fast), "c": (0, answered)})
 
     def test_other_protocols_do_not_count(self):
         self.assertEqual(windows(flow("a", "t", 600, 1, protocol=6), flow("a", "t", 600, 1, protocol=1)), {})
 
     def test_the_average_of_an_unknown_time_does_not_count(self):
         self.assertEqual(windows(flow("a", "t", 600, 1, is_history=True), flow("a", "t", 600, 1, is_wide=True)), {})
+
+
+class Blame(unittest.TestCase):
+    VIDEO = 3000, 0, 0, 0
+
+    def test_the_sender_whose_packets_are_refused_and_not_the_video(self):
+        self.assertEqual(named(*[together(self.VIDEO, (1100, 0, 2, 0))] * 5), (1100, "flow 1"))
+
+    def test_the_sender_of_the_small_packets_and_not_the_video(self):
+        self.assertEqual(named(*[together(self.VIDEO)] * 300, *[together(self.VIDEO, (1500, 0, 0, 0, 100))] * 2), (1500, "flow 1"))
+
+    def test_what_is_answered_does_not_count_against_a_sender(self):
+        self.assertEqual(named(*[together((2100, 100, 0, 0, 100), (2050, 0, 0, 0, 100))] * 2), (4050, "flow 1"))
+
+    def test_nobody_if_no_sender_has_most_of_it(self):
+        self.assertEqual(named(*[together((900, 0, 0, 0, 100), (900, 0, 0, 0, 100), (900, 0, 0, 0, 100))] * 2), (2700, None))
+
+    def test_nobody_if_a_video_and_a_flood_have_the_same_address(self):
+        """Behind a router. The average size does not fit to a flood any more, although the added packets do."""
+        self.assertEqual(named(*[together(self.VIDEO)] * 300, *[together((4500, 0, 0, 0, (3000 * 1200 + 1500 * 100) / 4500))] * 2), (4500, None))
 
 
 class Memory(unittest.TestCase):
@@ -261,7 +318,8 @@ class Check(unittest.TestCase):
 
     def test_a_detection_belongs_to_the_attack_at_its_port_target_and_time(self):
         def answers(name, begin=0):
-            return [Answer(float(begin + second), name[0], {name: small(2000)}) for second in range(3, 7)]
+            switch, port, target = name
+            return [Answer(float(begin + second), switch, windows_of(switch, [flow("a", target, 2000, port)], lambda flow: True)) for second in range(3, 7)]
         self.assertEqual(check(answers(HERE), [self.ATTACK])[:2], ({("a1", 2): (1.0, 2000)}, []))
         for name in ((2, 2, "10.0.0.9"), (1, 3, "10.0.0.9"), (1, 2, "10.0.0.8")):
             found, wrong, _ = check(answers(name), [self.ATTACK])
@@ -276,7 +334,7 @@ class Check(unittest.TestCase):
                                        ({"target": "10.0.0.1"}, "right", "wrong")):
             found, wrong, names = check(answers, [self.ATTACK | {"group": "tcp"} | change])
             self.assertEqual((found, wrong), ({("a1", 2): (1.0, 500)}, []))
-            self.assertEqual(names, {("sender", sender): 3, ("target", target): 3})
+            self.assertEqual(names, {("tcp", "sender", sender): 3, ("tcp", "target", target): 3})
 
 
 if __name__ == "__main__":

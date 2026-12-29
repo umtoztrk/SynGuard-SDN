@@ -80,6 +80,19 @@ class SlowFloodWarning(ControllerTest):
         [event] = self.warnings()
         self.assertIn("refused by the target", event["reason"])
 
+    def test_a_fast_video_to_the_same_target_is_not_blamed(self):
+        """h4 and h7 are behind one port. h3 refuses the packets of h7, or a few of h4 that have nothing to do with the video of h7."""
+        for flood, icmp_to, count in ((1100, 7, 1), (25, 4, 0)):
+            with self.subTest(flood=flood):
+                self.configure(kind="shared")
+                video, other = (4, 7) if flood > 25 else (7, 4)
+                for step in range(1, 6):
+                    self.at(step)
+                    self.answer(self.switch, flow(3000 * step, step, src=video, dst=3, port=7, protocol=UDP, size=1200),
+                                flow(flood * step, step, src=other, dst=3, port=7, protocol=UDP, size=1100), flow(2 * step, step, src=3, dst=icmp_to, protocol=ICMP))
+                warnings = self.warnings()
+                self.assertEqual([(event["src_ip"], event["packets_per_second"]) for event in warnings], [("10.0.0.7", 1100)] * count)
+
     def test_a_flood_that_is_stopped_already_gets_no_warning(self):
         for mode in ("block", "monitor"):
             self.configure(mode)

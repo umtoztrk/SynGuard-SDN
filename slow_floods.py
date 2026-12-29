@@ -2,10 +2,10 @@
 
 UDP: honest traffic does not show these two signs:
 MANY    suddenly many more packets than usual to one target, small ones, and nobody answers them
-CLOSED  the target says with ICMP that nobody listens, and the sender goes on
+CLOSED  the target says with ICMP that nobody listens, and the same sender goes on
 
 TCP: a program that opens a connection also ends it. The tools of attackers only open them."""
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 import math
 
@@ -18,7 +18,7 @@ MANY, CLOSED = "small and not answered", "refused by the target"
 class Limits:
     many: float = 1000         # Packets per second above the usual rate. A slower conversation is never blamed for TCP flags either
     small: float = 512         # Average bytes of the packets that were added. Video and backups fill their packets
-    closed: float = 500        # Packets per second that a target refuses
+    closed: float = 500        # Packets per second from the senders that a target refuses
     refusals: float = 2        # More ICMP packets than this within the time below, beyond two for each ping of the sender
     outage: float = 3          # If a server fails, its clients ask again. So many times the questions that it has answered lately are no flood
     answered_seconds: float = 10  # Noted this fast. Forgotten as slowly as what is usual, because a failure can last
@@ -29,15 +29,28 @@ class Limits:
     most_windows: int = 10000  # Somebody who invents targets must not fill the memory
 
 
+@dataclass(slots=True)
+class Sender:
+    """What one address sends to the target of a window, and what comes back. In packets per second."""
+    rate: float = 0
+    bytes: float = 0
+    answered: float = 0
+    refusals: float = 0        # ICMP that comes back
+    pings: float = 0           # ICMP to the target
+    flow: object = field(default=None, compare=False)  # The fastest one, if the address is at several network cards
+
+    @property
+    def silent(self):
+        return max(0, self.rate - self.answered)
+
+
 @dataclass
 class Window:
     """UDP from one port to one target, as one answer of the switch shows it."""
     rate: float = 0
     bytes: float = 0           # Per second
     answered: float = 0        # Packets per second that come back
-    refusals: float = 0        # ICMP packets per second that come back
-    pings: float = 0           # ICMP packets per second to the target
-    strongest: object = field(default=None, compare=False)  # The flow with the most packets that nobody answers, and how many
+    senders: dict = field(default_factory=dict)  # Per address
 
 
 @dataclass(slots=True)
@@ -49,7 +62,7 @@ class Notes:
     silent: float = 0          # Packets that nobody answers
     answered: float = 0        # Lately
     signs: deque = field(default_factory=deque)
-    icmp: deque = field(default_factory=deque)
+    icmp: deque = field(default_factory=deque)  # When, and per address the refusals beyond those that its pings explain
 
 
 class Rule:
@@ -59,7 +72,8 @@ class Rule:
         self.notes = {}  # Per window, the quietest first
 
     def add(self, now, windows):
-        """windows: per name. Returns the name, the sign and the unanswered packets per second of each flood."""
+        """windows: per name. Returns for each flood its name, the sign, the unanswered packets per second that fit to it, and the sender of
+        most of them, or None."""
         limits, floods = self.limits, []
         for name, window in windows.items():
             if window.rate <= 0:
@@ -67,7 +81,9 @@ class Rule:
             notes = self.notes.pop(name, None) or Notes(now)
             self.notes[name] = notes
             unanswered = max(0, window.rate - window.answered)
-            notes.icmp.append((now, window.refusals - 2 * window.pings))  # The answer to a ping can be counted one measurement later
+            icmp = {address: sender.refusals - 2 * sender.pings for address, sender in window.senders.items() if sender.refusals or sender.pings}
+            if icmp:  # Two for each ping, because its answer can be counted one measurement later
+                notes.icmp.append((now, icmp))
             for times in notes.icmp, notes.signs:
                 while times and times[0][0] < now - limits.within:
                     times.popleft()
@@ -78,7 +94,7 @@ class Rule:
             if sign:
                 notes.signs.append((now, sign))
                 if len(notes.signs) >= limits.hits:
-                    floods.append((name, sign, unanswered))
+                    floods.append((name, sign, *self._blame(window, notes, sign, unanswered)))
         while self.notes:
             oldest = next(iter(self.notes))
             if len(self.notes) <= limits.most_windows and self.notes[oldest].last >= now - limits.forget_seconds:
@@ -91,9 +107,25 @@ class Rule:
         more, more_unanswered = window.rate - notes.rate, unanswered - notes.silent - excused
         if more >= limits.many and more_unanswered >= max(limits.many, more / 2) and (window.bytes - notes.bytes) / more < limits.small:
             return MANY
-        if sum(packets for _, packets in notes.icmp) > limits.refusals and unanswered - excused >= max(limits.closed, window.rate / 2):
-            return CLOSED
-        return None
+        refused = self._refused(window, notes)
+        silent = sum(sender.silent for sender in refused) - excused
+        return CLOSED if silent >= max(limits.closed, sum(sender.rate for sender in refused) / 2) else None
+
+    # Those whose packets the target refuses. Somebody else may send a fast video to it at the same time.
+    def _refused(self, window, notes):
+        balance = Counter()
+        for _, icmp in notes.icmp:
+            balance.update(icmp)
+        refused = {address: packets for address, packets in balance.items() if packets > 0}
+        return [window.senders[address] for address in refused if address in window.senders] if sum(refused.values()) > self.limits.refusals else []
+
+    # Only somebody whose packets fit to the sign can be named, and only if most of them come from there
+    def _blame(self, window, notes, sign, unanswered):
+        fits = self._refused(window, notes) if sign == CLOSED else [sender for sender in window.senders.values() if sender.bytes < self.limits.small * sender.rate]
+        rate, first = sum(sender.silent for sender in fits), max(fits, key=lambda sender: sender.silent, default=None)
+        if not rate:  # One address for a flood and a video, for example behind a router
+            return unanswered, None
+        return rate, first if first.silent >= rate / 2 else None
 
     def _learn(self, window, notes, unanswered, seconds):
         slow, fast = (1 - math.exp(-seconds / period) for period in (self.limits.usual_seconds, self.limits.answered_seconds))
@@ -111,7 +143,7 @@ def windows_of(switch, flows, counts):
     towards = defaultdict(float)
     for flow in flows:
         towards[flow.key[2:]] += flow.rate
-    result, seen = defaultdict(Window), set()
+    result = defaultdict(Window)
     for flow in flows:
         _, _, source, target, protocol = flow.key
         if protocol != UDP or not counts(flow):
@@ -120,13 +152,14 @@ def windows_of(switch, flows, counts):
         window, back = result[name], towards.get((target, source, UDP), 0)
         window.rate += flow.rate
         window.bytes += flow.rate * flow.size
-        if window.strongest is None or flow.rate - back > window.strongest[1]:
-            window.strongest = flow, flow.rate - back
-        if (name, source) not in seen:  # The same address can be at several network cards
-            seen.add((name, source))
+        sender = window.senders.get(source)
+        if sender is None:  # The same address can be at several network cards, but gets its answers once
+            sender = window.senders[source] = Sender(0, 0, back, towards.get((target, source, ICMP), 0), towards.get((source, target, ICMP), 0), flow)
             window.answered += back
-            window.refusals += towards.get((target, source, ICMP), 0)
-            window.pings += towards.get((source, target, ICMP), 0)
+        sender.rate += flow.rate
+        sender.bytes += flow.rate * flow.size
+        if flow.rate > sender.flow.rate:
+            sender.flow = flow
     return result
 
 
