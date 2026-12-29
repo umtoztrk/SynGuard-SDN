@@ -629,11 +629,17 @@ class Recordings(unittest.TestCase):
         self.assertEqual(policy_from(json.loads(json.dumps(policy.content)), policy.source), policy)
 
     def test_the_extra_counters_take_no_packet_from_those_of_the_detection(self):
-        old, new = (switch_rules.SYN, switch_rules.RST, switch_rules.FIN), (switch_rules.SYN_ACK,)
+        old, new = (switch_rules.SYN, switch_rules.RST, switch_rules.FIN, switch_rules.OTHER_TCP), (switch_rules.SYN_ACK,)
         for flags in range(256):
             fits = [[flags & mask == value for value, mask in values] for values in (old, new)]
             if any(fits[1]):
                 self.assertEqual(sum(fits[0]) + sum(fits[1]), 1, flags)
+
+    def test_every_tcp_packet_of_a_port_is_counted_once(self):
+        """Otherwise nobody could say how much a port sends. Only the senseless SYN with RST fits to two of them."""
+        for flags in range(256):
+            fits = sum(flags & mask == value for value, mask in (switch_rules.SYN, switch_rules.RST, switch_rules.SYN_ACK, switch_rules.FIN, switch_rules.OTHER_TCP))
+            self.assertEqual(fits, 2 if flags & 0x16 == 0x06 else 1, flags)
 
     def test_a_full_disk_ends_the_recording_and_nothing_else(self):
         start, answer = frames.pack_json(frames.START, {"policy": {}}), frames.pack_answer(frames.COUNTERS, frames.Answer(1, 1, 0.0, 0.0, []))

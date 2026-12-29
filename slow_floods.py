@@ -10,8 +10,7 @@ from dataclasses import dataclass, field
 import math
 
 ICMP, TCP, UDP = 1, 6, 17
-EMPTY_BYTES = 80  # An attempt has no content, and at most 78 bytes with the usual options. Tools can add some, see parties
-MOSTLY = 0.8      # The rules and the ports are not read at the same moment
+EMPTY_BYTES = 80  # An attempt has no content, and at most 78 bytes with the usual options. Tools can add some, see is_hidden
 MANY, CLOSED = "small and not answered", "refused by the target"
 
 
@@ -181,9 +180,10 @@ class Attempts:
         self.limits = limits
         self.notes = {}  # Per switch and port: when it was measured last, connections per second that have ended lately, that usually stay open, and the signs
 
-    def add(self, now, switch, ports, flows):
-        """ports: per port the attempts (SYN), ends (FIN) and refusals (RST) per second that it sends. flows: all of this answer. Returns the
-        port, the unfinished attempts per second, and the flow and the target of each flood, see parties."""
+    def add(self, now, switch, ports, flows, others=None):
+        """ports: per port the attempts (SYN), ends (FIN) and refusals (RST) per second that it sends. flows: all of this answer. others: per
+        port its TCP packets per second without any of these three flags, if they are known. Returns the port, the unfinished attempts per
+        second, and the flow and the target of each flood, see parties."""
         limits, floods = self.limits, []
         for port, (opened, ended, refused) in ports.items():
             last, lately, usual, signs = self.notes.get((switch, port), (now, 0.0, 0.0, deque()))
@@ -191,9 +191,10 @@ class Attempts:
                 signs.popleft()
             unfinished, is_sign = opened - ended, False
             if unfinished - usual - limits.outage * lately >= limits.unfinished:
-                flow, target = parties(flows, port, unfinished, refused)
+                flow, target = parties(flows, port, unfinished)
                 # Nobody says anything in these connections, or the computer of the sender does not know them and refuses the answers
-                if unfinished >= limits.crowd or target is not None or refused >= unfinished / 2:
+                if unfinished >= limits.crowd or target is not None or refused >= unfinished / 2 \
+                        or others and port in others and is_hidden(flows, port, unfinished, opened + ended + others[port]):
                     is_sign = True
                     signs.append(now)
                     if len(signs) >= limits.hits:
@@ -207,16 +208,22 @@ class Attempts:
         return floods
 
 
-def parties(flows, port, unfinished, refused=0):
+def is_hidden(flows, port, unfinished, sent):
+    """Does a tool add content to its attempts, or invent a new address for each one? Then the flows do not show empty connections. sent:
+    attempts, ends and packets without a flag that the port sends per second. This can never tell who it is: the first packet of each
+    conversation goes to the controller and is in no flow, so an honest neighbour can look like the sender."""
+    if unfinished < 0.8 * sent:  # Behind an honest attempt that is answered comes at least one more packet
+        return False
+    # If a server has failed, there are only attempts as well. But these clients try again, with small packets, and then they are known
+    again = sum(flow.rate for flow in flows if flow.port == port and flow.key[4] == TCP and not flow.is_wide and flow.size < EMPTY_BYTES)
+    return again < unfinished / 3
+
+
+def parties(flows, port, unfinished):
     """Who can be behind the unfinished attempts of a port? The switch counts them for the whole port. flows: of this answer, in all
-    directions. refused: RST packets per second that the port sends. Returns the flow, or None if several could be it, and the target, or
-    None. An honest neighbour must not be named, so nobody is named in doubt."""
-    enough = MOSTLY * unfinished
-    # Tools can add content to attempts. But an honest attempt that is answered is followed by at least one more packet. So if a port sends
-    # hardly anything else than attempts, their size does not matter. All that it sends counts here, also if it is not known exactly.
-    # Refusals do not count, because the system of an attacker refuses the answers
-    sent = sum(flow.rate for flow in flows if flow.port == port and flow.key[4] in (TCP, None))
-    only_attempts = unfinished >= MOSTLY * (sent - refused)
+    directions. Returns the flow, or None if several could be it, and the target, or None. An honest neighbour must not be named, so nobody
+    is named in doubt."""
+    enough = 0.8 * unfinished  # The rules and the ports are not read at the same moment
     flows = [flow for flow in flows if flow.key[4] == TCP and not flow.is_history and not flow.is_wide]
     back = defaultdict(lambda: [0.0, 0.0])
     for flow in flows:
@@ -228,7 +235,7 @@ def parties(flows, port, unfinished, refused=0):
     # honest conversation has something to say, also if the other one only confirms a download
     def is_empty(flow):
         packets, size = back[flow.key[2:4]]
-        return (only_attempts or flow.size < EMPTY_BYTES) and size < EMPTY_BYTES * max(packets, 1e-9)
+        return flow.size < EMPTY_BYTES and size < EMPTY_BYTES * max(packets, 1e-9)
     able, to = [flow for flow in flows if flow.port == port and is_empty(flow)], defaultdict(float)
     for flow in able:
         to[flow.key[3]] += flow.rate

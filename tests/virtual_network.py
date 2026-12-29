@@ -183,7 +183,8 @@ class Switch:
         outputs = self.outputs(rule)
         if ofp.OFPP_NORMAL in outputs and "normal" in self.without:
             return self.refuse(message, ofp.OFPET_BAD_ACTION, ofp.OFPBAC_BAD_OUT_PORT)
-        if "tcp_flags" in rule.match and ("flags" in self.without or "ends" in self.without and rule.match["tcp_flags"] == switch_rules.FIN):
+        if "tcp_flags" in rule.match and ("flags" in self.without or "ends" in self.without and rule.match["tcp_flags"] == switch_rules.FIN
+                                          or "other tcp" in self.without and rule.match["tcp_flags"] == switch_rules.OTHER_TCP):
             return self.refuse(message, ofp.OFPET_BAD_MATCH, ofp.OFPBMC_BAD_FIELD)
         meter = self.meter_of(rule)
         if meter is not None and meter not in self.meters:

@@ -12,10 +12,11 @@ WIDE = "wide"                # All conversations between two network cards, if t
 SYN, RST = "syn", "rst"      # Connection attempts and refusals of a port, or of one conversation
 ACCEPTED = "accepted"        # Answers to connection attempts (SYN with ACK) of a port. Only counted for the telemetry
 FINISHED = "finished"        # Connections of a port that end normally (FIN)
+OTHER_TCP = "other tcp"      # TCP packets of a port without SYN, RST and FIN. Older recordings do not have them
 UNMEASURED = "unmeasured"    # Packets of a port that the switch forwards without a rule for the conversation
 LIMITED = "limited"          # The same outside of monitor mode, where only some of them reach the controller
 DEFAULT = "default"          # Packets of all ports that no other rule wanted, see untracked.py
-FLAGS = (SYN, RST, ACCEPTED, FINISHED)
+FLAGS = (SYN, RST, ACCEPTED, FINISHED, OTHER_TCP)
 FORWARDING = (FLOW, WIDE, UNMEASURED, LIMITED, DEFAULT)  # Every packet that a switch sends on without the controller is in one of these
 
 
