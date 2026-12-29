@@ -19,7 +19,10 @@ class BurstCandidate(ControllerTest):
     def test_split_rise_reports_only_an_unconfirmed_observation(self):
         for mode in ("monitor", "block"):
             for protocol in (6, 17):
-                [event] = self.run_rates([100]*3 + [9100, 9100], mode, protocol)
+                events = self.run_rates([100]*3 + [9100, 9100], mode, protocol)
+                # Two seconds of small UDP packets without an answer are a possible slow flood as well, see test_slow_flood_warning.py
+                self.assertEqual([e["kind"] for e in events[1:]], ["slow_flood"] if protocol == 17 else [])
+                event = events[0]
                 self.assertEqual((event["kind"], event["block"]), ("burst_candidate", "none"))
                 self.assertIn("switch 1, port 7", event["reason"])
                 self.assertIsNone(event["probability"])

@@ -34,6 +34,7 @@ from reporting import Reporting
 from telemetry.counter_consistency import MARGIN as COUNTER_MARGIN
 from telemetry.poll_timing import PollTiming
 from telemetry.poll_trace import PollTrace
+import slow_floods
 import switch_rules
 from switch_rules import (
     ARP, CARD_PRIORITY, COUNT, FORGED_PRIORITY, FORWARD, FORWARD_COOKIE, FORWARD_PRIORITY, IPV4, IPV6,
@@ -180,6 +181,10 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.icmp_replies = keep(3 * STATS_TIMEOUT_SECONDS)  # Per switch: connection, directly matched pairs in the last sample, time.
         self.burst_samples = keep(3 * STATS_TIMEOUT_SECONDS)  # One bounded snapshot per switch, advisory only.
         self.burst_silence = keep(3 * STATS_TIMEOUT_SECONDS)  # Rules present with unchanged byte and packet counters.
+        self.slow_floods = slow_floods.Rule()  # These four are only for warnings. This one forgets by itself.
+        self.slow_attempts = slow_floods.Attempts()
+        self.port_flags = {}  # Per switch and port in its last answer: how many TCP connections per second it opens, ends and refuses.
+        self.stopped_attempts = keep(BLOCK_SECONDS)  # Per switch and port: when its connection attempts were a flood that is blocked or limited.
         self.xid_lock = threading.Lock()  # For the numbers of messages, which three threads take
         # Per switch, port and pair of IP addresses: its connection attempts and refusals, when, and all of its packets.
         self.exact_flags = {}
@@ -330,8 +335,9 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         place = self.policy.port(datapath.id, port)
         if port > switch_rules.MAX_PORT or place.kind == "switch":
             return
-        flags, ipv6 = switch_rules.counters(datapath, port, self.monitor_only or self.ipv6 != "drop")
+        flags, ends, ipv6 = switch_rules.counters(datapath, port, self.monitor_only or self.ipv6 != "drop")
         self._send_optional(datapath, flags, "TCP flags")
+        self._send_optional(datapath, ends, "counters for the end of connections")  # Only for warnings, so the others must not depend on it
         if self.telemetry and self.telemetry.asks_for_more:
             self._send_optional(datapath, switch_rules.telemetry_counters(datapath, port), "counters of the telemetry")
         for rule in ipv6:
@@ -818,7 +824,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.next_cleanup = now + SOURCE_WINDOW_SECONDS
         for dpid in [dpid for dpid, since in list(self.connected.items())
                      if dpid not in self.datapaths and now - since > FORGET_SWITCH_SECONDS]:
-            for notes in (self.connected, self.measured, self.flow_stats, self.mac_to_port, self.home_ports, self.known_addresses,
+            for notes in (self.connected, self.measured, self.flow_stats, self.port_flags, self.mac_to_port, self.home_ports, self.known_addresses,
                           self.active, self.rule_counts, self.young_rules, self.loads):
                 notes.pop(dpid, None)
             self.uncounted.discard(dpid)

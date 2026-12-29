@@ -629,7 +629,7 @@ class Recordings(unittest.TestCase):
         self.assertEqual(policy_from(json.loads(json.dumps(policy.content)), policy.source), policy)
 
     def test_the_extra_counters_take_no_packet_from_those_of_the_detection(self):
-        old, new = (switch_rules.SYN, switch_rules.RST), (switch_rules.SYN_ACK, switch_rules.FIN)
+        old, new = (switch_rules.SYN, switch_rules.RST, switch_rules.FIN), (switch_rules.SYN_ACK,)
         for flags in range(256):
             fits = [[flags & mask == value for value, mask in values] for values in (old, new)]
             if any(fits[1]):
@@ -759,7 +759,7 @@ class InTheController(unittest.TestCase):
                 results.append((network.found("kind", "src_mac", "src_ip", "dst_ip", "block", "reason", "packets_per_second", "dropped_packets"), rules, network.blocked(),
                                 {number: dict(host.received) for number, host in network.hosts.items()}))
                 extra = sum(rule.message.cookie == telemetry for switch in network.switches.values() for rule in switch.all_rules())
-                self.assertEqual(extra, 16 if is_recorded else 0)  # Two at each of the eight ports with a host
+                self.assertEqual(extra, 8 if is_recorded else 0)  # One at each of the eight ports with a host
             self.assertEqual(*results)
 
     def test_the_extra_counters_disappear_when_nobody_wants_them(self):

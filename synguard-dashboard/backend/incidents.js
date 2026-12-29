@@ -10,6 +10,8 @@ const KINDS = {
     port: { type: 'Repeated Floods from a Port', severity: 'CRITICAL' },
     overload: { type: 'Controller Overload', severity: 'CRITICAL' },
     burst_candidate: { type: 'Possible Short Burst', severity: 'INFO' },
+    // Found by a rule that is still being tried. Somebody should look at it, but nothing is blocked.
+    slow_flood: { type: 'Possible Slow Flood', severity: 'WARNING' },
     // Traffic of a victim that looks like an attack. Stored, so that nothing is hidden silently.
     reply: { type: 'Reply to a Flood', severity: 'INFO' },
     echo: { type: 'Echo of a Flood', severity: 'INFO' },
@@ -126,14 +128,16 @@ async function readIncidents(dbAll, before) {
     });
 }
 
-// Deletes the oldest rows above the limit, first those that are no attacks. Resolves with their number.
+// Deletes the oldest rows above the limit, first those that are no attacks, and warnings before attacks. Resolves with their number.
 async function limitIncidents(dbRun, limit) {
     const { changes } = await dbRun(`DELETE FROM incidents WHERE id IN (
-        SELECT id FROM incidents ORDER BY severity = 'INFO' DESC, timestamp, id
+        SELECT id FROM incidents ORDER BY severity = 'INFO' DESC, severity = 'WARNING' DESC, timestamp, id
         LIMIT max(0, (SELECT count(*) FROM incidents) - ?))`, [limit]);
     return changes;
 }
 
 const isAttack = (event) => KINDS[event.kind].severity === 'CRITICAL';
+// The controller has only seen something. It has done nothing, and the model was not asked.
+const isObservation = (event) => ['burst_candidate', 'slow_flood'].includes(event.kind);
 
-module.exports = { prepareIncidents, storeIncidents, readIncidents, limitIncidents, isAttack, isCardPolicy, formatMs };
+module.exports = { prepareIncidents, storeIncidents, readIncidents, limitIncidents, isAttack, isObservation, isCardPolicy, formatMs };

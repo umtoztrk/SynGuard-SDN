@@ -15,6 +15,7 @@ The backend, inference service, and dashboard use Docker Compose. Mininet and th
 ## ✨ Key Features
 * **Detection by rules and a model:** The controller reads the counters of the switches about once per second. Rules find floods, connection attempts and packets that nobody answers. An XGBoost model rates each flow as well, see [what it can and cannot do](#-model-performance).
 * **The attacker is blocked, not the victim:** The controller looks at the port, at who has started, and at what comes back. A victim that was blocked by mistake is released.
+* **Warnings of slow floods:** Far below the fixed limits for UDP and connection attempts, the dashboard shows a possible flood in yellow. Nothing is blocked because of it, see [known limits](#known-limits).
 * **Network policy:** A JSON file says where the switch ports lead. Copied and changing addresses are stopped at these ports.
 * **Monitor mode:** Try the detection in a network without blocking anybody.
 * **Confirmed blocks:** The dashboard shows whether a rule really drops packets, and how many.
@@ -132,6 +133,11 @@ If your servers have IPv6 addresses, an attacker can use IPv6 to get around the 
 ### Known limits
 
 * **Slow floods.** The model recognises floods of small packets (below 128 bytes on average) from about 16,500 packets per second. At ports of the policy, more is found: small packets of one sender to one target are added up, TCP connection attempts from 2,000 per second if they are most of what a port sends (otherwise from 5,000, or 20,000 from a router), and large packets that nobody answers from 5,000 (TCP) or 20,000 (all others) per second. Slower floods are missed. So are floods of requests that a server really answers, for example web pages. In a pilot with 20 recorded attacks, most of them below these limits, the rules found seven, one of them only because of a wrong counter. This needs better rules or a better model.
+* **Slow floods are only reported.** At ports of the policy, the controller warns of two kinds. The incident log shows them as `WARNING`, and nothing is blocked.
+  * **UDP:** a target suddenly gets at least 1,000 small packets per second more than usual and does not answer them, or it refuses at least 500 per second.
+  * **Connection attempts (SYN):** a port opens at least 100 connections per second that do not end. They also have to be empty, or refused by the computer that has opened them, or more than 1,000 per second. The switch counts the ends (FIN) for this, with one more rule at each entry port.
+
+  In the recordings of the pilot, the warnings found all five SYN floods and five of the six UDP floods that were missed before, after 1.6 to 4.5 seconds, and nothing in 80 minutes of honest traffic. But the limits were chosen after these attacks had been seen, so new recordings have to confirm them. Sensors that send many small packets without an answer cause a warning: list them in `"services"`. If a server fails, its clients can cause one as well.
 * **Busy services.** A client that exchanges more than about 16,500 small packets per second with one server, for example with a cache, looks like a flood. Several clients together may send 50,000 to one server. Without TCP, one sender may also send at most 50,000 larger packets per second to one target, answered or not. List such services in the policy. Confirmed TCP transfers may be as fast as the line allows: 5.6 Gbit/s with packets of 1,500 bytes were not blocked in the lab.
 * **Hiding behind a download.** Whoever really downloads something can send small packets within the same connection that look like confirmations, up to one for each 1,000 bytes that it gets. The server drops them, but they arrive.
 * **Two routers, or two network cards.** If one device answers with another network card than the one that receives, name it in the policy (`"device"`). Without that, transfers above 50,000 packets per second are blocked. If the confirmations of an upload come back through a router at another switch, that switch does not see the upload. More than about 16,500 confirmations per second (some 400 Mbit/s) then look like a flood.
@@ -161,7 +167,7 @@ The controller can record what the switches count, and calculate features from i
 TELEMETRY=record,features TELEMETRY_FOLDER=/data/telemetry python3 sdn_controller.py
 ```
 
-`counters` as a third part asks the switches for the counters of their ports and for accepted and finished TCP connections. Recordings contain the addresses of the network, so keep them as safe as the incidents. [datalab/README.md](datalab/README.md) shows how whole sessions with labels are recorded in a closed lab.
+`counters` as a third part asks the switches for the counters of their ports and for accepted TCP connections. Recordings contain the addresses of the network, so keep them as safe as the incidents. [datalab/README.md](datalab/README.md) shows how whole sessions with labels are recorded in a closed lab.
 
 ### When something fails
 
@@ -356,6 +362,7 @@ SYNGUARD/
 ├── detection.py                # Part of the controller: measures, and asks the model
 ├── described.py                # Part of the controller: decides about ports of the network policy
 ├── guessing.py                 # Part of the controller: decides about all other ports
+├── slow_floods.py              # Part of the controller: finds slow floods, only for warnings
 ├── mitigation.py               # Part of the controller: blocks, and watches what the blocks do
 ├── reporting.py                # Part of the controller: incidents and its own health
 ├── event_store.py              # Incidents that wait for the dashboard, on the disk

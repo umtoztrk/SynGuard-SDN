@@ -3,7 +3,7 @@ own. It never waits: if the worker is too slow or gone, copies are dropped and c
 
 Off by default. TELEMETRY is a list of these parts, separated by commas:
 
-counters   ask the switches for more: the counters of their ports, and how many TCP connections were accepted and finished
+counters   ask the switches for more: the counters of their ports, and how many TCP connections were accepted
 record     write all answers of the switches to a file, so that features can be calculated later
 features   calculate the features while the controller runs, and write them to a file
 

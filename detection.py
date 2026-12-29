@@ -16,6 +16,7 @@ from limits import (
     AI_PAUSE_SECONDS, AI_URL, ANSWERED_SHARE, BLOCK_SECONDS, CHARTED_FLOWS, FLOWS_PER_REQUEST, LOAD_SECONDS, MAX_EXACT_COUNTERS, MAX_LOAD_SECONDS,
     MAX_REPORTED_RATE, MIN_BYTES_PER_CONFIRMATION, MIN_RATE_FOR_COUNTERS, MIN_UNCLEAR_FLAGS, NOT_COUNTED, OLD_RULE_SECONDS,
     RULE_MARGIN_SECONDS, say)
+import slow_floods
 import switch_rules
 from switch_rules import COUNT_COOKIE, FORWARD_PRIORITY, IPV4, IPV6, SLOW_PRIORITY, WIDE_PRIORITY
 from telemetry import counters
@@ -162,7 +163,7 @@ class Detection(DescribedPorts, UnknownPorts):
                     say(f"[!] Switch {dpid} does not count packets and bytes. Attacks on it cannot be detected.")
                 continue
             if getattr(stat, "cookie", 0) == COUNT_COOKIE:
-                what = {switch_rules.SYN: "syn", switch_rules.RST: "rst"}.get(stat.match.get('tcp_flags'), "ipv6")
+                what = {switch_rules.SYN: "syn", switch_rules.RST: "rst", switch_rules.FIN: "fin"}.get(stat.match.get('tcp_flags'), "ipv6")
                 pair = stat.match.get('ipv4_src'), stat.match.get('ipv4_dst')  # Only if the counter is for one conversation
                 delta = since_last((what, port, *pair), stat)
                 if is_history(stat):
@@ -173,7 +174,8 @@ class Detection(DescribedPorts, UnknownPorts):
                 rate = delta[0] / delta[2] if delta else 0
                 flags[port][what] = flags[port].get(what, 0) + rate
                 if not pair[0]:
-                    complete.add(port)
+                    if what != "fin":  # Alone it says nothing about attempts and refusals
+                        complete.add(port)
                 else:
                     exact[(dpid, port, *pair)][what] = rate
                 continue
@@ -259,6 +261,8 @@ class Detection(DescribedPorts, UnknownPorts):
             self.clock = received
             if syn >= self._opened((dpid, port)):
                 self.opened[(dpid, port)] = (syn, received)
+        # A switch may not count all three. Then nobody can say which connections do not end.
+        self.port_flags[dpid] = {port: (rates["syn"], rates["fin"], rates["rst"]) for port, rates in flags.items() if {"syn", "fin", "rst"} <= rates.keys()}
         totals = Counter()
         for flow in flows if exact else ():
             if flow.key[4] == 6:
@@ -317,6 +321,40 @@ class Detection(DescribedPorts, UnknownPorts):
             self._judge_unknown(datapath, seen, list(stream), received)
         self._note_short_bursts(datapath, seen, described, received)
         self._chart(datapath, [(flow, decision) for flow, decision in rated if not flow.is_wide and not flow.members])
+        self._warn_of_slow_floods(datapath, seen, described, received)
+
+    # After all decisions, because it must not change any of them. Nothing is blocked, limited or counted as a flood of the port.
+    def _warn_of_slow_floods(self, datapath, seen, flows, received):
+        # What is stopped already needs no warning, and a service of the policy may be as fast as the policy says
+        sent = {id(flow) for flow in flows if flow.key[4] == slow_floods.UDP and flow.result == "ALLOW" and not self._service(flow)}
+        windows = slow_floods.windows_of(datapath.id, seen.flows, lambda flow: id(flow) in sent) if sent else {}
+        for name, sign, rate in self.slow_floods.add(received, windows):
+            (_, port, target), (flow, most) = name, windows[name].strongest
+            # If many addresses take part, none of them is named
+            self._warn(datapath.id, name, flow if most >= rate / 2 else None, target, rate, f"UDP flood from switch {datapath.id}, port {port}: {round(rate)} packets/s, {sign}")
+        self._warn_of_unfinished_connections(datapath.id, seen, received)
+
+    def _warn_of_unfinished_connections(self, dpid, seen, received):
+        stopped = {flow.port for flow in seen.flows if flow.key[4] in (slow_floods.TCP, None) and flow.result != "ALLOW"}
+        ports = {port: rates for port, rates in self.port_flags.get(dpid, {}).items()
+                 if self.policy.port(dpid, port).is_entry and port not in stopped
+                 and received - self.stopped_attempts.get((dpid, port), (-BLOCK_SECONDS,))[0] >= BLOCK_SECONDS}
+        for port, rate, flow, target in self.slow_attempts.add(received, dpid, ports, seen.flows):
+            if not flow or not self._service(flow):
+                self._warn(dpid, (dpid, port, "attempts"), flow, target, rate,
+                           f"SYN flood from switch {dpid}, port {port}: {round(rate)} connections/s are opened and do not end")
+
+    # flow: who sends it, or None if that is not certain
+    def _warn(self, dpid, name, flow, target, rate, what):
+        mac, address = (flow.key[0], flow.key[2]) if flow else (None, None)
+        if address and self._owner(address) not in (None, mac):
+            address = None  # It belongs to somebody else, who must not be accused
+        event = self._event("slow_flood", name, src_mac=mac, src_ip=address, dst_ip=target, rate=min(round(rate), MAX_REPORTED_RATE),
+                            decision_ms=round((time.monotonic() - self.clock) * 1000, 1),
+                            reason=f"Possible slow {what}. Only a warning, nothing is blocked.")
+        if not event.states:  # One warning within the lifetime of an event
+            event.states[dpid] = "none"
+            self._report(event)
 
     def _note_short_bursts(self, datapath, seen, flows, received):
         """Two adjacent one-second bins can hide a brief rise. They cannot establish its peak or cause."""

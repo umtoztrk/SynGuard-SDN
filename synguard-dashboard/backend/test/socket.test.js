@@ -151,6 +151,23 @@ test('a possible burst is visible in the terminal and archive without naming an 
     socket.close();
 });
 
+test('a possible slow flood is a warning that everybody can read, but no attack', async () => {
+    const { socket, seen } = await connect(adminToken);
+    const changed = next(socket, 'incidents-changed');
+    const event = await detect({ kind: 'slow_flood', block: 'none', probability: null, src_ip: '10.0.0.4', dst_ip: '10.0.0.3',
+        packets_per_second: 6654, reason: 'Possible slow UDP flood from switch 4, port 2' });
+    await changed;
+    const row = (await server.request('GET', '/api/incidents', { token: adminToken })).json.find((r) => r.event_id === event.event_id);
+    assert.deepEqual([row.attack_type, row.severity, row.block, row.source_ip, row.target_ip], ['Possible Slow Flood', 'WARNING', 'none', '10.0.0.4', '10.0.0.3']);
+    assert.ok(seen['terminal-events'].flat().some((line) => line.important
+        && line.text.endsWith(`WARNING | 10.0.0.4 -> 10.0.0.3 | not blocked | ${event.reason}`)));
+    assert.ok(!seen.attacks.flat().some((a) => a.event_id === event.event_id));
+    for (const change of [{ block: 'installed' }, { block: 'limited' }, { probability: 0.9 }]) {
+        assert.equal((await server.report({ events: [{ ...event, ...change }] })).status, 400);
+    }
+    socket.close();
+});
+
 test('a page that is opened during an attack shows it at once', async () => {
     const event = await detect();
     const { seen } = await connect(adminToken);

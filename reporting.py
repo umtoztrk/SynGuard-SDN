@@ -106,7 +106,7 @@ class Reporting:
         rows = []
         for event in events.values():
             event.revision += 1
-            rows.append((event.id, event.revision, event.kind not in ("reply", "echo", "burst_candidate"), self.unsent.epoch + event.started,
+            rows.append((event.id, event.revision, event.kind not in ("reply", "echo", "burst_candidate", "slow_flood"), self.unsent.epoch + event.started,
                          self.unsent.epoch + event.last_seen, event.as_report()))
         if rows:
             self.unsent.put(rows)

@@ -17,7 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from virtual_network import ACK, ARP, EVERYONE, HOSTS, ICMP, PING, PONG, POLICY, RST, STEP, SYN, TCP, UDP, Network, constant, ip, mac, ofp
+from virtual_network import ACK, ARP, EVERYONE, FIN, HOSTS, ICMP, PING, PONG, POLICY, RST, STEP, SYN, TCP, UDP, Network, constant, ip, mac, ofp
 
 from control_channel import MAX_NORMAL_PKTS_PER_S
 from limits import (
@@ -164,9 +164,10 @@ class Attacks(NetworkTest):
                 self.check_honest(20)
 
     def test_a_client_that_opens_many_connections_is_no_flood(self):
-        """4,000 short connections per second. Each has a SYN, and at least two more packets from the client."""
+        """4,000 short connections per second. Each has a SYN, and at least two more packets from the client. The last one ends it."""
         self.start()
-        self.run_for(10, constant(self.h[1], 2, 4000, flags=SYN), constant(self.h[1], 2, 8000), constant(self.h[2], 1, 12000, size=400))
+        self.run_for(10, constant(self.h[1], 2, 4000, flags=SYN), constant(self.h[1], 2, 4000), constant(self.h[1], 2, 4000, flags=FIN | ACK),
+                     constant(self.h[2], 1, 12000, size=400))
         self.assertEqual((self.network.events, self.network.blocked()), ({}, set()))
 
     def test_h2_large_packets_that_nobody_answers_are_a_flood(self):
@@ -619,7 +620,8 @@ class Attacks(NetworkTest):
         floods = [constant(self.h[n], 2, 14000) for n in (3, 4, 5, 6, 7)]
         self.run_for(20, *floods, constant(self.h[1], 2, 9000, protocol=UDP))
         self.assertGreaterEqual(self.share(2, 9000, 20, src=mac(1)), 0.999, "the slower client is not stopped")
-        self.assertEqual(self.kinds(), {"distributed"})
+        self.assertEqual(self.kinds(), {"distributed", "slow_flood"}, "nobody answers the slower client here, so there is a warning")
+        self.assertEqual({event["block"] for event in self.network.events.values() if event["kind"] == "slow_flood"}, {"none"})
         self.assertLessEqual(self.network.arrived(2) / 20, 60000)
 
     def test_a_block_is_renewed_while_the_flood_goes_on(self):
@@ -1104,8 +1106,9 @@ class NormalUsers(NetworkTest):
         for rate in (5000, 6000, 10000):
             with self.subTest(rate=rate):
                 self.start(self.policy(h4="router"))
-                self.run_for(15, constant(self.h[4], 2, rate, flags=SYN), constant(self.h[4], 2, 2 * rate), constant(self.h[2], 4, 3 * rate, size=400))
-                self.assertGreaterEqual(self.share(2, 2 * rate, 15, flags=ACK), 0.999)
+                self.run_for(15, constant(self.h[4], 2, rate, flags=SYN), constant(self.h[4], 2, rate), constant(self.h[4], 2, rate, flags=FIN | ACK),
+                             constant(self.h[2], 4, 3 * rate, size=400))
+                self.assertGreaterEqual(self.share(2, rate, 15, flags=ACK), 0.999)
                 self.check_quiet()
         self.start(self.policy(h4="router"))
         self.run_for(15, constant(self.h[4], 2, 40000, flags=SYN))
@@ -1153,7 +1156,8 @@ class NormalUsers(NetworkTest):
                 self.h[4].send(2, 5, src_ip=address, protocol=UDP)
         self.run_for(20, talk)
         self.assertGreaterEqual(self.share(2, 25000, 20), 0.999)
-        self.assertEqual(self.kinds() - {"overload"}, set())
+        self.assertEqual(self.kinds() - {"overload"}, {"slow_flood"}, "only a warning, because the server does not answer in this test")
+        self.assertEqual({event["block"] for event in self.network.events.values() if event["kind"] == "slow_flood"}, {"none"})
 
     def test_a_flood_through_a_shared_rule_is_still_found(self):
         self.start(self.policy(max_rules=100, h4={"type": "host", "new_conversations": 100000}))
@@ -2323,7 +2327,8 @@ class WhatTheSwitchCannotDo(NetworkTest):
                 self.run_for(10, constant(self.h[4], 2, 20000, protocol=UDP), constant(self.h[1], 2, 15000, protocol=UDP))
                 self.assertLessEqual(self.share(2, 20000, 10, src=mac(4)), 0.2)
                 self.assertGreaterEqual(self.share(2, 15000, 10, src=mac(1)), 0.999)
-                self.assertEqual(self.network.found("reason"), [("Above 16500 small packets/s, AI service not available" if is_down else "Model",)])
+                floods = [event["reason"] for event in self.network.events.values() if event["kind"] != "slow_flood"]  # h1 gets a warning, nobody answers it
+                self.assertEqual(floods, ["Above 16500 small packets/s, AI service not available" if is_down else "Model"])
 
     def test_without_meters_the_port_is_closed_instead_of_limited(self):
         self.start(without=("meters",))

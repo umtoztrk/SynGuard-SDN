@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Clock } from 'lucide-react';
 import { apiFetch } from '../../api';
-import { addPage, describeBlock, describeDropped, describeTarget } from '../../live';
+import { addPage, describeBlock, describeDropped, describeTarget, severityStyle } from '../../live';
 
 const COLUMNS = ['Time', 'Sender', 'Target', 'Type', 'Block', 'Severity', 'Packets/s', 'Decided by', 'Decision time'];
 
@@ -64,16 +64,14 @@ export default function IncidentTable({ changes }) {
                 {incident.source_mac && <span className="block text-xs text-zinc-500">{incident.source_mac}</span>}
               </td>
               <td className="px-4 py-3 font-mono text-zinc-300">{describeTarget(incident) ?? '–'}</td>
-              <td className="px-4 py-3 text-red-400">{incident.attack_type}</td>
+              <td className={`px-4 py-3 ${severityStyle(incident.severity).text}`}>{incident.attack_type}</td>
               <td className={`px-4 py-3 text-xs ${describeBlock(incident.block).good ? 'text-neonGreen' : 'text-amber-400'}`}>
                 {describeBlock(incident.block).text}
                 {describeDropped(incident.dropped_packets) && <span className="block text-zinc-400">{describeDropped(incident.dropped_packets)}</span>}
                 {incident.switches && <span className="block text-zinc-500">Switch {incident.switches}</span>}
               </td>
               <td className="px-4 py-3">
-                <span className={`inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-medium border ${
-                  incident.severity === 'INFO' ? 'bg-zinc-500/10 text-zinc-400 border-zinc-500/20' : 'bg-red-500/10 text-red-500 border-red-500/20'
-                }`}>
+                <span className={`inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-medium border ${severityStyle(incident.severity).badge}`}>
                   <AlertTriangle className="w-3 h-3" />
                   {incident.severity}
                 </span>
