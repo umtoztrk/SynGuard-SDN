@@ -13,16 +13,17 @@ from control_channel import MAX_NORMAL_PKTS_PER_S, SMALL_FLOOD_PKTS_PER_S, SMALL
 from described import DescribedPorts
 from guessing import UnknownPorts
 from limits import (
-    AI_PAUSE_SECONDS, AI_URL, ANSWERED_SHARE, BLOCK_SECONDS, CHARTED_FLOWS, FLOWS_PER_REQUEST, LOAD_SECONDS, MAX_EXACT_COUNTERS, MAX_LOAD_SECONDS,
-    MAX_REPORTED_RATE, MIN_BYTES_PER_CONFIRMATION, MIN_RATE_FOR_COUNTERS, MIN_UNCLEAR_FLAGS, NOT_COUNTED, OLD_RULE_SECONDS,
-    RULE_MARGIN_SECONDS, SOURCE_WINDOW_SECONDS, say)
+    AI_PAUSE_SECONDS, AI_URL, ANSWERED_SHARE, BLOCK_SECONDS, CHARTED_FLOWS, FLOWS_PER_REQUEST, LEAST_PASSED, LOAD_SECONDS, MAX_EXACT_COUNTERS,
+    MAX_LOAD_SECONDS, MAX_REPORTED_RATE, MIN_BYTES_PER_CONFIRMATION, MIN_RATE_FOR_COUNTERS, MIN_UNCLEAR_FLAGS, NOT_COUNTED, OLD_RULE_SECONDS,
+    MAX_PACKETS_PER_SECOND_AND_PORT, RULE_MARGIN_SECONDS, SLOW_ANSWER_SECONDS, SOURCE_WINDOW_SECONDS, say)
 import slow_floods
 import switch_rules
-from switch_rules import COUNT_COOKIE, FORWARD_PRIORITY, IPV4, IPV6, SLOW_PRIORITY, WARNING_COOKIE, WIDE_PRIORITY
+from switch_rules import COUNT_COOKIE, FORWARD_PRIORITY, IPV4, IPV6, SLOW_PRIORITY, UDP_COOKIE, WARNING_COOKIE, WIDE_PRIORITY
 from telemetry import counters
 
 
 PRIORITY_BATCH = 32
+UDP_COUNTERS = "counters for all UDP packets"  # What a switch may not support
 
 
 @dataclass
@@ -144,11 +145,17 @@ class Detection(DescribedPorts, UnknownPorts):
         self.window = min(max(LOAD_SECONDS, 2.5 * slowest), MAX_LOAD_SECONDS)
         flows, active, counts = [], set(), Counter()
         flags, exact, complete, ipv6 = defaultdict(dict), defaultdict(dict), set(), []
+        udp, ruled, seconds = {}, [], 0  # Packets and bytes: per port and network card, and of each rule for a conversation, and whether it is old
 
         def since_last(name, stat):
             # Kept for quiet flows too: otherwise the first second of an attack is averaged over the silence before
             current[name] = now = stat.byte_count, stat.packet_count, stat.duration_sec + stat.duration_nsec / 1e9
             return counters.since_last(previous.get(name, counters.NOTHING), now, old_connection is not datapath, received - old_received)
+
+        # The rule was there all the time since the last answer, with the same counters
+        def was_there(name, seconds=0):
+            before, now = previous.get(name), current[name]
+            return bool(before) and old_connection is datapath and before[0] <= now[0] and before[1] <= now[1] and before[2] + seconds < now[2]
 
         # In the first answer since the start of the controller, an old rule may have counted a flood of yesterday
         def is_history(stat):
@@ -158,9 +165,18 @@ class Detection(DescribedPorts, UnknownPorts):
         for stat in stats:
             port = stat.match.get('in_port')
             if NOT_COUNTED in (stat.packet_count, stat.byte_count):
+                if getattr(stat, "cookie", 0) == UDP_COOKIE:
+                    udp[port, stat.match.get('eth_dst')] = None
                 if stat.priority == FORWARD_PRIORITY and dpid not in self.uncounted:
                     self.uncounted.add(dpid)
                     say(f"[!] Switch {dpid} does not count packets and bytes. Attacks on it cannot be detected.")
+                continue
+            if getattr(stat, "cookie", 0) == UDP_COOKIE:
+                if stat.match.get('ipv4_dst'):
+                    continue  # It belongs to a service
+                name = "udp", port, stat.match.get('eth_dst')
+                delta = since_last(name, stat) or (0, 0, 0)
+                udp[name[1:]], seconds = delta[:2] if was_there(name, (received - old_received) / 2) else None, max(seconds, delta[2])
                 continue
             if getattr(stat, "cookie", 0) in (COUNT_COOKIE, WARNING_COOKIE):
                 what = {switch_rules.SYN: "syn", switch_rules.RST: "rst", switch_rules.FIN: "fin",
@@ -208,11 +224,12 @@ class Detection(DescribedPorts, UnknownPorts):
                 continue
             # Create flow ID (From A to B on this switch)
             name = f"{dpid}:{src_mac}-{dst_mac}:{src_ip}-{dst_ip}/{protocol}@{port}"
-            before = previous.get((key, port))
-            continuous = (before and old_connection is datapath and before[1] > 0 and before[1] <= stat.packet_count
-                          and before[0] <= stat.byte_count and before[2] < current[key, port][2])
+            before, is_old = previous.get((key, port)), was_there((key, port))
+            continuous = is_old and before[1] > 0
             after_silence = ((key, port) in quiet and before and stat.byte_count > before[0]
                              and stat.packet_count > before[1] and 0.9 <= current[key, port][2] - before[2] <= 1.1)
+            if protocol == slow_floods.UDP:
+                ruled.append((key, port, *delta[:2], is_old and before[2] >= SLOW_ANSWER_SECONDS))
             flows.append(Flow(key, name, delta[0] / delta[2], delta[1] / delta[0], port, is_history=is_history(stat),
                               measured_seconds=delta[2] if continuous else 0, after_silence=after_silence))
             self._goes_on(dpid, port, key, received, is_first)
@@ -222,6 +239,7 @@ class Detection(DescribedPorts, UnknownPorts):
         self.flow_stats[dpid] = current
         self._count_rules(dpid, active, counts, requested)
         self.measured[dpid] = (datapath, received)
+        self.udp[dpid] = udp, ruled, seconds or 1
         self._note_flags(dpid, flows, {port: rates for port, rates in flags.items() if port in complete}, exact, received)
         for port, rate, size in ipv6:
             if rate > MAX_NORMAL_PKTS_PER_S and size < SMALL_PACKET_BYTES:
@@ -330,10 +348,56 @@ class Detection(DescribedPorts, UnknownPorts):
         # What is stopped already needs no warning, and a service of the policy may be as fast as the policy says
         sent = {id(flow) for flow in flows if flow.key[4] == slow_floods.UDP and flow.result == "ALLOW" and not self._service(flow)}
         windows = slow_floods.windows_of(datapath.id, seen.flows, lambda flow: id(flow) in sent) if sent else {}
+        windows |= self._new_conversations(datapath.id, seen)
         for name, sign, rate, sender in self.slow_floods.add(received, windows):
             _, port, target = name
-            self._warn(datapath.id, name, sender and sender.flow, target, rate, f"UDP flood from switch {datapath.id}, port {port}: {round(rate)} packets/s, {sign}")
+            self._warn(datapath.id, name, sender and sender.flow, target, rate,
+                       f"UDP flood from switch {datapath.id}, port {port}: {round(rate)} packets/s{'' if target else ' from new addresses'}, {sign}")
         self._warn_of_unfinished_connections(datapath.id, seen, received)
+
+    # A flood can use a new address for each packet. No rule of a conversation counts its first packet, so the port is judged as a whole, and
+    # nobody knows who it was. Only behind a router, because everywhere else many addresses are noticed anyway, see _uses_forged_addresses.
+    # Questions and answers are counted by the same switch at the same time. What is unclear counts as an answer.
+    def _new_conversations(self, dpid, seen):
+        counted, ruled, seconds = self.udp.get(dpid, ({}, (), 1))
+        ruled, windows = [one for one in ruled if not self.policy.service(*one[0][2:4], slow_floods.UDP)], {}
+        for port, cards in list(self.router_cards.get(dpid, {}).items()):
+            total, cards = self.router_packets.get(dpid, {}).get(port, (0, 0)), set(cards)
+            before = self.router_packets_before.get((dpid, port), (0, 0, 0))
+            passed, came = total[0] - before[0], total[1] - before[1]
+            self.router_packets_before[dpid, port] = *total, came
+            asked = [count for (place, _), count in counted.items() if place == port]
+            back = [count for (_, card), count in counted.items() if card in cards]
+            # The other counters only take packets from these. If one of these is missing, for example because the table is full, something is not seen
+            if not self._can(dpid, UDP_COUNTERS) or not cards or not {(port, None), *((None, card) for card in cards)} <= counted.keys() or None in asked or None in back:
+                continue
+            mine = [one for one in ruled if one[1] == port]
+            known = {(key[1], key[3], key[2]) for key, *_, is_old in mine if is_old}  # The others may still get the answer to a question that had no rule
+            rate, size = (max(0, sum(count[what] for count in asked) - sum(one[2 + what] for one in mine)) / seconds for what in (0, 1))
+            answers = sum(count[0] for count in back) - sum(packets for key, _, packets, *_ in ruled if key[1] in cards and (key[0], *key[2:4]) in known)
+            # What the controller has not passed on cannot be answered. Conversations can also share a rule, which passes on everything. That is
+            # what never came to the controller. But the limit of the port can have dropped it on the way, unless two readings in a row had less than
+            # half of that. Then nobody knows, and nothing may be learned from it either
+            shared = min(max(0, rate - came / seconds), sum(flow.rate for flow in seen.flows if flow.port == port and flow.is_wide))
+            is_unclear = shared and max(came, before[2]) >= MAX_PACKETS_PER_SECOND_AND_PORT / 2
+            passed = rate if self._forwards_by_itself(dpid) else 0 if is_unclear else min(rate, passed / seconds + shared)
+            if passed < LEAST_PASSED:
+                continue
+            window = slow_floods.Window(rate, size, rate * min(1, max(0, answers) / seconds / passed))
+            if window.rate - window.answered < self.slow_floods.limits.many or not self._answers_go_elsewhere(dpid, port, cards):
+                windows[dpid, port, None] = window
+        return windows
+
+    # The answers can also leave through another router, or go to a network card that never sends anything. The counters do not see them, but the
+    # rules of the conversations tell, on all switches. Most of them decide, or a single one could hide a flood.
+    def _answers_go_elsewhere(self, dpid, port, cards):
+        asked = {name[0][3:1:-1] for name in self.flow_stats.get(dpid, ()) if name[1] == port and name[0][4:] == (slow_floods.UDP,)}
+        here, elsewhere = set(), set()
+        for names in list(self.flow_stats.values()):
+            for key, *_ in names:
+                if key[4:] == (slow_floods.UDP,) and key[2:4] in asked and key[0] not in cards:
+                    (here if key[1] in cards else elsewhere).add(key[2:4])
+        return len(elsewhere - here) > len(here)
 
     def _warn_of_unfinished_connections(self, dpid, seen, received):
         stopped = {flow.port for flow in seen.flows if flow.key[4] in (slow_floods.TCP, None) and flow.result != "ALLOW"}

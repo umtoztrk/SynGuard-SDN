@@ -19,14 +19,14 @@ import sys
 import threading
 from os_ken.controller.controller import CONF
 from control_channel import host_key
-from detection import Detection
+from detection import UDP_COUNTERS, Detection
 from event_store import EventStore
 import fast_openflow
 from limits import (
     BLOCK_SECONDS, BUSY_SECONDS, CARD_SECONDS, ENTRY_SECONDS, ERROR_PAUSE_SECONDS, EVALUATING, EVENTS_PER_REPORT, FORGET_SWITCH_SECONDS, IDLE_SECONDS,
     IPV6_PACKETS_PER_SECOND, IPV6_SETTINGS, LOAD_SECONDS, MAX_ARP_PER_SECOND, MAX_BROADCASTS_PER_SECOND, MAX_CARD_BLOCKS, MAX_COPIES_PER_SECOND,
     MAX_KNOWN_HOSTS, MAX_MEASUREMENTS, MAX_NEW_HOSTS_PER_PORT, MAX_PACKETS_PER_SECOND_AND_PORT, MAX_PACKETS_WHILE_BUSY,
-    MAX_PACKETS_WITHOUT_RULE, MAX_SOURCES_PER_HOST, MAX_WAITING_PACKETS, MOVE_SECONDS, NEXT_CARD_SECONDS,
+    MAX_PACKETS_WITHOUT_RULE, MAX_ROUTER_CARDS, MAX_SOURCES_PER_HOST, MAX_WAITING_PACKETS, MOVE_SECONDS, NEXT_CARD_SECONDS,
     OFTEN_SECONDS, SOURCE_WINDOW_SECONDS, STATS_TIMEOUT_SECONDS, THREAD_SWITCH_SECONDS, WAITING_SECONDS, is_group_address, say)
 from mitigation import Mitigation
 from network_policy import DEFAULTS, load_policy
@@ -181,11 +181,17 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.icmp_replies = keep(3 * STATS_TIMEOUT_SECONDS)  # Per switch: connection, directly matched pairs in the last sample, time.
         self.burst_samples = keep(3 * STATS_TIMEOUT_SECONDS)  # One bounded snapshot per switch, advisory only.
         self.burst_silence = keep(3 * STATS_TIMEOUT_SECONDS)  # Rules present with unchanged byte and packet counters.
-        self.slow_floods = slow_floods.Rule()  # These six are only for warnings. This one forgets by itself.
+        self.slow_floods = slow_floods.Rule()  # These eleven are only for warnings. This one forgets by itself.
         self.slow_attempts = slow_floods.Attempts()
         self.port_flags = {}  # Per switch and port in its last answer: how many TCP connections per second it opens, ends and refuses.
         self.other_packets = {}  # The same for its TCP packets without any of these three flags, if the switch counts them.
         self.ignored = keep(SOURCE_WINDOW_SECONDS)  # Per switch and port: when the controller has ignored a new conversation.
+        self.udp = {}  # Per switch in its last answer: the counters of udp_counter, the rules of UDP conversations, and for how many seconds.
+        self.router_cards = {}  # Per switch and router port: the network cards there.
+        # Per switch and router port: how many new conversations with UDP the controller has passed on, and how many packets came to it, since its start.
+        # Only the thread for packets writes the first. The second is the first at the time of the answer that is judged, because answers may wait. The
+        # third is from the answer before, and how many packets came in the time before that. Only the thread for counters writes these two.
+        self.router_counts, self.router_packets, self.router_packets_before = {}, {}, {}
         self.stopped_attempts = keep(BLOCK_SECONDS)  # Per switch and port: when its connection attempts were a flood that is blocked or limited.
         self.xid_lock = threading.Lock()  # For the numbers of messages, which three threads take
         # Per switch, port and pair of IP addresses: its connection attempts and refusals, when, and all of its packets.
@@ -350,6 +356,22 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             switch_rules.set_meter(datapath, meter, IPV6_PACKETS_PER_SECOND)
             datapath.send_msg(switch_rules.add(datapath, LIMITS, IPV6_PRIORITY, {"in_port": port, "eth_type": IPV6},
                                                switch_rules.metered(datapath, meter, switch_rules.go_to(datapath, COUNT)), SETUP_COOKIE))
+        if place.kind == "router":  # Last, so that the others come first if the table of the switch is small
+            self._count_udp(datapath, port)
+
+    # What a router port sends and what goes to its network cards. A packet from one router to another counts for both.
+    def _count_udp(self, datapath, port, card=None):
+        ports = self.router_cards.setdefault(datapath.id, {})
+        mine, others = ports.setdefault(port, set()), [other for other in ports if other != port]
+        if card:
+            mine.add(card)
+            wanted = [] if len(mine) > MAX_ROUTER_CARDS else [(None, card), *((other, card) for other in others)]
+        else:  # The port is new, or the switch has connected again
+            wanted = [(port, None), *((None, card) for card in mine), *((port, card) for other in others for card in ports[other])]
+            for service in self.policy.services:
+                if service.protocol == slow_floods.UDP:
+                    self._send_optional(datapath, switch_rules.uncounted_udp(datapath, service), UDP_COUNTERS)
+        self._send_optional(datapath, [switch_rules.udp_counter(datapath, *one) for one in wanted], UDP_COUNTERS)
 
     # Limits how fast the packets of one port reach the controller. If the switch does not support meters,
     # it refuses this, and the rule for all ports with priority 0 is used as before.
@@ -411,6 +433,11 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             self._prepare_port(msg.datapath, msg.desc.port_no)
         if msg.reason == ofproto.OFPPR_DELETE or msg.desc.state & ofproto.OFPPS_LINK_DOWN:
             # The next device at this port may be another one
+            ports = self.router_cards.get(msg.datapath.id, {})
+            for card in list(ports.get(msg.desc.port_no, ())):
+                switch_rules.delete(msg.datapath, switch_rules.UDP_COOKIE, table=switch_rules.COUNT, eth_dst=card)
+                for cards in ports.values():
+                    cards.discard(card)
             for mac in list(self.cards.pop(here, {})):
                 if self.homes.get(mac) == here:
                     self.homes.pop(mac, None)
@@ -457,6 +484,8 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             return  # Read late, from a connection that has ended. What we learn from it must not count for the present one
         in_port = msg.match['in_port']  # Find which port the packet entered the switch from.
         self._count_packet_in()
+        if in_port in self.router_cards.get(datapath.id, ()):
+            self.router_counts.setdefault((datapath.id, in_port), [0, 0])[1] += 1
         if self._is_shed(datapath.id, in_port, msg.data):
             return
         if (datapath.id, in_port) not in self.limited_ports and not self.monitor_only:
@@ -543,6 +572,10 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
                 return None
 
         is_home = self._learn_port(datapath, in_port, src)
+        if place.kind == "router":
+            cards = self.router_cards.get(dpid, {}).get(in_port, ())
+            if src not in cards and len(cards) <= MAX_ROUTER_CARDS:
+                self._count_udp(datapath, in_port, src)
         now = time.monotonic()
         waiting = self._waiting_packets((dpid, *flow)) if needs_rule else 0
         if waiting > MAX_WAITING_PACKETS:
@@ -569,6 +602,8 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             self._install(datapath, in_port, flow, out_port)
         if enters_here and flow in self.entries:
             self.entries[flow][2][dpid] += 1
+        if needs_rule and place.kind == "router" and header.proto == slow_floods.UDP and not self.policy.service(header.src, header.dst, header.proto):
+            self.router_counts.setdefault((dpid, in_port), [0, 0])[0] += 1
         return out_port
 
     # Learning Phase: Record the port for this MAC address in the dictionary. Returns True if it was seen there first.
@@ -830,7 +865,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.next_cleanup = now + SOURCE_WINDOW_SECONDS
         for dpid in [dpid for dpid, since in list(self.connected.items())
                      if dpid not in self.datapaths and now - since > FORGET_SWITCH_SECONDS]:
-            for notes in (self.connected, self.measured, self.flow_stats, self.port_flags, self.other_packets, self.mac_to_port, self.home_ports, self.known_addresses,
+            for notes in (self.connected, self.measured, self.flow_stats, self.port_flags, self.other_packets, self.udp, self.router_cards, self.router_packets, self.mac_to_port, self.home_ports, self.known_addresses,
                           self.active, self.rule_counts, self.young_rules, self.loads):
                 notes.pop(dpid, None)
             self.uncounted.discard(dpid)
@@ -1168,16 +1203,18 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
             requested = self.asked.get(msg.datapath.id, {}).get(msg.xid, 0)
             self.stats_requested[msg.datapath.id] = EVALUATING
             self.poll_timing.flow(msg.datapath, msg.xid, received, self.port_samples.get(msg.datapath.id, ()))
-        self.stats_queue.put((msg.datapath, [stat for body, _ in parts for stat in body], requested, [message for _, message in parts], received))
+        packets = {port: tuple(self.router_counts.get((msg.datapath.id, port), (0, 0))) for port in self.router_cards.get(msg.datapath.id, ())}
+        self.stats_queue.put((msg.datapath, [stat for body, _ in parts for stat in body], requested, [message for _, message in parts], packets, received))
 
     def _evaluate_next(self):
-        datapath, stats, requested, messages, received = self.stats_queue.get()
+        datapath, stats, requested, messages, packets, received = self.stats_queue.get()
         if self.datapaths.get(datapath.id) is not datapath:
             return  # The switch has reconnected since
         try:
             if self.telemetry and not getattr(self.telemetry, "records_polls", False):
                 self.telemetry.counters(datapath, messages, requested, received)
             self._check_blocks(datapath, stats, requested, received)
+            self.router_packets[datapath.id] = packets
             self._judge(datapath, self._measure(datapath, stats, received, requested), received)
         finally:
             with self.stats_lock:

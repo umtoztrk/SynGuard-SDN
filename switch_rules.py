@@ -42,6 +42,7 @@ FORWARD_COOKIE = 0x5D4
 WATCH_COOKIE = 0x5D6                # Forwarding rules of the monitor mode
 TELEMETRY_COOKIE = 0x5D7            # Counters that only a recording needs, see telemetry/feed.py
 WARNING_COOKIE = 0x5D8              # Counters that only a warning needs. Versions that do not know them ignore them
+UDP_COOKIE = 0x5D9                  # The same for UDP. With the cookie above, the version before would take it for the counter of IPv6
 BLOCK_COOKIE = 0x5D5 << 32          # The lower half is the number of the block
 CLASS_MASK, EXACT = 0xFFFFFFFF00000000, 0xFFFFFFFFFFFFFFFF
 
@@ -129,7 +130,8 @@ def clean(datapath, monitor_only):
     """Deletes what an older version or the other mode has left behind. The permanent rules must be installed
     already, so that no packet is lost meanwhile. Other rules of this mode stay, so that a restarted controller
     does not interrupt anybody."""
-    delete(datapath, TELEMETRY_COOKIE, table=COUNT)
+    for cookie in (TELEMETRY_COOKIE, UDP_COOKIE):
+        delete(datapath, cookie, table=COUNT)
     delete(datapath, FORWARD_COOKIE, table=SECURITY)  # Older versions had only one table
     delete(datapath, 0, table=SECURITY)
     if monitor_only:
@@ -177,6 +179,20 @@ def counters(datapath, port, ipv6):
             # With the cookie of the others, an older version would take it for the counter of IPv6 packets and limit the port
             [count({**tcp, "tcp_flags": OTHER_TCP}, WARNING_COOKIE)],
             [count({"eth_type": IPV6})] if ipv6 else [])
+
+
+def udp_counter(datapath, port=None, card=None):
+    """Counts the UDP packets that a port sends, or that go to a network card, or both. A packet only fits the most exact one."""
+    match = {"eth_type": IPV4, "ip_proto": 17} | ({"in_port": port} if port else {}) | ({"eth_dst": card} if card else {})
+    return add(datapath, COUNT, (port is not None) + 2 * (card is not None), match, [go_to(datapath, FORWARD)], UDP_COOKIE, flags=ofp.OFPFF_RESET_COUNTS)
+
+
+def uncounted_udp(datapath, service):
+    """The packets of a service of the policy, in both directions, are not in the counters above. It may be as fast as the policy says."""
+    server, network = str(service.address), service.clients
+    clients = str(network.network_address) if network.prefixlen == 32 else (str(network.network_address), str(network.netmask))
+    return [add(datapath, COUNT, 4, {"eth_type": IPV4, "ip_proto": 17, "ipv4_src": source, "ipv4_dst": target}, [go_to(datapath, FORWARD)], UDP_COOKIE)
+            for source, target in ((clients, server), (server, clients))]
 
 
 def telemetry_counters(datapath, port):

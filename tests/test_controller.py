@@ -1770,7 +1770,7 @@ class Reporting(ControllerTest):
             self.disconnect(switch)
         self.at(limits.FORGET_SWITCH_SECONDS + 1)
         self.packet_in(self.switch, src=4)
-        for notes in ("connected", "measured", "flow_stats", "port_flags", "mac_to_port", "known_addresses"):
+        for notes in ("connected", "measured", "flow_stats", "port_flags", "other_packets", "udp", "mac_to_port", "known_addresses"):
             self.assertLessEqual(set(getattr(self.controller, notes)), {1}, notes)
 
     def test_a_block_is_not_confirmed_if_the_switch_disconnects(self):
