@@ -51,7 +51,7 @@ class SlowFloodWarning(ControllerTest):
             self.configure()
             self.switch = self.connect(FakeSwitch(1))
             if not is_on:
-                self.controller.slow_floods = mock.Mock(add=lambda now, windows: [])
+                self.controller.slow_floods = mock.Mock(add=lambda *args: [])
             before, count = len(self.switch.sent), 0
             for step in range(1, 25):
                 count += 5000 if step < 10 else 20000 if step < 14 else 300

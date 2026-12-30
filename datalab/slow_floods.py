@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 from typing import NamedTuple
 
-from slow_floods import TCP, Attempts, AttemptLimits, Limits, Rule, windows_of
+from slow_floods import TCP, UDP, Attempts, AttemptLimits, Limits, Rule, back_of, windows_of
 
 GRACE = 3  # Seconds after the end of an attack in which a detection still belongs to it
 
@@ -21,6 +21,7 @@ class Answer(NamedTuple):
     windows: dict = {}   # UDP, see windows_of
     attempts: dict = {}  # Per port: connections per second that it opens, ends and refuses
     tcp: tuple = ()      # All flows
+    udp: tuple = ()      # All flows
     others: dict = {}    # Per port: its other TCP packets per second. Empty in recordings of before 30 December 2026, which did not count them
 
 
@@ -41,7 +42,7 @@ def read(folder):
         measured, switch = meter.read(sample), sample.switch
         flags = measured.flags
         attempts = {port: (flags.get((SYN, port), 0), ended, flags.get((RST, port), 0)) for (kind, port), ended in flags.items() if kind == FINISHED and is_entry(switch, port)}
-        answers.append(Answer(sample.received - begin, switch, dict(windows_of(switch, measured.flows, lambda flow, switch=switch: is_entry(switch, flow.port))), attempts, tuple(flow for flow in measured.flows if flow.key[4] == TCP),
+        answers.append(Answer(sample.received - begin, switch, dict(windows_of(switch, measured.flows, lambda flow, switch=switch: is_entry(switch, flow.port))), attempts, tuple(flow for flow in measured.flows if flow.key[4] == TCP), tuple(flow for flow in measured.flows if flow.key[4] == UDP),
                               {port: rate for (kind, port), rate in flags.items() if kind == OTHER_TCP and is_entry(switch, port)}))
     rows = {}
     for name in ("labels.csv", "decisions.csv"):
@@ -54,7 +55,7 @@ def detections(answers, limits=Limits(), attempt_limits=AttemptLimits()):
     """Yields the time, switch, port, group, target, sender and rate of everything that the two rules find."""
     udp, tcp = Rule(limits), Attempts(attempt_limits)
     for answer in answers:
-        for (switch, port, target), _, rate, sender in udp.add(answer.now, answer.windows):
+        for (switch, port, target), _, rate, sender in udp.add(answer.now, answer.windows, back_of(answer.switch, answer.udp)):
             yield answer.now, switch, port, "udp", target, sender and sender.flow.key[2], rate
         for port, rate, flow, target in tcp.add(answer.now, answer.switch, answer.attempts, answer.tcp, answer.others):
             yield answer.now, answer.switch, port, "tcp", target, flow and flow.key[2], rate

@@ -349,7 +349,11 @@ class Detection(DescribedPorts, UnknownPorts):
         sent = {id(flow) for flow in flows if flow.key[4] == slow_floods.UDP and flow.result == "ALLOW" and not self._service(flow)}
         windows = slow_floods.windows_of(datapath.id, seen.flows, lambda flow: id(flow) in sent) if sent else {}
         windows |= self._new_conversations(datapath.id, seen)
-        for name, sign, rate, sender in self.slow_floods.add(received, windows):
+        known = slow_floods.back_of(datapath.id, seen.flows)
+
+        def back(name, senders):
+            return known(name, senders) if name[2] or name[0] != datapath.id else self.router_answers.get(name[:2], float("inf"))  # Unclear: as if all were answered
+        for name, sign, rate, sender in self.slow_floods.add(received, windows, back):
             _, port, target = name
             self._warn(datapath.id, name, sender and sender.flow, target, rate,
                        f"UDP flood from switch {datapath.id}, port {port}: {round(rate)} packets/s{'' if target else ' from new addresses'}, {sign}")
@@ -366,15 +370,17 @@ class Detection(DescribedPorts, UnknownPorts):
             before = self.router_packets_before.get((dpid, port), (0, 0, 0))
             passed, came = total[0] - before[0], total[1] - before[1]
             self.router_packets_before[dpid, port] = *total, came
+            self.router_answers.pop((dpid, port), None)
             asked = [count for (place, _), count in counted.items() if place == port]
             back = [count for (_, card), count in counted.items() if card in cards]
             # The other counters only take packets from these. If one of these is missing, for example because the table is full, something is not seen
             if not self._can(dpid, UDP_COUNTERS) or not cards or not {(port, None), *((None, card) for card in cards)} <= counted.keys() or None in asked or None in back:
                 continue
             mine = [one for one in ruled if one[1] == port]
-            known = {(key[1], key[3], key[2]) for key, *_, is_old in mine if is_old}  # The others may still get the answer to a question that had no rule
+            known = {(key[1], key[0], key[3], key[2]) for key, *_, is_old in mine if is_old}  # The others may still get the answer to a question that had no rule
             rate, size = (max(0, sum(count[what] for count in asked) - sum(one[2 + what] for one in mine)) / seconds for what in (0, 1))
-            answers = sum(count[0] for count in back) - sum(packets for key, _, packets, *_ in ruled if key[1] in cards and (key[0], *key[2:4]) in known)
+            answers = max(0, sum(count[0] for count in back) - sum(packets for key, _, packets, *_ in ruled if key[1] in cards and key[:4] in known)) / seconds
+            self.router_answers[dpid, port] = answers
             # What the controller has not passed on cannot be answered. Conversations can also share a rule, which passes on everything. That is
             # what never came to the controller. But the limit of the port can have dropped it on the way, unless two readings in a row had less than
             # half of that. Then nobody knows, and nothing may be learned from it either
@@ -383,7 +389,7 @@ class Detection(DescribedPorts, UnknownPorts):
             passed = rate if self._forwards_by_itself(dpid) else 0 if is_unclear else min(rate, passed / seconds + shared)
             if passed < LEAST_PASSED:
                 continue
-            window = slow_floods.Window(rate, size, rate * min(1, max(0, answers) / seconds / passed))
+            window = slow_floods.Window(rate, size, rate * min(1, answers / passed), reached=(passed, min(passed, answers)))
             if window.rate - window.answered < self.slow_floods.limits.many or not self._answers_go_elsewhere(dpid, port, cards):
                 windows[dpid, port, None] = window
         return windows
