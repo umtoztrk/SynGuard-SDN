@@ -2,6 +2,7 @@
 import itertools
 import unittest
 from types import MappingProxyType, SimpleNamespace
+from unittest import mock
 
 import switch_rules
 from detection import UDP_COUNTERS
@@ -58,6 +59,23 @@ class NewUdpAddresses(NetworkTest):
                 self.start(self.policy(h4="router"), MITIGATION=mode)
                 self.let_answer(2)
                 self.run_for(5, self.new_addresses(4, 1300))
+                self.assertEqual(self.warnings(), [])
+
+    def test_questions_just_before_the_counters_are_read(self):
+        """Their answers are in the next reading. At the same time, 100 clients that always go on do the same."""
+        for mode in ("block", "monitor"):
+            with self.subTest(mode=mode):
+                self.start(self.policy(h4="router"), MITIGATION=mode)
+                self.let_answer(2)
+                numbers = itertools.count()
+
+                def send(now):
+                    if round(now / STEP) % 40 == 39:
+                        for n in itertools.islice(numbers, 2500):
+                            self.h[4].send(2, src_ip=f"172.16.{n // 250}.{n % 250 + 1}", protocol=UDP, size=64)
+                    for n in range(100):
+                        self.h[4].send(2, 15 if round(now / STEP) % 40 == 39 else 1, src_ip=f"172.30.0.{n + 1}", protocol=UDP, size=64)
+                self.run_for(13, send)
                 self.assertEqual(self.warnings(), [])
 
     def test_clients_that_ask_twice_are_quiet(self):
@@ -312,6 +330,16 @@ class Measured(NetworkTest):
             self.age -= 0.9  # It has begun anew just after the last reading, and that one had been just after the first beginning
             self.assertEqual(self.windows(*counts, first=False), {})
 
+    def test_a_sign_does_not_stay_if_nobody_knows_what_came_back_after_it(self):
+        def judge(*counts, first=False):
+            with mock.patch.object(self.controller, "_new_conversations", return_value={}):
+                self.windows(*counts, first=first)
+            self.controller._warn_of_slow_floods(self.switch, SimpleNamespace(flows=[]), [], self.time)
+            return len(self.controller.slow_floods.notes[4, 2, None].signs)
+        asked, back = (self.ASKED, 3000, 64), (self.BACK, 0, 0)
+        self.assertEqual((judge(asked, back, first=True), judge(asked, back)), (1, 2))
+        self.assertEqual(judge(asked), 1)
+
     def test_a_counter_that_the_switch_cannot_read_says_nothing(self):
         counts = (self.ASKED, 3000, 64), (self.BACK, 0, 0), ((1, "r"), 1300, 64)
         self.assertEqual(self.windows(*counts), {(2, None): (3000, 192000, 1300)})
@@ -350,7 +378,10 @@ class Measured(NetworkTest):
         self.assertLess(self.controller.udp[4][2], 10)
 
     def test_answers_that_go_to_another_network_card_are_not_subtracted(self):
-        """The counter for the card of the router has not seen them. And another host can use the same IP address."""
+        """The counter for the card of the router has not seen them. And another host, or another card of the router, can use the same IP address."""
+        self.controller.router_cards = {4: {2: {"r", "r2"}}}
+        self.assertEqual(self.windows((self.ASKED, 4000, 64), ((None, "r2"), 900, 64), (self.BACK, 0, 0), (self.QUESTION, 1000, 64), ((self.ANSWER[0], "r2", *self.ANSWER[2:]), 800, 64)), {(2, None): (3000, 192000, 900)})
+        self.controller.router_cards = {4: {2: {"r"}}}
         self.assertEqual(self.windows((self.ASKED, 4000, 64), (self.BACK, 900, 64), (self.QUESTION, 1000, 64), (("s2", *self.ANSWER[1:]), 800, 64)), {(2, None): (3000, 192000, 900)})
         other, usual = ("s", "x", "10.0.0.2", "172.16.0.1", UDP, 3), [(("r", "s", "172.16.0.2", "10.0.0.2", UDP, 2), 100, 64), (("s", "r", "10.0.0.2", "172.16.0.2", UDP, 3), 100, 64)]
         self.assertEqual(self.windows((self.ASKED, 4100, 64), (self.BACK, 1000, 64), (self.QUESTION, 1000, 64), (other, 800, 64), *usual), {(2, None): (3000, 192000, 900)})

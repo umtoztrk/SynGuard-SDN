@@ -181,7 +181,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         self.icmp_replies = keep(3 * STATS_TIMEOUT_SECONDS)  # Per switch: connection, directly matched pairs in the last sample, time.
         self.burst_samples = keep(3 * STATS_TIMEOUT_SECONDS)  # One bounded snapshot per switch, advisory only.
         self.burst_silence = keep(3 * STATS_TIMEOUT_SECONDS)  # Rules present with unchanged byte and packet counters.
-        self.slow_floods = slow_floods.Rule()  # These eleven are only for warnings. This one forgets by itself.
+        self.slow_floods = slow_floods.Rule()  # These twelve are only for warnings. This one forgets by itself.
         self.slow_attempts = slow_floods.Attempts()
         self.port_flags = {}  # Per switch and port in its last answer: how many TCP connections per second it opens, ends and refuses.
         self.other_packets = {}  # The same for its TCP packets without any of these three flags, if the switch counts them.
@@ -192,6 +192,7 @@ class DDoSDetectionController(Detection, Mitigation, Reporting, app_manager.OSKe
         # Only the thread for packets writes the first. The second is the first at the time of the answer that is judged, because answers may wait. The
         # third is from the answer before, and how many packets came in the time before that. Only the thread for counters writes these two.
         self.router_counts, self.router_packets, self.router_packets_before = {}, {}, {}
+        self.router_answers = {}  # Per switch and router port in its last answer: UDP packets per second that came back for new conversations.
         self.stopped_attempts = keep(BLOCK_SECONDS)  # Per switch and port: when its connection attempts were a flood that is blocked or limited.
         self.xid_lock = threading.Lock()  # For the numbers of messages, which three threads take
         # Per switch, port and pair of IP addresses: its connection attempts and refusals, when, and all of its packets.

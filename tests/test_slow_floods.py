@@ -2,7 +2,7 @@
 import unittest
 
 from datalab.slow_floods import Answer, check
-from slow_floods import CLOSED, MANY, AttemptLimits, Attempts, Limits, Rule, Sender, Window, parties, windows_of
+from slow_floods import CLOSED, MANY, AttemptLimits, Attempts, Limits, Rule, Sender, Window, back_of, parties, windows_of
 from telemetry.counters import Flow
 
 HERE = 1, 2, "10.0.0.9"
@@ -46,6 +46,30 @@ class Floods(unittest.TestCase):
     def test_pulses_are_found_although_there_are_pauses(self):
         self.assertEqual(run(small(2000), None, None, None, small(2000)), [(4, MANY)])
         self.assertEqual(run(small(2000), *[None] * 11, small(2000)), [], "Two in ten seconds, not two in all")
+
+    def test_answers_that_come_after_the_reading_take_the_sign_back(self):
+        """Questions every five seconds, just before the counters are read. late: what comes back in the next second."""
+        def found(late, window=small(2000), switch=1, after=1):
+            rule, result = Rule(), []
+            for second in range(20):
+                result += rule.add(float(second), {} if second % 5 else {HERE: window}, lambda name, senders: late * (second % 5 == after) if (name, senders) == (HERE, {"a"}) and switch == 1 else None)
+            return [flood[1] for flood in result]
+        self.assertEqual(found(0), [MANY] * 3)
+        self.assertEqual((found(2000), found(1000)), ([], []))
+        self.assertEqual(found(999), [MANY] * 3, "A flood beside clients that are answered")
+        self.assertEqual((found(1150, small(2000, answered=300)), found(1149, small(2000, answered=300))), ([], [MANY] * 3), "What is answered all the time does not count")
+        some = Window(2000, 200000, 0, {"a": Sender(2000, 200000)}, reached=(600, 100))
+        self.assertEqual((found(350, some), found(349, some)), ([], [MANY] * 3), "The others were not passed on, so nobody can answer them")
+        self.assertEqual(found(2000, after=2), [MANY] * 3, "Too late")
+        self.assertEqual(found(2000, small(600, refusals=9)), [CLOSED] * 3)
+        self.assertEqual(found(2000, switch=2), [MANY] * 3, "The answer of another switch says nothing")
+
+    def test_what_comes_back(self):
+        """Only UDP from the target to these senders."""
+        flows = [flow(HERE[2], "a", 700, 3), flow(HERE[2], "b", 50, 3), flow(HERE[2], "c", 9, 3), flow("a", HERE[2], 5, 2), flow("d", "a", 3, 3), flow(HERE[2], "a", 40, 3, protocol=1),
+                 flow(HERE[2], "b", 6000, 3, is_history=True)]
+        self.assertEqual(back_of(1, flows)(HERE, {"a", "b"}), 750)
+        self.assertIsNone(back_of(2, flows)(HERE, {"a", "b"}))
 
     def test_a_flood_beside_a_video_is_found_by_the_packets_that_were_added(self):
         video = [small(1100, size=1070)] * 300

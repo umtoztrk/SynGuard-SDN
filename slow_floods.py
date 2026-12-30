@@ -51,6 +51,7 @@ class Window:
     bytes: float = 0           # Per second
     answered: float = 0        # Packets per second that come back
     senders: dict = field(default_factory=dict)  # Per address
+    reached: tuple = None      # If only some packets have reached the target: how many per second, and how many answers these got
 
 
 @dataclass(slots=True)
@@ -70,11 +71,20 @@ class Rule:
     def __init__(self, limits=Limits()):
         self.limits = limits
         self.notes = {}  # Per window, the quietest first
+        self.owed = {}   # Per window with the sign MANY in the last answer of its switch: how many answers would explain it, and to whom
 
-    def add(self, now, windows):
-        """windows: per name. Returns for each flood its name, the sign, the unanswered packets per second that fit to it, and the sender of
-        most of them, or None."""
+    def add(self, now, windows, back=lambda name, senders: 0):
+        """windows: per name. back: how many packets per second have come back to the senders of a window, or None if it belongs to another
+        switch. Returns for each flood its name, the sign, the unanswered packets per second that fit to it, and the sender of most of them, or None."""
         limits, floods = self.limits, []
+        # Questions just before the counters are read get their answers just after that. Then there are many more answers than before. A flood
+        # gets none, and what is answered all the time does not become more
+        for name, (needed, senders) in list(self.owed.items()):
+            late = back(name, senders)
+            if late is not None:
+                del self.owed[name]
+                if late >= needed and name in self.notes and self.notes[name].signs:
+                    self.notes[name].signs.pop()
         for name, window in windows.items():
             if window.rate <= 0:
                 continue
@@ -93,6 +103,8 @@ class Rule:
             notes.last = now
             if sign:
                 notes.signs.append((now, sign))
+                if sign == MANY:
+                    self.owed[name] = sum(window.reached or (window.rate, window.answered)) / 2, frozenset(window.senders)  # Half of those without one
                 if len(notes.signs) >= limits.hits:
                     floods.append((name, sign, *self._blame(window, notes, sign, unanswered)))
         while self.notes:
@@ -134,6 +146,14 @@ class Rule:
         notes.silent += (unanswered - notes.silent) * slow
         more = min(window.rate, window.answered) - notes.answered
         notes.answered += more * (fast if more > 0 else slow)
+
+
+def back_of(switch, flows):
+    """Returns the function that Rule.add needs. flows: like below."""
+    def back(name, senders):
+        if name[0] == switch:
+            return sum(flow.rate for flow in flows if flow.key[4] == UDP and flow.key[2] == name[2] and flow.key[3] in senders and not flow.is_history)
+    return back
 
 
 def windows_of(switch, flows, counts):
