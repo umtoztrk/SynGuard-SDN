@@ -4,6 +4,7 @@ hosts, and the real controller. A simulated clock makes a minute pass in a secon
 Packets travel in bursts: one Packet and how many of them. It does not know delays, loss or full links, so it proves what
 the rules do, not how fast something is. The Mininet lab in docs/security/mininet measures that."""
 from collections import Counter, defaultdict
+import ipaddress
 import os
 from pathlib import Path
 import random
@@ -122,7 +123,7 @@ class Rule:
             value = fields.get(name)
             if isinstance(wanted, tuple):  # Value and mask
                 if value is not None and isinstance(value, str):
-                    value, *wanted = (int(address.replace(":", ""), 16) for address in (value, *wanted))
+                    value, *wanted = (int(ipaddress.IPv4Address(address)) if "." in address else int(address.replace(":", ""), 16) for address in (value, *wanted))
                 if value is None or value & wanted[1] != wanted[0]:
                     return False
             elif value != wanted:
@@ -184,7 +185,8 @@ class Switch:
         if ofp.OFPP_NORMAL in outputs and "normal" in self.without:
             return self.refuse(message, ofp.OFPET_BAD_ACTION, ofp.OFPBAC_BAD_OUT_PORT)
         if "tcp_flags" in rule.match and ("flags" in self.without or "ends" in self.without and rule.match["tcp_flags"] == switch_rules.FIN
-                                          or "other tcp" in self.without and rule.match["tcp_flags"] == switch_rules.OTHER_TCP):
+                                          or "other tcp" in self.without and rule.match["tcp_flags"] == switch_rules.OTHER_TCP) \
+                or "all udp" in self.without and message.cookie == switch_rules.UDP_COOKIE:
             return self.refuse(message, ofp.OFPET_BAD_MATCH, ofp.OFPBMC_BAD_FIELD)
         meter = self.meter_of(rule)
         if meter is not None and meter not in self.meters:

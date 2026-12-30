@@ -5,7 +5,7 @@ from os_ken.ofproto import ofproto_v1_3 as ofp
 
 import fast_openflow
 import switch_rules
-from telemetry.counters import ACCEPTED, DEFAULT, FINISHED, FLOW, LIMITED, OTHER_TCP, RST, SYN, UNMEASURED, WIDE, Counter, counts
+from telemetry.counters import ACCEPTED, ALL_UDP, DEFAULT, FINISHED, FLOW, LIMITED, OTHER_TCP, RST, SYN, UNMEASURED, WIDE, Counter, counts
 
 MESSAGE = struct.Struct("!BBHI")           # Version, type, length, number of the question
 MULTIPART = struct.Struct("!HH4x")         # Kind of answer, whether there is more
@@ -46,6 +46,8 @@ def ports(message):
 def kind_of(rule):
     """What a rule counts, and for which conversation. None instead of the conversation: for all of them. Follows Detection._measure."""
     match = rule.match
+    if rule.cookie == switch_rules.UDP_COOKIE:
+        return ALL_UDP, None
     if rule.cookie in (switch_rules.COUNT_COOKIE, switch_rules.TELEMETRY_COOKIE, switch_rules.WARNING_COOKIE):
         kind = FLAGS.get(match.get("tcp_flags"), OTHER)
         pair = match.get("ipv4_src"), match.get("ipv4_dst")

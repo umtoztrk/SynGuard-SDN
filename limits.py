@@ -182,3 +182,6 @@ MAX_RETRY_SECONDS = 30         # Longest pause between two attempts to reach the
 MAX_MEASUREMENTS = 1000        # Kept for the next report
 MAX_REPORTED_RATE = 10 ** 12   # The dashboard refuses larger numbers
 NOT_COUNTED = 2 ** 64 - 1      # OpenFlow: the switch does not support this counter
+LEAST_PASSED = 100             # Packets per second of new conversations. If fewer reach their target, nobody knows whether it answers
+SLOW_ANSWER_SECONDS = 2        # The answer to the first packet of a conversation, which no rule counts, can take this long
+MAX_ROUTER_CARDS = 4           # Network cards of one router port whose answers are counted. With more of them, nobody knows all answers
